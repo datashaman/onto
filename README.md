@@ -26,10 +26,78 @@ docker run -d --name onto-db -e POSTGRES_USER=onto -e POSTGRES_HOST_AUTH_METHOD=
 export DATABASE_URL=postgres://onto@127.0.0.1:54329/onto
 
 cargo build
-./target/debug/onto query owner "SELECT * FROM streetstats"
-./target/debug/onto get owner Listing 1
-./target/debug/onto act listing-maintenance CorrectPrice 1 '{"price": 125000}' "typo in the price"
+export PATH="$PWD/target/debug:$PATH"
+onto query owner "SELECT * FROM streetstats"
 ```
+
+## Walkthrough: correct a listing price
+
+Imagine you run a property marketplace. A seller reports a pricing error. Your maintenance
+team needs to check comparable listings and correct the price. Your outreach team needs
+the agent's phone number to confirm the change.
+
+The [demo ontology](ontology.yaml) points directly at local Parquet listings and streets
+and a JSON file of agents. It links each listing to its street and agent by ID. To use
+your own files, change the sources and map your columns in the ontology. The same
+[source formats](#sources) work on S3.
+
+### Choose a purpose
+
+The CLI takes a purpose on each command. For an AI agent, the operator fixes the purpose
+when starting the [MCP server](#agents-mcp). The demo grants these permissions:
+
+| Operation | `owner` | `listing-maintenance` | `agent-outreach` |
+|---|---|---|---|
+| Read listings and street statistics | Yes | Yes | No |
+| Read agent names | Yes | Yes | Yes |
+| Read phone numbers | With justification | No | With justification |
+| Correct a price | No | Yes | No |
+
+### Check the listing
+
+Run these commands from the repository root after the quick start. The first follows the
+listing's links and returns the street and agent alongside the listing. The second compares
+prices per square metre on the same street.
+
+```sh
+onto get listing-maintenance Listing 1
+onto query listing-maintenance "
+  SELECT listing_id, price, area_m2, round(CAST(price AS DOUBLE) / area_m2) AS price_per_m2
+  FROM listing
+  WHERE street_id = (SELECT street_id FROM listing WHERE listing_id = 1)
+  ORDER BY listing_id"
+```
+
+### Confirm and record the correction
+
+The maintenance result omits the phone number. Outreach can look up agent 100 with a
+justification. Once the price is confirmed, maintenance can record the correction.
+
+```sh
+onto get agent-outreach Agent 100 "Confirm the asking price for listing 1"
+onto act listing-maintenance CorrectPrice 1 '{"price": 125000}' "Agent confirmed the asking price"
+onto get listing-maintenance Listing 1
+onto query owner "SELECT * FROM streetstats"
+```
+
+`CorrectPrice` accepts only a price greater than zero and below 100,000,000. The final
+two reads show the effect. With a fresh demo database, listing 1 goes from 120000 to
+125000 and the total for Strada Lipscani rises from 330000 to 335000. The original
+Parquet files stay unchanged.
+
+### Share statistics and review activity
+
+`StreetStats` is a read-only object computed from listings and streets. To give managers
+access to the totals alone, add `management: { reads: [StreetStats.*] }` under `purposes`
+and run `onto query management "SELECT * FROM streetstats"`.
+
+| Record | What to check |
+|---|---|
+| Postgres `edits` table | Who changed the price, when, why, and the previous and new values |
+| Local `audit.log` | Who accessed `Agent.phone` and their justification |
+| Optional OpenLineage events | Which objects a query, derivation or action read or produced |
+
+## CLI reference
 
 ```
 onto policies                                          # print the generated Cedar policies
@@ -112,6 +180,9 @@ column types per file, and scans use the listed sizes instead of a request per f
 
 ## Agents (MCP)
 
+Connect an MCP client to the same demo. For example, replace `/path/to/onto` with the
+absolute path to this repository when configuring Claude Code.
+
 ```sh
 claude mcp add onto-listings \
   -e DATABASE_URL=postgres://onto@127.0.0.1:54329/onto \
@@ -119,7 +190,16 @@ claude mcp add onto-listings \
   -- /path/to/onto/target/debug/onto mcp listing-maintenance
 ```
 
-The agent sees only the tools and fields its purpose allows, and its edits are logged as
+With `listing-maintenance`, the agent can use these four tools:
+
+| Tool | Example request |
+|---|---|
+| `describe` | “Which fields and actions can I use?” |
+| `query` | “Compare listing 1's price per square metre with other listings on its street.” |
+| `get` | “Show me listing 1 and its agent.” |
+| `act_CorrectPrice` | “Set listing 1's price to 125000. The agent confirmed the asking price.” |
+
+The server enforces the same permissions and action rules as the CLI. Agent edits are logged as
 `<user> via mcp`. Tools carry MCP annotations (read-only vs destructive) so clients can decide
 what needs approval.
 
@@ -148,8 +228,12 @@ database name, even on another server.
 
 ## Limits
 
-This is a prototype. Each request rebuilds every object from its sources, the edit overlay re-reads
-the whole edit history, `audit.log` is a local file, and the user is `$USER` over local stdio.
+This prototype trusts the operator to choose the purpose and uses `$USER` for attribution.
+Anyone who can launch the CLI can select any configured purpose. Concurrent edits to the
+same field can both succeed, with the later edit ID winning.
+
+Each request rebuilds every object from its sources, the edit overlay re-reads
+the whole edit history, and `audit.log` is a local file.
 Places that take a known shortcut are marked `shortcut:` in the code.
 
 ## License
