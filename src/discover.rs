@@ -44,11 +44,13 @@ pub fn csv_batch(path: &str) -> Result<RecordBatch> {
     Ok(RecordBatch::try_from_iter(headers.iter().zip(columns.into_iter().map(|v| Arc::new(StringArray::from(v)) as ArrayRef)))?)
 }
 
-struct Dataset {
-    source: String,
+#[derive(Default)]
+pub(super) struct Dataset {
+    pub source: String,
     json: bool,
-    fields: BTreeMap<String, DataType>,
-    key: String,
+    pub fields: BTreeMap<String, DataType>,
+    pub links: Map<String, Value>,
+    pub key: String,
 }
 
 async fn inspect(path: &Path, name: &str, selection: Option<&str>) -> Result<Dataset> {
@@ -106,13 +108,10 @@ async fn inspect(path: &Path, name: &str, selection: Option<&str>) -> Result<Dat
         (None, [k]) => k.to_string(),
         _ => return Err(format!("need one verified key; retry with {name}=<column>").into()),
     };
-    Ok(Dataset { source, json, fields, key })
+    Ok(Dataset { source, json, fields, key, ..Default::default() })
 }
 
-pub async fn init(dir: &str, keys: &[&str]) -> Result<()> {
-    if Path::new("ontology.yaml").try_exists()? {
-        return Err("ontology.yaml already exists".into());
-    }
+async fn files(dir: &str, keys: &[&str]) -> Result<BTreeMap<String, Dataset>> {
     if dir.contains("://") {
         return Err("init needs a local directory".into());
     }
@@ -124,7 +123,6 @@ pub async fn init(dir: &str, keys: &[&str]) -> Result<()> {
         }
     }
     let mut datasets = BTreeMap::new();
-    let mut names = HashSet::new();
     let mut entries = std::fs::read_dir(dir)?.collect::<std::io::Result<Vec<_>>>()?;
     entries.sort_by_key(|e| e.file_name());
     for entry in entries {
@@ -142,7 +140,7 @@ pub async fn init(dir: &str, keys: &[&str]) -> Result<()> {
         let name = if ty.is_dir() { file } else { uncompressed_name(file).rsplit_once('.').map_or(file, |p| p.0) };
         match inspect(&path, name, selections.remove(name)).await {
             Ok(data) => {
-                if !names.insert(name.to_lowercase()) {
+                if datasets.contains_key(name) {
                     return Err(format!("duplicate object {name}").into());
                 }
                 println!("{name}: selected key {}", data.key);
@@ -153,6 +151,22 @@ pub async fn init(dir: &str, keys: &[&str]) -> Result<()> {
     }
     if !selections.is_empty() {
         return Err("unknown object in key selection".into());
+    }
+    Ok(datasets)
+}
+
+pub async fn init(dir: &str, keys: &[&str]) -> Result<()> {
+    if Path::new("ontology.yaml").try_exists()? {
+        return Err("ontology.yaml already exists".into());
+    }
+    let alias = dir.strip_prefix("postgres://");
+    let datasets = match alias {
+        Some(alias) => postgres::discover(alias, keys).await?,
+        None => files(dir, keys).await?,
+    };
+    let mut names = HashSet::new();
+    if datasets.keys().any(|name| !names.insert(name.to_lowercase())) {
+        return Err("object names must be unique ignoring case".into());
     }
     if datasets.is_empty() {
         return Err("no datasets with verified keys".into());
@@ -169,11 +183,18 @@ pub async fn init(dir: &str, keys: &[&str]) -> Result<()> {
             props.insert(f.clone(), if sensitive { json!({"tags":["identifier"]}) } else { json!({}) });
         }
         let mut object = json!({"source":data.source, "key":data.key, "properties":props});
+        if !data.links.is_empty() {
+            object["links"] = json!(data.links);
+        }
         if data.json && data.source.ends_with('/') {
             object["format"] = json!("json");
         }
         for line in serde_norway::to_string(&json!({(name):object}))?.lines() {
             yaml += &format!("  {line}\n");
+        }
+        cases.push(json!({"purpose":"local", "read":format!("{name}.{}",data.key), "expect":"denied"}));
+        if alias.is_some() {
+            continue;
         }
         let mut links = false;
         for (other, target) in &datasets {
@@ -196,7 +217,6 @@ pub async fn init(dir: &str, keys: &[&str]) -> Result<()> {
                 yaml += &format!("    #   {other}: {{ to: {other}, via: {via} }}\n");
             }
         }
-        cases.push(json!({"purpose":"local", "read":format!("{name}.{}",data.key), "expect":"denied"}));
     }
     yaml += "purposes:\n  local:\n    reads: []\nactions: {}\n";
     load(&yaml)?;

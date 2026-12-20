@@ -24,10 +24,10 @@ fn schema(v: Value) -> Arc<Map<String, Value>> {
     Arc::new(v.as_object().expect("schema literals are objects").clone())
 }
 
-/// JSON Schema type for a field, read from its source file: the same types `act` casts values to.
+/// JSON Schema type for a field, read from its source: the same types `act` casts values to.
 async fn json_type(ob: &Object, field: &str) -> Result<Option<&'static str>> {
     let ctx = new_ctx();
-    register_source(&ctx, "src", ob.source.as_deref().ok_or("derived objects have no source file")?, ob.json()).await?;
+    ob.register(&ctx, true).await?;
     let df = ctx.table("src").await?;
     let ty = df.schema().field_with_unqualified_name(field)?.data_type();
     Ok(match ty {

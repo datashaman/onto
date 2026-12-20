@@ -41,6 +41,7 @@ mod lineage;
 mod listed;
 mod mcp;
 mod operator;
+mod postgres;
 mod storage;
 
 // Send + Sync so futures can run on the MCP server's multi-threaded runtime.
@@ -64,7 +65,7 @@ struct Ontology {
     entities: Entities,
 }
 
-/// Exactly one of `source` (a JSON file) or `sql` (a derived object) is set.
+/// Exactly one of `source` (a file or PostgreSQL table) or `sql` (a derived object) is set.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Object {
@@ -106,6 +107,15 @@ fn uncompressed_name(name: &str) -> &str {
 }
 
 impl Object {
+    async fn register(&self, ctx: &SessionContext, schema_only: bool) -> Result<()> {
+        let path = self.source.as_deref().ok_or("derived object has no source")?;
+        if path.starts_with("postgres://") {
+            ctx.register_batch("src", postgres::batch(path, self, schema_only).await?)?;
+            return Ok(());
+        }
+        register_source(ctx, "src", path, self.json()).await
+    }
+
     /// Whether the source is newline-delimited JSON: `format: json`, or a .json file.
     fn json(&self) -> bool {
         self.format.as_deref() == Some("json") || self.source.as_deref().is_some_and(|s| uncompressed_name(s).ends_with(".json"))
@@ -150,7 +160,9 @@ fn load(yaml: &str) -> Result<Ontology> {
         }
         check(obj.properties.contains_key(&obj.key), format!("{name}: key {:?} is not a property", obj.key))?;
         check(obj.source.is_some() != obj.sql.is_some(), format!("{name}: needs exactly one of source or sql"))?;
-        if let Some(src) = &obj.source {
+        if let Some(src) = &obj.source && (src.starts_with("postgres://") || src.starts_with("postgresql://")) {
+            postgres::source(src)?;
+        } else if let Some(src) = &obj.source {
             let base = uncompressed_name(src);
             let ok = (src.ends_with(".csv") && !src.contains("://")) || src.ends_with(".parquet") || base.ends_with(".json") || src.ends_with('/');
             check(ok, format!("{name}: source {src:?} must be a .csv, .parquet, .json, .json.gz or .json.zst file, or a folder ending in /"))?;
@@ -431,7 +443,7 @@ async fn current(name: &str, ob: &Object, pool: &Store) -> Result<DataFrame> {
     )?;
 
     let ctx = new_ctx();
-    register_source(&ctx, "src", ob.source.as_deref().ok_or(format!("{name} is derived, not a source"))?, ob.json()).await?;
+    ob.register(&ctx, false).await?;
     ctx.register_batch("edits", edits)?;
     let src = ctx.table("src").await?;
     // Only fields that have edits get the overlay. Untouched fields stay plain source columns, so
@@ -741,7 +753,7 @@ async fn validate(
     Ok(Validation::Accepted(before, after))
 }
 
-const USAGE: &str = "usage: onto demo\n       onto init <directory> [Object=key ...]\n       onto test\n       onto explain <purpose> <Object.field>\n       onto history <Object> <key>\n       onto policies\n       onto query <purpose> <sql> [justification]\n       onto get <purpose> <Object> <key> [justification]\n       onto act <purpose> <Action> <key> <params-json> <reason>\n       onto mcp <purpose>";
+const USAGE: &str = "usage: onto demo\n       onto init <directory> [Object=key ...]\n       onto init postgres://alias --schema NAME [--table NAME ...]\n       onto test\n       onto explain <purpose> <Object.field>\n       onto history <Object> <key>\n       onto policies\n       onto query <purpose> <sql> [justification]\n       onto get <purpose> <Object> <key> [justification]\n       onto act <purpose> <Action> <key> <params-json> <reason>\n       onto mcp <purpose>";
 
 #[tokio::main]
 async fn main() -> Result<()> {

@@ -1,4 +1,5 @@
 """Exercise the installed binary. --postgres starts its own private cluster."""
+from contextlib import contextmanager
 import hashlib
 import json
 import os
@@ -58,7 +59,8 @@ def discovery():
     assert Path("onto.tests.yaml").read_text() == "# keep me"
 
 
-def mcp(purpose, **settings):
+@contextmanager
+def session(purpose, **settings):
     with subprocess.Popen([BINARY, "mcp", purpose], env=ENV | settings,
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as p:
         def rpc(method, params, number=None):
@@ -74,6 +76,15 @@ def mcp(purpose, **settings):
         rpc("initialize", dict(protocolVersion="2025-06-18", capabilities={},
                                clientInfo=dict(name="release", version="1")), 1)
         rpc("notifications/initialized", {})
+        try:
+            yield rpc
+        finally:
+            p.stdin.close()
+            assert p.wait(timeout=10) == 0
+
+
+def mcp(purpose, **settings):
+    with session(purpose, **settings) as rpc:
         tools = {t["name"] for t in rpc("tools/list", {}, 2)["tools"]}
         assert not tools.intersection({"history", "explain"})
         assert ("act_CorrectPrice" in tools) == (purpose == "listing-maintenance")
@@ -85,8 +96,6 @@ def mcp(purpose, **settings):
         if purpose == "agent-outreach":
             args = dict(key="1", price=999, reason="denied")
             assert rpc("tools/call", dict(name="act_CorrectPrice", arguments=args), 4)["isError"]
-        p.stdin.close()
-        assert p.wait(timeout=10) == 0
 
 
 def correction(**settings):
@@ -148,6 +157,84 @@ def offline():
     assert not Path(".onto").exists()
 
 
+def postgres_source(socket):
+    db = ["-h", socket, "-U", "onto", "crm"]
+    subprocess.run(["createdb", *db], check=True)
+
+    def sql(statement):
+        return subprocess.check_output(["psql", "-XAt", *db, "-v", "ON_ERROR_STOP=1", "-c", statement], text=True).strip()
+
+    sql("""
+        CREATE ROLE reader LOGIN;
+        CREATE SCHEMA sales;
+        CREATE TABLE sales.customers (id bigint PRIMARY KEY, name text, email text);
+        CREATE TABLE sales.orders (id int PRIMARY KEY, buyer_id bigint REFERENCES sales.customers,
+            amount numeric(10,2), paid boolean, note text);
+        CREATE TABLE sales.ignored (id int PRIMARY KEY);
+        CREATE TABLE sales.no_key (name text);
+        CREATE TABLE sales.pair (a int, b int, PRIMARY KEY(a,b));
+        INSERT INTO sales.customers VALUES (1,'Ana','private@example.org');
+        INSERT INTO sales.orders VALUES (10,1,12.50,true,NULL);
+        GRANT USAGE ON SCHEMA sales TO reader;
+        GRANT SELECT ON ALL TABLES IN SCHEMA sales TO reader;
+    """)
+    url = "postgres://reader@localhost/crm?host=" + quote(socket, safe="")
+    settings = dict(CRM_DATABASE_URL=url)
+    args = ("init", "postgres://crm", "--schema", "sales")
+    with tempfile.TemporaryDirectory() as project:
+        run(*args, ONTO_DIR=project, **settings)
+        assert "ignored" in (Path(project) / "ontology.yaml").read_text()
+    run("init", "postgres://crm", fail=True, **settings)
+    run(*args, fail=True, CRM_DATABASE_URL=url.replace("reader@", "onto@"))
+    run(*args, "--table", "missing", fail=True, **settings)
+    run(*args, "--table", "orders", "--table", "customers", "--table", "pair", "--table", "no_key",
+        DATABASE_URL="invalid", **settings)
+    config = Path("ontology.yaml")
+    yaml = config.read_text()
+    assert "postgres://crm/sales/customers" in yaml and "identifier" in yaml
+    assert not any(token in yaml for token in ("ignored", "no_key", "pair", "reader@", "private@example.org"))
+    run("test")
+    run("query", "local", "SELECT * FROM orders", fail=True)
+    assert "Ana" not in run("query", "local", "SELECT * FROM customers", **settings)
+    Path("shipping.csv").write_text("id,fee\n10,3\n")
+    yaml = yaml.replace("purposes:", """  shipping:
+    source: shipping.csv
+    key: id
+    properties: {id: {}, fee: {}}
+  totals:
+    sql: SELECT o.id, o.amount + CAST(s.fee AS INT) AS total FROM orders o JOIN shipping s ON CAST(o.id AS VARCHAR) = s.id
+    key: id
+    properties: {id: {}, total: {}}
+purposes:""").replace("reads: []", "reads: [orders.*, customers.id, customers.name, shipping.*, totals.*]")
+    yaml = yaml.replace("actions: {}", """actions:
+  Adjust: {on: orders, set: [amount], rules: ["amount > 0"], purposes: [local]}""")
+    config.write_text(yaml)
+    order = json.loads(run("get", "local", "orders", "10", "contact", **settings))
+    assert order["buyer"] == {"id": 1, "name": "Ana"} and order["paid"] is True and "note" not in order
+    joined = run("query", "local", "SELECT name, email, fee FROM customers JOIN orders ON customers.id = buyer_id "
+                 "JOIN shipping ON CAST(orders.id AS VARCHAR) = shipping.id", "reason", **settings)
+    assert "Ana" in joined and "3" in joined and "private@example.org" not in joined
+    assert "15.50" in run("query", "local", "SELECT total FROM totals", **settings)
+    sql("UPDATE sales.customers SET name='Ion'; ALTER TABLE sales.orders ADD COLUMN secret text")
+    assert "Ion" in run("query", "local", "SELECT name FROM customers", **settings)
+    run("query", "local", "SELECT secret FROM orders", fail=True, **settings)
+    run("act", "local", "Adjust", "10", '{"amount":-1}', "invalid", fail=True, **settings)
+    run("act", "local", "Adjust", "10", '{"amount":20.25}', "correction", **settings)
+    assert "23.25" in run("query", "local", "SELECT total FROM totals", **settings)
+    with session("local", **settings) as rpc:
+        tools = {t["name"]: t for t in rpc("tools/list", {}, 2)["tools"]}
+        assert tools["act_Adjust"]["inputSchema"]["properties"]["amount"]["type"] == "number"
+        result = rpc("tools/call", dict(name="query", arguments={"sql": "SELECT total FROM totals"}), 3)
+        assert "23.25" in result["content"][0]["text"]
+    assert sql("SELECT amount FROM sales.orders") == "12.50"
+    assert sql("SELECT to_regclass('public.edits') IS NULL") == "t"
+    config.write_text(yaml.replace("postgres://crm/", "postgres://reader:secret@localhost/"))
+    assert "secret" not in run("test", fail=True)
+    config.write_text(yaml)
+    sql("GRANT UPDATE ON sales.orders TO reader")
+    assert "read-only" in run("query", "local", "SELECT * FROM orders", fail=True, **settings)
+
+
 def postgres():
     subprocess.run(["initdb", "-D", "pg", "-U", "onto", "-A", "trust"], check=True)
     socket = str(Path.cwd())
@@ -155,6 +242,12 @@ def postgres():
     try:
         subprocess.run(["createdb", "-h", socket, "-U", "onto", "onto_test"], check=True)
         correction(DATABASE_URL="postgres://onto@localhost/onto_test?host=" + quote(socket, safe=""))
+        Path("source").mkdir()
+        os.chdir("source")
+        try:
+            postgres_source(socket)
+        finally:
+            os.chdir(socket)
     finally:
         subprocess.run(["pg_ctl", "-D", "pg", "stop"], check=True)
 

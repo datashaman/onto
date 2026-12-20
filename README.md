@@ -15,7 +15,7 @@ Give AI agents permission to correct a record while keeping sensitive fields hid
   [OpenLineage](https://openlineage.io/) event (e.g. to [Marquez](https://marquezproject.ai/)).
 
 Queries are SQL ([DataFusion](https://datafusion.apache.org/) dialect) over local or `s3://`
-Parquet and JSON files, plus local CSV files.
+Parquet and JSON files, local CSV files and PostgreSQL tables.
 
 See the [product specification](SPEC.md) for proposed releases and acceptance criteria.
 
@@ -174,6 +174,7 @@ and run `onto query management "SELECT * FROM streetstats"`.
 ```
 onto demo
 onto init <directory> [Object=key ...]
+onto init postgres://alias --schema NAME [--table NAME ...]
 onto explain <purpose> <Object.field>
 onto test
 onto history <Object> <key>
@@ -256,6 +257,65 @@ environment variables (`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSIO
 `eval "$(aws configure export-credentials --format env)"`. S3 listings are cached for 60 seconds,
 column types per file, and scans use the listed sizes instead of a request per file.
 
+### Read PostgreSQL and join files
+
+Use a build from this checkout for PostgreSQL sources. The v0.1.0 binaries
+support PostgreSQL only as an edit log.
+
+Give a dedicated login schema usage and SELECT on the tables or columns it
+needs. Onto opens read-only transactions and rejects source roles with INSERT,
+UPDATE, DELETE or TRUNCATE privileges on selected tables. Use a local connection
+or secure tunnel. This build of SQLx has no TLS backend.
+
+From an empty directory, discover tables using the source alias `crm`.
+Supply the actual connection string through the environment.
+
+```sh
+export CRM_DATABASE_URL='postgres://onto_reader@localhost/crm'
+onto init postgres://crm --schema sales --table customers --table orders
+onto test
+```
+
+Omit the `--table` flags to inspect all readable tables in the named schema.
+Discovery uses catalog metadata without sampling records. It skips tables
+without a readable single-column primary key. A declared foreign key to another
+selected primary key in the same schema becomes a link. For example,
+`orders.buyer_id` referencing `customers.id` creates a `buyer` link.
+
+The generated ontology stores `postgres://crm/sales/orders`. The alias maps
+to the uppercase environment variable `CRM_DATABASE_URL`. Keep `DATABASE_URL`
+separate for edits, or leave it unset to use SQLite. Actions never update
+the PostgreSQL source. Grant access only after reviewing the generated
+properties, links and identifier tags.
+
+For a file join, create `shipping.csv` with headers `id,fee` and a row such as
+`10,3`. Add this entry under `objects` in the generated ontology.
+
+```yaml
+  shipping:
+    source: shipping.csv
+    key: id
+    properties: {id: {}, fee: {}}
+```
+
+Assuming `orders` has an integer `id` and a numeric `amount`, set the local
+purpose's `reads` to `[orders.id, orders.amount, shipping.id, shipping.fee]`.
+Update the corresponding denial cases in `onto.tests.yaml`, then run
+
+```sh
+onto test
+onto query local "SELECT o.id, o.amount + CAST(s.fee AS INT) AS total
+  FROM orders o JOIN shipping s ON CAST(o.id AS VARCHAR) = s.id"
+```
+
+The same join works in a derived object and over MCP. DataFusion runs the SQL
+locally. Each query or get loads the configured columns of each table into
+memory in a separate transaction. Use modest tables and expect no shared
+snapshot across sources. Integers, booleans, floating-point values, dates
+and fixed decimals up to 38 digits with scale between zero and precision
+retain their types. Other values, including UUIDs and timestamps, use
+PostgreSQL's text representation.
+
 ## Agents (MCP)
 
 Connect an MCP client to the same demo. For example, replace `/path/to/onto` with the
@@ -284,6 +344,7 @@ what needs approval.
 
 | Variable | Purpose |
 |---|---|
+| `<ALIAS>_DATABASE_URL` | PostgreSQL source connection, for example `CRM_DATABASE_URL` |
 | `DATABASE_URL` | Optional PostgreSQL edit log |
 | `ONTO_DIR` | folder holding `ontology.yaml`; relative sources resolve from here (default: current directory) |
 | `OPENLINEAGE_URL` | send lineage events to `$OPENLINEAGE_URL/api/v1/lineage` (http only) |
@@ -296,7 +357,7 @@ in the ontology folder, including identifiers used in filters and linked objects
 
 `python3 tests/release.py target/debug/onto` exercises the CLI and real stdio MCP
 sessions in temporary directories. Add `--postgres` with PostgreSQL server tools
-on PATH to repeat the correction in a private cluster. The [release workflow](.github/workflows/release.yml)
+on PATH to check edits, source discovery and file joins in a private cluster. The [release workflow](.github/workflows/release.yml)
 builds macOS arm64 and Linux x86-64 archives with SHA-256 checksums on version tags
 or manual dispatch. Verify each download with `shasum -a 256 -c <archive>.sha256`.
 
