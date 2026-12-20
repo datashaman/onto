@@ -1,0 +1,19 @@
+fixtures:
+  Listing:
+    - { listing_id: 1, price: 120000 }
+cases:
+  - { purpose: listing-maintenance, read: Agent.phone, expect: denied }
+  - { purpose: agent-outreach, read: Agent.phone, expect: requires_justification }
+  - { purpose: listing-maintenance, read: Listing.price, expect: allowed }
+  - purpose: listing-maintenance
+    action: CorrectPrice
+    key: "1"
+    set: { price: -1 }
+    reason: Check the lower bound
+    expect: rule_rejected
+  - purpose: listing-maintenance
+    action: CorrectPrice
+    key: "1"
+    set: { price: 125000 }
+    reason: Check a valid correction
+    expect: allowed

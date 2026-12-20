@@ -15,7 +15,7 @@ use rmcp::{
 
 pub struct OntoMcp {
     o: Ontology,
-    pool: PgPool,
+    pool: Store,
     user: String,
     purpose: String,
 }
@@ -40,7 +40,7 @@ async fn json_type(ob: &Object, field: &str) -> Result<Option<&'static str>> {
 }
 
 impl OntoMcp {
-    pub fn new(o: Ontology, pool: PgPool, user: &str, purpose: &str) -> Self {
+    pub fn new(o: Ontology, pool: Store, user: &str, purpose: &str) -> Self {
         // Every agent edit and identifier read is attributed to the human and marked as agent-made.
         Self { o, pool, user: format!("{user} via mcp"), purpose: purpose.into() }
     }
@@ -311,7 +311,7 @@ mod tests {
         let s = server("listing-maintenance").await;
         let out = s.call("act_CorrectPrice", &args(json!({ "key": "3", "reason": "agent test", "price": 210000 }))).await.unwrap();
         let id: i64 = out.trim_start_matches("edit ").trim_end_matches(" recorded").parse().unwrap();
-        let (actor,): (String,) = sqlx::query_as("SELECT actor FROM edits WHERE id = $1").bind(id).fetch_one(&s.pool).await.unwrap();
-        assert_eq!(actor, "test via mcp");
+        let edits = s.pool.history("Listing", "3").await.unwrap();
+        assert_eq!(edits.iter().find(|e| e["id"] == id).unwrap()["actor"], "test via mcp");
     }
 }

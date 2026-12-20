@@ -1,6 +1,6 @@
 //! onto: purpose-bound ontology queries and actions.
 //!
-//! Reads: each object is its read-only source with the latest Postgres edits applied, built in a
+//! Reads: each object is its read-only source with the latest edits applied, built in a
 //! private session. User SQL only sees per-request projections filtered by Cedar, so it cannot
 //! reach the raw sources. Writes: actions are the only way to change data; each one is checked
 //! by Cedar and the action's rules, then appended to an edit log that cannot be updated or deleted.
@@ -31,11 +31,17 @@ use datafusion::{
 use futures::TryStreamExt;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
-use sqlx::{PgPool, types::Json};
+use sqlx::types::Json;
+use storage::Store;
+#[cfg(test)]
+use storage::connect;
 
+mod discover;
 mod lineage;
 mod listed;
 mod mcp;
+mod operator;
+mod storage;
 
 // Send + Sync so futures can run on the MCP server's multi-threaded runtime.
 type Result<T> = std::result::Result<T, Box<dyn Error + Send + Sync>>;
@@ -44,28 +50,6 @@ const AUDIT_LOG: &str = "audit.log";
 
 // Identifier fields are never readable without a stated justification, whatever the purpose says.
 const FORBID_UNJUSTIFIED_IDENTIFIERS: &str = r#"forbid(principal, action, resource) when { resource has tags && resource.tags.contains("identifier") && context.justification == "" };"#;
-
-// The advisory lock serialises concurrent first-time setup (parallel tests, parallel CLIs).
-const SCHEMA: &str = r#"
-SELECT pg_advisory_xact_lock(7262);
-CREATE TABLE IF NOT EXISTS edits (
-    id      bigserial PRIMARY KEY,
-    ts      timestamptz NOT NULL DEFAULT now(),
-    actor   text NOT NULL,
-    purpose text NOT NULL,
-    reason  text NOT NULL CHECK (reason <> ''),
-    action  text NOT NULL,
-    object  text NOT NULL,
-    key     text NOT NULL,
-    before  jsonb NOT NULL,
-    after   jsonb NOT NULL
-);
-CREATE INDEX IF NOT EXISTS edits_object_key ON edits (object, key, id);
-CREATE OR REPLACE FUNCTION edits_append_only() RETURNS trigger LANGUAGE plpgsql AS
-    $$ BEGIN RAISE EXCEPTION 'edits is append-only'; END $$;
-CREATE OR REPLACE TRIGGER edits_append_only BEFORE UPDATE OR DELETE OR TRUNCATE ON edits
-    FOR EACH STATEMENT EXECUTE FUNCTION edits_append_only();
-"#;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -151,11 +135,14 @@ struct Action {
     purposes: Vec<String>,
 }
 
+fn plain(s: &str) -> bool {
+    !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+}
+
 /// Parse and validate. Names must be plain identifiers (they are spliced into Cedar and SQL),
 /// and every reference must point at a real object, property or purpose.
 fn load(yaml: &str) -> Result<Ontology> {
     let mut o: Ontology = serde_norway::from_str(yaml)?;
-    let plain = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
     let check = |ok: bool, msg: String| if ok { Ok(()) } else { Err(msg) };
     for (name, obj) in &o.objects {
         for field in obj.properties.keys().chain([name]) {
@@ -165,8 +152,8 @@ fn load(yaml: &str) -> Result<Ontology> {
         check(obj.source.is_some() != obj.sql.is_some(), format!("{name}: needs exactly one of source or sql"))?;
         if let Some(src) = &obj.source {
             let base = uncompressed_name(src);
-            let ok = src.ends_with(".parquet") || base.ends_with(".json") || src.ends_with('/');
-            check(ok, format!("{name}: source {src:?} must be a .parquet, .json, .json.gz or .json.zst file, or a folder ending in /"))?;
+            let ok = (src.ends_with(".csv") && !src.contains("://")) || src.ends_with(".parquet") || base.ends_with(".json") || src.ends_with('/');
+            check(ok, format!("{name}: source {src:?} must be a .csv, .parquet, .json, .json.gz or .json.zst file, or a folder ending in /"))?;
         }
         if let Some(f) = &obj.format {
             check(f == "parquet" || f == "json", format!("{name}: format {f:?} must be parquet or json"))?;
@@ -268,17 +255,6 @@ fn allowed(o: &Ontology, user: &str, action: &str, resource: EntityUid, purpose:
     Ok(Authorizer::new().is_authorized(&request, &o.policies, &o.entities).decision() == Decision::Allow)
 }
 
-async fn connect(url: &str) -> Result<PgPool> {
-    let pool = PgPool::connect(url).await?;
-    #[cfg(test)]
-    {
-        let db: String = sqlx::query_scalar("SELECT current_database()").fetch_one(&pool).await?;
-        check_test_database(&db, std::env::var("DATABASE_URL").ok().as_deref())?;
-    }
-    sqlx::raw_sql(SCHEMA).execute(&pool).await?;
-    Ok(pool)
-}
-
 /// The `key=value` folders in a path relative to a source folder, e.g. `dt=2026-12-20/part0`.
 // shortcut: values are used as written; Hive percent-encodes some characters (`:` as %3A), decode if they show up.
 fn partitions(rel: &str) -> Partition {
@@ -367,6 +343,10 @@ async fn register_source(ctx: &SessionContext, name: &str, path: &str, json: boo
         common::GetExt,
         datasource::file_format::{FileFormat, json::JsonFormat, parquet::ParquetFormat},
     };
+    if path.ends_with(".csv") {
+        ctx.register_batch(name, discover::csv_batch(path)?)?;
+        return Ok(());
+    }
     ensure_store(ctx, path)?;
     if !(json || path.ends_with(".parquet") || path.ends_with('/')) {
         return Err(format!("{path}: unknown source format, expected .parquet or .json").into());
@@ -440,15 +420,8 @@ async fn register_source(ctx: &SessionContext, name: &str, path: &str, json: boo
 /// The object as it is now: source rows with the latest edit per (key, field) applied.
 /// Built in a private session, so the raw source is never nameable from user SQL.
 // shortcut: re-reads the whole edit history per request; materialise when edits get large.
-async fn current(name: &str, ob: &Object, pool: &PgPool) -> Result<DataFrame> {
-    let rows: Vec<(String, String, String)> = sqlx::query_as(
-        "SELECT DISTINCT ON (e.key, f.key) e.key, f.key, f.value #>> '{}'
-         FROM edits e CROSS JOIN LATERAL jsonb_each(e.after) f
-         WHERE e.object = $1 ORDER BY e.key, f.key, e.id DESC",
-    )
-    .bind(name)
-    .fetch_all(pool)
-    .await?;
+async fn current(name: &str, ob: &Object, pool: &Store) -> Result<DataFrame> {
+    let rows = pool.latest(name).await?;
     let column = |pick: fn(&(String, String, String)) -> &str| -> ArrayRef {
         Arc::new(StringArray::from_iter_values(rows.iter().map(pick)))
     };
@@ -502,7 +475,7 @@ fn read_only() -> SQLOptions {
 }
 
 /// Build a query session for one request. Columns the request may not read become typed NULLs.
-async fn session(o: &Ontology, pool: &PgPool, user: &str, purpose: &str, justification: &str) -> Result<Session> {
+async fn session(o: &Ontology, pool: &Store, user: &str, purpose: &str, justification: &str) -> Result<Session> {
     let mut s = Session { ctx: new_ctx(), views: Vec::new(), derived: BTreeMap::new(), identifiers: Vec::new() };
     let register = |s: &mut Session, obj: &str, df: DataFrame| -> Result<()> {
         let ob = &o.objects[obj];
@@ -596,7 +569,7 @@ fn audit(user: &str, purpose: &str, justification: &str, field: &str) -> Result<
     Ok(())
 }
 
-async fn query(o: &Ontology, pool: &PgPool, user: &str, purpose: &str, justification: &str, sql: &str) -> Result<Vec<RecordBatch>> {
+async fn query(o: &Ontology, pool: &Store, user: &str, purpose: &str, justification: &str, sql: &str) -> Result<Vec<RecordBatch>> {
     let justification = justification.trim();
     let s = session(o, pool, user, purpose, justification).await?;
     let df = s.ctx.sql_with_options(sql, read_only()).await?;
@@ -640,7 +613,7 @@ async fn row(ctx: &SessionContext, table: &str, field: &str, value: &str) -> Res
 
 /// One object by key, with each link followed one step (nested under the link's name). A link
 /// whose field or target this purpose cannot see is left out, as `describe` does.
-async fn get(o: &Ontology, pool: &PgPool, user: &str, purpose: &str, justification: &str, object: &str, key: &str) -> Result<Value> {
+async fn get(o: &Ontology, pool: &Store, user: &str, purpose: &str, justification: &str, object: &str, key: &str) -> Result<Value> {
     let ob = o.objects.get(object).ok_or(format!("unknown object {object:?}"))?;
     let justification = justification.trim();
     let s = session(o, pool, user, purpose, justification).await?;
@@ -671,15 +644,42 @@ async fn get(o: &Ontology, pool: &PgPool, user: &str, purpose: &str, justificati
 // and the later id wins. Add SELECT ... FOR UPDATE on a per-object row if that matters.
 #[allow(clippy::too_many_arguments)]
 async fn act(
-    o: &Ontology, pool: &PgPool, user: &str, purpose: &str,
+    o: &Ontology, pool: &Store, user: &str, purpose: &str,
     action: &str, key: &str, params: &Map<String, Value>, reason: &str,
 ) -> Result<i64> {
+    let (before, after) = match validate(o, Input::Store(pool), user, purpose, action, key, params, reason).await? {
+        Validation::Denied => return Err(format!("{action} is not permitted for purpose {purpose:?}").into()),
+        Validation::Rejected(rule) => return Err(format!("rule failed: {rule}").into()),
+        Validation::Accepted(before, after) => (before, after),
+    };
+    let a = &o.actions[action];
+    const INSERT: &str = "INSERT INTO edits (actor, purpose, reason, action, object, key, before, after)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id";
+    let id: i64 = match pool {
+        Store::Postgres(p) => sqlx::query_scalar(INSERT).bind(user).bind(purpose).bind(reason).bind(action)
+            .bind(&a.on).bind(key).bind(Json(before)).bind(Json(after)).fetch_one(p).await?,
+        Store::Local(p) => sqlx::query_scalar(INSERT).bind(user).bind(purpose).bind(reason).bind(action)
+            .bind(&a.on).bind(key).bind(Json(before)).bind(Json(after)).fetch_one(p).await?,
+    };
+    let object = vec![a.on.to_lowercase()];
+    lineage::emit(lineage::event(&format!("{purpose}.{action}"), user, purpose, &object, &object, json!({ "editId": id }))).await;
+    Ok(id)
+}
+
+enum Input<'a> { Store(&'a Store), Fixture(DataFrame) }
+enum Validation { Denied, Rejected(String), Accepted(Map<String, Value>, Map<String, Value>) }
+
+#[allow(clippy::too_many_arguments)]
+async fn validate(
+    o: &Ontology, input: Input<'_>, user: &str, purpose: &str,
+    action: &str, key: &str, params: &Map<String, Value>, reason: &str,
+) -> Result<Validation> {
     let a = o.actions.get(action).ok_or(format!("unknown action {action:?}"))?;
     if reason.trim().is_empty() {
         return Err("a reason is required".into());
     }
     if !allowed(o, user, &format!("act:{action}"), uid("Object", &a.on)?, purpose, reason)? {
-        return Err(format!("{action} is not permitted for purpose {purpose:?}").into());
+        return Ok(Validation::Denied);
     }
     let mut given: Vec<_> = params.keys().collect();
     let mut wanted: Vec<_> = a.set.iter().collect();
@@ -690,7 +690,11 @@ async fn act(
     }
 
     let ob = &o.objects[&a.on];
-    let row = current(&a.on, ob, pool).await?.filter(cast(Expr::Column(Column::from_name(&ob.key)), DataType::Utf8).eq(lit(key)))?;
+    let source = match input {
+        Input::Store(pool) => current(&a.on, ob, pool).await?,
+        Input::Fixture(df) => df,
+    };
+    let row = source.filter(cast(Expr::Column(Column::from_name(&ob.key)), DataType::Utf8).eq(lit(key)))?;
     let batches = row.collect().await?;
     if batches.iter().map(RecordBatch::num_rows).sum::<usize>() != 1 {
         return Err(format!("no {} with key {key:?}", a.on).into());
@@ -724,71 +728,69 @@ async fn act(
     let ctx = new_ctx();
     ctx.register_table("proposed", ctx.read_batch(batch)?.select(proposed)?.into_view())?;
     for rule in &a.rules {
-        let out = ctx.sql(&format!("SELECT ({rule}) AS ok FROM proposed")).await?.collect().await?;
+        let out = ctx.sql_with_options(&format!("SELECT ({rule}) AS ok FROM proposed"), read_only()).await?.collect().await?;
         let mut rows = out.iter().filter(|b| b.num_rows() > 0);
         let ok = rows.next().filter(|b| b.num_rows() == 1 && rows.next().is_none())
             .and_then(|b| b.column(0).as_boolean_opt())
             .ok_or_else(|| format!("rule must return one boolean: {rule}"))?;
         if ok.is_null(0) || !ok.value(0) {
-            return Err(format!("rule failed: {rule}").into());
+            return Ok(Validation::Rejected(rule.clone()));
         }
     }
 
-    let (id,): (i64,) = sqlx::query_as(
-        "INSERT INTO edits (actor, purpose, reason, action, object, key, before, after)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id",
-    )
-    .bind(user)
-    .bind(purpose)
-    .bind(reason)
-    .bind(action)
-    .bind(&a.on)
-    .bind(key)
-    .bind(Json(Value::Object(before)))
-    .bind(Json(Value::Object(after)))
-    .fetch_one(pool)
-    .await?;
-    let object = vec![a.on.to_lowercase()];
-    lineage::emit(lineage::event(&format!("{purpose}.{action}"), user, purpose, &object, &object, json!({ "editId": id }))).await;
-    Ok(id)
+    Ok(Validation::Accepted(before, after))
 }
+
+const USAGE: &str = "usage: onto demo\n       onto init <directory> [Object=key ...]\n       onto test\n       onto explain <purpose> <Object.field>\n       onto history <Object> <key>\n       onto policies\n       onto query <purpose> <sql> [justification]\n       onto get <purpose> <Object> <key> [justification]\n       onto act <purpose> <Action> <key> <params-json> <reason>\n       onto mcp <purpose>";
 
 #[tokio::main]
 async fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().collect();
+    let argv = args.iter().skip(1).map(String::as_str).collect::<Vec<_>>();
+    if argv.is_empty() || argv == ["--help"] || argv == ["-h"] {
+        println!("{USAGE}");
+        return Ok(());
+    }
+    if argv == ["demo"] { return operator::demo().await; }
     // MCP clients launch servers from arbitrary directories; ONTO_DIR points at the ontology.
     if let Ok(dir) = std::env::var("ONTO_DIR") {
         std::env::set_current_dir(dir)?;
     }
+    if let ["init", dir, keys @ ..] = argv.as_slice() {
+        return discover::init(dir, keys).await;
+    }
     let o = load(&std::fs::read_to_string("ontology.yaml")?)?;
     let user = std::env::var("USER").unwrap_or_else(|_| "unknown".into());
-    let pool = || async { connect(&std::env::var("DATABASE_URL").map_err(|_| "set DATABASE_URL")?).await };
-    match args.iter().map(String::as_str).collect::<Vec<_>>()[1..] {
+    match argv[..] {
+        ["explain", purpose, field] => operator::explain(&o, purpose, field)?,
+        ["test"] => operator::test(&o, &std::fs::read_to_string("onto.tests.yaml")?).await?,
+        ["history", object, key] => {
+            if !o.objects.contains_key(object) { return Err(format!("unknown object {object}").into()); }
+            println!("{}", serde_json::to_string_pretty(&storage::open().await?.history(object, key).await?)?);
+        }
         ["policies"] => print!("{}", cedar_policies(&o)),
         ["query", purpose, sql] | ["query", purpose, sql, _] => {
             let justification = args.get(4).map_or("", String::as_str);
-            let out = query(&o, &pool().await?, &user, purpose, justification, sql).await?;
+            let out = query(&o, &storage::open().await?, &user, purpose, justification, sql).await?;
             println!("{}", pretty_format_batches(&out)?);
         }
         ["get", purpose, object, key] | ["get", purpose, object, key, _] => {
             let justification = args.get(5).map_or("", String::as_str);
-            let out = get(&o, &pool().await?, &user, purpose, justification, object, key).await?;
+            let out = get(&o, &storage::open().await?, &user, purpose, justification, object, key).await?;
             println!("{}", serde_json::to_string_pretty(&out)?);
         }
         ["act", purpose, action, key, params, reason] => {
             let params: Map<String, Value> = serde_json::from_str(params)?;
-            let id = act(&o, &pool().await?, &user, purpose, action, key, &params, reason).await?;
+            let id = act(&o, &storage::open().await?, &user, purpose, action, key, &params, reason).await?;
             println!("edit {id} recorded");
         }
         ["mcp", purpose] => {
             // stdout carries the protocol; nothing else may print to it on this path.
             use rmcp::ServiceExt;
-            let server = mcp::OntoMcp::new(o, pool().await?, &user, purpose);
+            let server = mcp::OntoMcp::new(o, storage::open().await?, &user, purpose);
             server.serve(rmcp::transport::stdio()).await?.waiting().await?;
         }
-        _ => eprintln!(
-            "usage: onto policies\n       onto query <purpose> <sql> [justification]\n       onto get <purpose> <Object> <key> [justification]\n       onto act <purpose> <Action> <key> <params-json> <reason>\n       onto mcp <purpose>"
-        ),
+        _ => return Err(USAGE.into()),
     }
     Ok(())
 }
@@ -818,7 +820,7 @@ mod tests {
     //! Needs Postgres: TEST_DATABASE_URL=postgres://onto@127.0.0.1:54329/onto_test cargo test
     use super::*;
 
-    async fn setup() -> (Ontology, PgPool) {
+    async fn setup() -> (Ontology, Store) {
         let o = load(&std::fs::read_to_string("ontology.yaml").unwrap()).unwrap();
         let url = test_database_url();
         (o, connect(&url).await.unwrap())
@@ -948,13 +950,13 @@ mod tests {
         assert!(rows.contains("Strada Lipscani"), "{rows}");
     }
 
-    pub(super) async fn with_purpose(reads: &str) -> (Ontology, PgPool) {
+    pub(super) async fn with_purpose(reads: &str) -> (Ontology, Store) {
         let yaml = std::fs::read_to_string("ontology.yaml").unwrap();
         let pool = connect(&test_database_url()).await.unwrap();
         (load(&yaml.replacen("purposes:\n", &format!("purposes:\n  probe:\n    reads: {reads}\n"), 1)).unwrap(), pool)
     }
 
-    async fn rows(o: &Ontology, pool: &PgPool, sql: &str) -> usize {
+    async fn rows(o: &Ontology, pool: &Store, sql: &str) -> usize {
         query(o, pool, "test", "probe", "", sql).await.unwrap().iter().map(RecordBatch::num_rows).sum()
     }
 
@@ -993,8 +995,8 @@ mod tests {
 
     #[test]
     fn unknown_source_format_fails_load() {
-        let yaml = std::fs::read_to_string("ontology.yaml").unwrap().replace("data/agents.json", "data/agents.csv");
-        assert!(load(&yaml).err().unwrap().to_string().contains(r#"Agent: source "data/agents.csv" must be a .parquet, .json, .json.gz or .json.zst file, or a folder ending in /"#));
+        let yaml = std::fs::read_to_string("ontology.yaml").unwrap().replace("data/agents.json", "data/agents.txt");
+        assert!(load(&yaml).err().unwrap().to_string().contains(r#"Agent: source "data/agents.txt" must be a .csv, .parquet, .json, .json.gz or .json.zst file, or a folder ending in /"#));
     }
 
     #[test]
@@ -1161,7 +1163,7 @@ mod tests {
         let out = run("listing-maintenance", "SELECT price FROM listing WHERE listing_id = 2", "").await.unwrap();
         assert!(out.contains(&price.to_string()), "{out}");
 
-        let (_, pool) = setup().await;
+        let (_, Store::Postgres(pool)) = setup().await else { unreachable!() };
         let (actor, before, after): (String, Json<Value>, Json<Value>) =
             sqlx::query_as("SELECT actor, before, after FROM edits WHERE id = $1").bind(id).fetch_one(&pool).await.unwrap();
         assert_eq!(actor, "test");
@@ -1189,7 +1191,7 @@ mod tests {
 
     #[tokio::test]
     async fn edit_log_is_append_only() {
-        let (_, pool) = setup().await;
+        let (_, Store::Postgres(pool)) = setup().await else { unreachable!() };
         for sql in ["UPDATE edits SET reason = 'rewritten'", "DELETE FROM edits", "TRUNCATE edits"] {
             let err = sqlx::query(sql).execute(&pool).await.err().unwrap().to_string();
             assert!(err.contains("append-only"), "{sql}: {err}");

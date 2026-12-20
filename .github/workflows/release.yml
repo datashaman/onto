@@ -1,0 +1,39 @@
+name: Release binaries
+on:
+  workflow_dispatch:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - runner: macos-15
+            platform: macos-arm64
+          - runner: ubuntu-24.04
+            platform: linux-x86_64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo build --release --locked
+      - name: Verify packaged CLI
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then
+            export PATH="$(pg_config --bindir):$PATH"
+            python3 tests/release.py target/release/onto --postgres
+          else
+            test "$(uname -m)" = arm64
+            python3 tests/release.py target/release/onto
+          fi
+      - name: Package with checksum
+        run: |
+          tar -czf onto-${{ matrix.platform }}.tar.gz -C target/release onto
+          shasum -a 256 onto-${{ matrix.platform }}.tar.gz > onto-${{ matrix.platform }}.tar.gz.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: onto-${{ matrix.platform }}
+          path: onto-*.tar.gz*

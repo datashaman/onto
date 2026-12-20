@@ -79,7 +79,7 @@ pub fn event(job: &str, user: &str, purpose: &str, inputs: &[String], outputs: &
 /// (stdout carries the MCP protocol).
 pub async fn emit(event: Value) {
     // Tests write real edits under made-up purposes; keep them out of the lineage server.
-    if cfg!(test) {
+    if cfg!(test) || std::env::args().nth(1).as_deref() == Some("demo") {
         return;
     }
     let Ok(base) = std::env::var("OPENLINEAGE_URL") else { return };

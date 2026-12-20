@@ -1,13 +1,13 @@
 # onto
 
-A small, purpose-bound ontology layer over files. You describe your data once in `ontology.yaml`
+Give AI agents permission to correct a record while keeping sensitive fields hidden. You describe your data once in `ontology.yaml`
 (objects, links, derived objects, actions), and every read and write goes through it:
 
 - **Reads are filtered by purpose.** Unreadable fields come back as NULL. Objects with no readable
   fields return zero rows. Fields tagged `identifier` also need a nonblank justification.
   Rules are compiled to [Cedar](https://www.cedarpolicy.com/) policies.
 - **Writes only go through actions.** An action names the fields it may set and SQL rules the
-  result must pass. Edits are appended to a Postgres log that cannot be updated or deleted, and
+  result must pass. Edits are appended to a SQLite or PostgreSQL log and
   are overlaid on the source data at read time.
 - **Agents get the same rules over MCP.** `onto mcp <purpose>` serves `describe`, `query`, `get`
   and one tool per allowed action, with the purpose fixed by whoever starts the server.
@@ -15,22 +15,83 @@ A small, purpose-bound ontology layer over files. You describe your data once in
   [OpenLineage](https://openlineage.io/) event (e.g. to [Marquez](https://marquezproject.ai/)).
 
 Queries are SQL ([DataFusion](https://datafusion.apache.org/) dialect) over local or `s3://`
-Parquet and JSON files.
+Parquet and JSON files, plus local CSV files.
 
 See the [product specification](SPEC.md) for proposed releases and acceptance criteria.
 
 ## Quick start
 
-Needs Rust and a Postgres database for the edit log (the schema is created on first use):
+With the binary on your PATH, run `onto demo` from any directory. It uses bundled
+files and a temporary SQLite database, ignores project and service settings, and
+checks each result. [Replay the terminal recording](demo.cast) with `asciinema play demo.cast`.
+
+To build from this checkout with Rust, run the following commands.
 
 ```sh
-docker run -d --name onto-db -e POSTGRES_USER=onto -e POSTGRES_HOST_AUTH_METHOD=trust -p 127.0.0.1:54329:5432 postgres:16-alpine
-export DATABASE_URL=postgres://onto@127.0.0.1:54329/onto
-
-cargo build
+cargo build --locked
 export PATH="$PWD/target/debug:$PATH"
+onto demo
+onto explain listing-maintenance Agent.phone
+onto test
 onto query owner "SELECT * FROM streetstats"
 ```
+
+### Try your own files
+
+Start in an empty directory. For a standalone example, create
+a small CSV file and inspect the generated permissions.
+
+```sh
+mkdir data
+printf 'id,name,phone\n001,Ana,5550101\n002,Ion,5550102\n' > data/Customer.csv
+onto init ./data
+onto test
+onto explain local Customer.phone
+```
+
+In `ontology.yaml`, replace `reads: []` with `reads: [Customer.id, Customer.name]`.
+In `onto.tests.yaml`, change the expected result for `Customer.id` to `allowed`
+and add the second case below. Running the original test after broadening the
+grant will fail until you review that change.
+
+```yaml
+cases:
+  - { purpose: local, read: Customer.id, expect: allowed }
+  - { purpose: local, read: Customer.phone, expect: denied }
+```
+
+```sh
+onto test
+onto query local "SELECT id, name, phone FROM customer"
+onto get local Customer 001
+```
+
+The query preserves the leading zeroes and returns NULL for the phone. The
+single-record result omits the phone. Run `onto mcp local` to use the same grants
+in a stdio client.
+
+Discovery and local CSV reads load the dataset into memory. Discovery treats each file or part folder as one object. It checks integer and
+text columns across all rows and prefers a unique, nonblank `id` or `*_id`.
+Resolve ambiguous keys with `onto init ./data Customer=id Order=order_id`.
+Unresolved objects are skipped. When retrying a partial import, use a fresh
+directory or move your existing configuration aside. Init never replaces an
+ontology or an existing test suite. Review suggested links and sensitive fields
+before adding grants. Detection is incomplete. New columns stay unpublished.
+
+### Verify and inspect
+
+`onto explain` checks Cedar without opening a dataset. `onto test` checks the
+[policy cases](onto.tests.yaml) without opening the edit log or contacting a
+service. Action cases use the types of your supplied fixture values, so quote
+CSV strings and include every field the rules need. Outcomes are `allowed`,
+`denied`, `requires_justification` and `rule_rejected`. Errors and mismatches
+exit nonzero. `onto history Listing 1` prints edits in order. Keep history and
+explanations with the operator because they can reveal restricted information.
+
+SQLite defaults to `.onto/edits.sqlite` in the ontology directory. Keep `.onto/`
+and `audit.log` out of version control. Init adds both to `.gitignore`. The file owner can modify local state.
+Set `DATABASE_URL` to use PostgreSQL. A connection failure stops the command.
+Switching backends does not migrate existing edits.
 
 ## Walkthrough: correct a listing price
 
@@ -95,13 +156,18 @@ and run `onto query management "SELECT * FROM streetstats"`.
 
 | Record | What to check |
 |---|---|
-| Postgres `edits` table | Who changed the price, when, why, and the previous and new values |
+| `onto history Listing 1` | Who changed the price, when, why, and the previous and new values |
 | Local `audit.log` | Who accessed `Agent.phone` and their justification |
 | Optional OpenLineage events | Which objects a query, derivation or action read or produced |
 
 ## CLI reference
 
 ```
+onto demo
+onto init <directory> [Object=key ...]
+onto explain <purpose> <Object.field>
+onto test
+onto history <Object> <key>
 onto policies                                          # print the generated Cedar policies
 onto query <purpose> <sql> [justification]
 onto get <purpose> <Object> <key> [justification]      # one object, links followed one step
@@ -165,6 +231,7 @@ identifier.
 
 | Source | Read as |
 |---|---|
+| `data/x.csv` | local UTF-8 with unique headers, text columns, empty cells as NULL |
 | `data/x.parquet` | one Parquet file |
 | `data/x.json`, `.json.gz`, `.json.zst` | newline-delimited JSON, optionally compressed |
 | `data/x/` (trailing `/`) | a folder of part files: Parquet, or JSON with `format: json` |
@@ -173,7 +240,7 @@ Folders follow the Spark/Athena layout: part files with or without an extension,
 with `_` or `.` skipped (`_SUCCESS`, `.crc`, `_temporary/`), and `key=value` folders become text
 columns. Filters on those columns skip the other folders. JSON parts can mix plain, `.gz` and `.zst`.
 
-Any of these can be an `s3://bucket/...` path. Credentials come from the standard `AWS_*`
+Parquet and JSON sources can use an `s3://bucket/...` path. Credentials come from the standard `AWS_*`
 environment variables (`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`,
 `AWS_REGION`, and `AWS_ENDPOINT` / `AWS_ALLOW_HTTP` for S3-compatible stores). Profiles and SSO in
 `~/.aws/config` are not read; export them first with
@@ -187,7 +254,6 @@ absolute path to this repository when configuring Claude Code.
 
 ```sh
 claude mcp add onto-listings \
-  -e DATABASE_URL=postgres://onto@127.0.0.1:54329/onto \
   -e ONTO_DIR=/path/to/onto \
   -- /path/to/onto/target/debug/onto mcp listing-maintenance
 ```
@@ -209,7 +275,7 @@ what needs approval.
 
 | Variable | Purpose |
 |---|---|
-| `DATABASE_URL` | Postgres for the edit log (required) |
+| `DATABASE_URL` | Optional PostgreSQL edit log |
 | `ONTO_DIR` | folder holding `ontology.yaml`; relative sources resolve from here (default: current directory) |
 | `OPENLINEAGE_URL` | send lineage events to `$OPENLINEAGE_URL/api/v1/lineage` (http only) |
 | `AWS_*` | S3 access, see above |
@@ -217,7 +283,18 @@ what needs approval.
 Successful queries and gets append one entry per identifier field evaluated to `audit.log`
 in the ontology folder, including identifiers used in filters and linked objects.
 
-## Tests
+## Release checks
+
+`python3 tests/release.py target/debug/onto` exercises the CLI and real stdio MCP
+sessions in temporary directories. Add `--postgres` with PostgreSQL server tools
+on PATH to repeat the correction in a private cluster. The [release workflow](.github/workflows/release.yml)
+builds macOS arm64 and Linux x86-64 archives with SHA-256 checksums on version tags
+or manual dispatch. Verify each download with `shasum -a 256 -c <archive>.sha256`.
+
+## Rust tests
+
+With a scratch PostgreSQL server running, for example
+`docker run -d --name onto-db -e POSTGRES_USER=onto -e POSTGRES_HOST_AUTH_METHOD=trust -p 127.0.0.1:54329:5432 postgres:16-alpine`, run
 
 ```sh
 createdb -h 127.0.0.1 -p 54329 -U onto onto_test   # once

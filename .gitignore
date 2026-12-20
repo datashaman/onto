@@ -1,3 +1,4 @@
 target/
 audit.log
 .marquez-backup/
+.onto/

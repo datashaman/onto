@@ -1,0 +1,229 @@
+use super::*;
+use std::{collections::HashSet, path::Path};
+
+pub fn csv_batch(path: &str) -> Result<RecordBatch> {
+    // csv tolerates unclosed quotes, which can silently merge multiple records.
+    let bytes = std::fs::read(path)?;
+    let data = bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(&bytes);
+    let mut quoted = false;
+    let mut row = 1;
+    let mut i = 0;
+    while i < data.len() {
+        match data[i] {
+            b'"' if quoted && data.get(i + 1) == Some(&b'"') => i += 1,
+            b'"' => {
+                let separator = |c: &u8| matches!(c, b',' | b'\r' | b'\n');
+                let valid = if quoted { data.get(i + 1).is_none_or(separator) } else { i == 0 || separator(&data[i - 1]) };
+                if !valid {
+                    return Err(format!("{path}: row {row}: malformed quote").into());
+                }
+                quoted = !quoted;
+            }
+            b'\n' if !quoted => row += 1,
+            _ => {}
+        }
+        i += 1;
+    }
+    if quoted {
+        return Err(format!("{path}: row {row}: unclosed quote").into());
+    }
+    let mut reader = csv::Reader::from_reader(data);
+    let headers = reader.headers().map_err(|_| format!("{path}: row 1: invalid UTF-8 header"))?.clone();
+    let mut seen = HashSet::new();
+    if headers.is_empty() || headers.iter().any(|h| h.trim().is_empty() || !seen.insert(h)) {
+        return Err(format!("{path}: row 1: duplicate or empty header").into());
+    }
+    // shortcut: CSV is materialised in memory, use a streaming provider for large exports.
+    let mut columns = vec![Vec::new(); headers.len()];
+    for (i, row) in reader.records().enumerate() {
+        let row = row.map_err(|_| format!("{path}: row {}: malformed CSV or invalid UTF-8", i + 2))?;
+        for (column, value) in columns.iter_mut().zip(&row) {
+            column.push((!value.is_empty()).then(|| value.to_owned()));
+        }
+    }
+    Ok(RecordBatch::try_from_iter(headers.iter().zip(columns.into_iter().map(|v| Arc::new(StringArray::from(v)) as ArrayRef)))?)
+}
+
+struct Dataset {
+    source: String,
+    json: bool,
+    fields: BTreeMap<String, DataType>,
+    key: String,
+}
+
+async fn inspect(path: &Path, name: &str, selection: Option<&str>) -> Result<Dataset> {
+    let mut source = path.to_str().ok_or("non-UTF-8 path")?.to_owned();
+    let mut json = uncompressed_name(&source).ends_with(".json");
+    let ctx = new_ctx();
+    if path.is_dir() {
+        source.push('/');
+        let files = part_files(&ctx, &source).await?;
+        json = files.iter().all(|(f, _)| uncompressed_name(f.location.as_ref()).ends_with(".json"));
+    } else if !json && !source.ends_with(".csv") && !source.ends_with(".parquet") {
+        return Err("unsupported file".into());
+    }
+    let csv = source.ends_with(".csv");
+    register_source(&ctx, "src", &source, json)
+        .await
+        .map_err(|e| if csv { e.to_string() } else { "cannot read schema".into() })?;
+    let df = ctx.table("src").await?;
+    let fields: BTreeMap<_, _> = df.schema().fields().iter().map(|f| (f.name().clone(), f.data_type().clone())).collect();
+    if fields.keys().any(|f| !plain(f)) || !plain(name) {
+        return Err("rename invalid object or property names".into());
+    }
+    let batches = df.collect().await.map_err(|_| "cannot read all rows")?;
+    let count = batches.iter().map(RecordBatch::num_rows).sum::<usize>();
+    if count == 0 {
+        return Err("empty dataset".into());
+    }
+    let mut candidates = Vec::new();
+    for (field, ty) in &fields {
+        if !(ty.is_integer() || matches!(ty, DataType::Utf8 | DataType::Utf8View | DataType::LargeUtf8)) {
+            continue;
+        }
+        let mut seen = HashSet::new();
+        for batch in &batches {
+            let col = batch.column_by_name(field).ok_or("missing column")?;
+            for i in 0..batch.num_rows() {
+                if !col.is_null(i) {
+                    let value = ScalarValue::try_from_array(col, i)?.to_string();
+                    if !value.trim().is_empty() {
+                        seen.insert(value);
+                    }
+                }
+            }
+        }
+        if seen.len() == count {
+            candidates.push(field.as_str());
+        }
+    }
+    let is_id = |c: &str| c.eq_ignore_ascii_case("id") || c.to_lowercase().ends_with("_id");
+    let ids: Vec<_> = candidates.iter().copied().filter(|c| is_id(c)).collect();
+    println!("{name}: {count} rows, unique nonblank columns {candidates:?}");
+    let choices = if fields.keys().any(|f| is_id(f)) { &ids } else { &candidates };
+    let key = match (selection, choices.as_slice()) {
+        (Some(k), _) if candidates.contains(&k) => k.to_owned(),
+        (None, [k]) => k.to_string(),
+        _ => return Err(format!("need one verified key; retry with {name}=<column>").into()),
+    };
+    Ok(Dataset { source, json, fields, key })
+}
+
+pub async fn init(dir: &str, keys: &[&str]) -> Result<()> {
+    if Path::new("ontology.yaml").try_exists()? {
+        return Err("ontology.yaml already exists".into());
+    }
+    if dir.contains("://") {
+        return Err("init needs a local directory".into());
+    }
+    let mut selections = BTreeMap::new();
+    for pair in keys {
+        let (object, key) = pair.split_once('=').ok_or("expected Object=key")?;
+        if selections.insert(object, key).is_some() {
+            return Err("duplicate key selection".into());
+        }
+    }
+    let mut datasets = BTreeMap::new();
+    let mut names = HashSet::new();
+    let mut entries = std::fs::read_dir(dir)?.collect::<std::io::Result<Vec<_>>>()?;
+    entries.sort_by_key(|e| e.file_name());
+    for entry in entries {
+        let path = entry.path();
+        let file = entry.file_name();
+        let Some(file) = file.to_str() else {
+            eprintln!("Skipped non-UTF-8 filename");
+            continue;
+        };
+        let ty = entry.file_type()?;
+        if file.starts_with('.') || !(ty.is_file() || ty.is_dir()) {
+            eprintln!("Skipped {file}");
+            continue;
+        }
+        let name = if ty.is_dir() { file } else { uncompressed_name(file).rsplit_once('.').map_or(file, |p| p.0) };
+        match inspect(&path, name, selections.remove(name)).await {
+            Ok(data) => {
+                if !names.insert(name.to_lowercase()) {
+                    return Err(format!("duplicate object {name}").into());
+                }
+                println!("{name}: selected key {}", data.key);
+                datasets.insert(name.to_owned(), data);
+            }
+            Err(e) => eprintln!("Skipped {file}: {e}"),
+        }
+    }
+    if !selections.is_empty() {
+        return Err("unknown object in key selection".into());
+    }
+    if datasets.is_empty() {
+        return Err("no datasets with verified keys".into());
+    }
+    let mut yaml = "objects:\n".to_owned();
+    let mut cases = vec![];
+    for (name, data) in &datasets {
+        let mut props = Map::new();
+        for f in data.fields.keys() {
+            let sensitive = ["email", "phone", "mobile", "ssn", "passport"].iter().any(|token| f.to_lowercase().contains(token));
+            if sensitive {
+                println!("Possible identifier: {name}.{f}");
+            }
+            props.insert(f.clone(), if sensitive { json!({"tags":["identifier"]}) } else { json!({}) });
+        }
+        let mut object = json!({"source":data.source, "key":data.key, "properties":props});
+        if data.json && data.source.ends_with('/') {
+            object["format"] = json!("json");
+        }
+        for line in serde_norway::to_string(&json!({(name):object}))?.lines() {
+            yaml += &format!("  {line}\n");
+        }
+        let mut links = false;
+        for (other, target) in &datasets {
+            if name == other {
+                continue;
+            }
+            let via = if target.key == "id" { format!("{}_id", other.to_lowercase()) } else { target.key.clone() };
+            let Some(ty) = data.fields.get(&via) else {
+                continue;
+            };
+            let target_type = &target.fields[&target.key];
+            let compatible =
+                ty == target_type || (ty.is_integer() && target_type.is_integer()) || (ty.is_string() && target_type.is_string());
+            if compatible && !data.fields.contains_key(other) {
+                println!("Suggested link: {name}.{via} → {other}.{} (matching name and type)", target.key);
+                if !links {
+                    yaml += "    # links:\n";
+                    links = true;
+                }
+                yaml += &format!("    #   {other}: {{ to: {other}, via: {via} }}\n");
+            }
+        }
+        cases.push(json!({"purpose":"local", "read":format!("{name}.{}",data.key), "expect":"denied"}));
+    }
+    yaml += "purposes:\n  local:\n    reads: []\nactions: {}\n";
+    load(&yaml)?;
+    let tests = serde_norway::to_string(&json!({"cases":cases}))?;
+    std::fs::File::create_new("ontology.yaml")?.write_all(yaml.as_bytes())?;
+    match std::fs::File::create_new("onto.tests.yaml") {
+        Ok(mut file) => file.write_all(tests.as_bytes())?,
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => println!("Kept existing onto.tests.yaml"),
+        Err(e) => return Err(e.into()),
+    }
+    let ignore = Path::new(".gitignore");
+    let existing = match std::fs::read_to_string(ignore) {
+        Ok(s) => s,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(e.into()),
+    };
+    let missing: Vec<_> =
+        [".onto/", "audit.log"].into_iter().filter(|pattern| !existing.lines().any(|line| line == *pattern)).collect();
+    if !missing.is_empty() && !ignore.is_symlink() {
+        let mut file = OpenOptions::new().create(true).append(true).open(ignore)?;
+        if !existing.is_empty() && !existing.ends_with('\n') {
+            writeln!(file)?;
+        }
+        writeln!(file, "{}", missing.join("\n"))?;
+    }
+    println!(
+        "Created ontology.yaml with no grants. Identifier detection is incomplete. Review tags, links and grants, update onto.tests.yaml and run onto test."
+    );
+    Ok(())
+}

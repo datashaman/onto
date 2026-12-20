@@ -158,9 +158,8 @@ actions:
         let reads = store.gets.load(Ordering::SeqCst);
         let id = edit("Rename").await.unwrap();
         assert_eq!(store.gets.load(Ordering::SeqCst) - reads, 1, "both rules reuse the fetched row");
-        let before: String = sqlx::query_scalar("SELECT before->>'label' FROM edits WHERE id = $1")
-            .bind(id).fetch_one(&pool).await.unwrap();
-        assert_eq!(before, "A");
+        let edits = pool.history(&object, "1").await.unwrap();
+        assert_eq!(edits.iter().find(|e| e["id"] == id).unwrap()["before"]["label"], "A");
         let row = get(&o, &pool, "test", "test", "", &object, "1").await.unwrap();
         assert_eq!(row["label"], "1e-7");
     }

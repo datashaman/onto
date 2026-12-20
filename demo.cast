@@ -1,0 +1,11 @@
+{"version": 2, "width": 94, "height": 14, "title": "Onto — a permitted correction and a blocked disclosure"}
+[0, "o", "$ onto demo\r\n"]
+[0.7, "o", "listing-maintenance   Listing 1 with \"Ana Pop\"   Price 120000\r\n"]
+[1.95, "o", "listing-maintenance   Agent phone             Hidden by policy\r\n"]
+[3.2, "o", "listing-maintenance   Price -1                Rejected by price > 0\r\n"]
+[4.45, "o", "listing-maintenance   Price 125000            Recorded (Confirmed against mandate)\r\n"]
+[5.7, "o", "owner                 Street total            330000 → 335000\r\n"]
+[6.95, "o", "operator              Listing 1 history       1 edit, 120000 → 125000\r\n"]
+[8.2, "o", "\r\n"]
+[9.45, "o", "Try your files: onto init ./data\r\n"]
+[12, "o", "$ "]
