@@ -17,6 +17,8 @@ A small, purpose-bound ontology layer over files. You describe your data once in
 Queries are SQL ([DataFusion](https://datafusion.apache.org/) dialect) over local or `s3://`
 Parquet and JSON files.
 
+See the [product specification](SPEC.md) for proposed releases and acceptance criteria.
+
 ## Quick start
 
 Needs Rust and a Postgres database for the edit log (the schema is created on first use):
