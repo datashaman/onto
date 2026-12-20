@@ -21,7 +21,16 @@ See the [product specification](SPEC.md) for proposed releases and acceptance cr
 
 ## Quick start
 
-With the binary on your PATH, run `onto demo` from any directory. It uses bundled
+Install with [Homebrew](https://github.com/datashaman/homebrew-tap) on Apple silicon
+macOS or x86-64 Linux with glibc 2.38 or newer.
+
+```sh
+brew install datashaman/tap/onto
+onto demo
+```
+
+You can also [download a prebuilt binary and checksum](https://github.com/datashaman/onto/releases/latest).
+Run `onto demo` from any directory. It uses bundled
 files and a temporary SQLite database, ignores project and service settings, and
 checks each result. [Replay the terminal recording](demo.cast) with `asciinema play demo.cast`.
 
