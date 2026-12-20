@@ -2,6 +2,7 @@
 name = "onto"
 version = "0.1.0"
 edition = "2024"
+license = "MIT"
 
 [dependencies]
 cedar-policy = "4.16"
