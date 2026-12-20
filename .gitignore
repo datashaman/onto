@@ -1,4 +1,3 @@
 target/
-.pg/
 audit.log
 .marquez-backup/
