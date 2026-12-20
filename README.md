@@ -11,14 +11,15 @@ Give AI agents permission to correct a record while keeping sensitive fields hid
   are overlaid on the source data at read time.
 - **Agents get the same rules over MCP.** `onto mcp <purpose>` serves `describe`, `query`, `get`
   and one tool per allowed action, with the purpose fixed by whoever starts the server.
-- **Every access is lineage.** Each query, get and action can emit an
+- **Shared projects bind access to identity.** [`onto serve`](#shared-mcp-service) assigns a tenant and purpose to each verified OAuth subject and client.
+- **Local projects support lineage.** Each query, get and action can emit an
   [OpenLineage](https://openlineage.io/) event (e.g. to [Marquez](https://marquezproject.ai/)).
 
 Queries are SQL ([DataFusion](https://datafusion.apache.org/) dialect) over local or `s3://`
 Parquet and JSON files, local CSV files and PostgreSQL tables.
 
 See the [product specification](SPEC.md) for proposed releases and acceptance criteria.
-The [v0.3.0 security draft](SECURITY-SPEC.md) covers proposed authentication and tenant isolation.
+The [v0.3.0 security specification](SECURITY-SPEC.md) covers authentication and tenant isolation.
 
 ## Quick start
 
@@ -184,6 +185,8 @@ onto query <purpose> <sql> [justification]
 onto get <purpose> <Object> <key> [justification]      # one object, links followed one step
 onto act <purpose> <Action> <key> <params-json> <reason>
 onto mcp <purpose>                                     # MCP server over stdio
+onto serve                                             # shared HTTP MCP
+onto history <dataset> <tenant> <Object> <key>         # shared operator history
 ```
 
 ## The ontology
@@ -265,8 +268,8 @@ Homebrew, run `brew upgrade datashaman/tap/onto`.
 
 Give a dedicated login schema usage and SELECT on the tables or columns it
 needs. Onto opens read-only transactions and rejects source roles with INSERT,
-UPDATE, DELETE or TRUNCATE privileges on selected tables. Use a local connection
-or secure tunnel. This build of SQLx has no TLS backend.
+UPDATE, DELETE or TRUNCATE privileges on selected tables. For TCP use
+`sslmode=verify-full` and a trusted CA. Shared projects require this mode.
 
 From an empty directory, discover tables using the source alias `crm`.
 Supply the actual connection string through the environment.
@@ -341,20 +344,71 @@ The server enforces the same permissions and action rules as the CLI. Agent edit
 `<user> via mcp`. Tools carry MCP annotations (read-only vs destructive) so clients can decide
 what needs approval.
 
+## Shared MCP service
+
+Use one Onto instance behind an HTTPS reverse proxy on a trusted host. Give
+agents access only to the HTTPS endpoint. Keep the shell, databases, files
+and process environment private. This milestone supports tenant isolation.
+Concurrent updates to one record and safe retries remain open issues.
+
+1. Copy the [sales example](SECURITY-SPEC.md#configuration-contract) into
+   `ontology.yaml`. Set the public resource URL ending in `/mcp`, issuer,
+   introspection endpoint and assignments. Each subject and client pair
+   gets one tenant and purpose. Keep the dataset ID stable across restarts.
+2. Give every source a private text `tenant_key`. Keys must be unique within
+   a tenant. Map composite PostgreSQL keys manually. To restrict orders to
+   their owner, add `filters: { Order: { owner_id: subject } }` under the purpose.
+   Keep both scope columns out of `properties`. Filters apply independently
+   to each source before links, SQL and edits. Review derived output grants
+   and tag sensitive columns on each derived object.
+3. Supply read-only source credentials and a separate PostgreSQL edit database
+   with a distinct database name. For TCP, append
+   `?sslmode=verify-full&sslrootcert=/path/to/ca.pem` to each database URL.
+   Local Unix sockets are also supported. The edit role needs a private schema
+   where it can create tables, indexes, a function and triggers at startup.
+4. Set the OAuth credentials below and run `onto serve` from the project
+   directory. Forward `/mcp` and `/.well-known/oauth-protected-resource/mcp`
+   to the loopback listener. Preserve Authorization, Origin and Mcp-Session-Id
+   headers in transit. Disable caching and logging of tokens and bodies.
+
+Connect a Streamable HTTP MCP client to the public resource. Onto accepts JSON
+POST requests and DELETE for session termination. It checks each bearer token
+by HTTPS introspection using HTTP Basic client authentication. The response must
+include `active: true`, matching `iss` and `aud`, a future `exp`, `sub`, `client_id`
+and the `onto:use` scope. Reinitialize after an hour or a policy reload.
+
+Replace the YAML atomically and send `kill -HUP <pid>`. Onto pauses admissions,
+drains active requests and invalidates sessions. Wait for `policy activated`
+before treating revocation as complete. A failed reload returns HTTP 503
+until a corrected reload succeeds. Restart to change environment variables.
+
+Shared projects disable local data commands and stdio MCP. Inspect an edit
+with `onto history sales-prod north Order 42`. Shared history uses `onto_edits`
+and ignores legacy edits. Never reuse dataset IDs or record keys for unrelated
+data. Decisions and identifier access go to `onto_audit`. Edits and their audit
+entries commit together. Shared requests skip local audit files and OpenLineage.
+
 ## Configuration
 
 | Variable | Purpose |
 |---|---|
 | `<ALIAS>_DATABASE_URL` | PostgreSQL source connection, for example `CRM_DATABASE_URL` |
-| `DATABASE_URL` | Optional PostgreSQL edit log |
+| `DATABASE_URL` | PostgreSQL edit log, required for shared projects |
+| `ONTO_LISTEN` | Loopback address for `serve` (default `127.0.0.1:8080`) |
+| `ONTO_OAUTH_CLIENT_ID`, `ONTO_OAUTH_CLIENT_SECRET` | Service credentials for token introspection |
+| `ONTO_OAUTH_CA` | Optional PEM bundle to replace the default introspection trust roots |
 | `ONTO_DIR` | folder holding `ontology.yaml`; relative sources resolve from here (default: current directory) |
 | `OPENLINEAGE_URL` | send lineage events to `$OPENLINEAGE_URL/api/v1/lineage` (http only) |
 | `AWS_*` | S3 access, see above |
 
-Successful queries and gets append one entry per identifier field evaluated to `audit.log`
+Successful local queries and gets append one entry per identifier field evaluated to `audit.log`
 in the ontology folder, including identifiers used in filters and linked objects.
 
 ## Release checks
+
+`python3 tests/shared.py target/debug/onto` runs the two-tenant HTTP suite
+with a temporary HTTPS issuer and PostgreSQL cluster. Put OpenSSL 3 and
+PostgreSQL server tools on PATH and run as a non-root user.
 
 `python3 tests/release.py target/debug/onto` exercises the CLI and real stdio MCP
 sessions in temporary directories. Add `--postgres` with PostgreSQL server tools
@@ -378,12 +432,12 @@ database name, even on another server.
 
 ## Limits
 
-This prototype trusts the operator to choose the purpose and uses `$USER` for attribution.
+Local projects trust the operator to choose the purpose and use `$USER` for attribution.
 Anyone who can launch the CLI can select any configured purpose. Concurrent edits to the
 same field can both succeed, with the later edit ID winning.
 
-Each request rebuilds every object from its sources, the edit overlay re-reads
-the whole edit history, and `audit.log` is a local file.
+Reads rebuild objects from their sources and re-read the matching edit history.
+Size shared workloads for the filtered rows to fit in memory.
 Places that take a known shortcut are marked `shortcut:` in the code.
 
 ## License

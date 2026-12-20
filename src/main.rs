@@ -43,6 +43,8 @@ mod mcp;
 mod operator;
 mod postgres;
 mod storage;
+mod security;
+mod serve;
 
 // Send + Sync so futures can run on the MCP server's multi-threaded runtime.
 type Result<T> = std::result::Result<T, Box<dyn Error + Send + Sync>>;
@@ -55,6 +57,8 @@ const FORBID_UNJUSTIFIED_IDENTIFIERS: &str = r#"forbid(principal, action, resour
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Ontology {
+    #[serde(default, deserialize_with = "security::required_if_present")]
+    security: Option<security::Security>,
     objects: BTreeMap<String, Object>,
     purposes: BTreeMap<String, Purpose>,
     #[serde(default)]
@@ -69,6 +73,7 @@ struct Ontology {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Object {
+    tenant_key: Option<String>,
     source: Option<String>,
     /// `parquet` or `json` (newline-delimited). Only needed for a folder of JSON part files: folders
     /// default to Parquet and single files go by their extension.
@@ -107,13 +112,29 @@ fn uncompressed_name(name: &str) -> &str {
 }
 
 impl Object {
-    async fn register(&self, ctx: &SessionContext, schema_only: bool) -> Result<()> {
+    async fn register(&self, ctx: &SessionContext, schema_only: bool, predicates: &[(&str, &str)]) -> Result<()> {
         let path = self.source.as_deref().ok_or("derived object has no source")?;
         if path.starts_with("postgres://") {
-            ctx.register_batch("src", postgres::batch(path, self, schema_only).await?)?;
+            ctx.register_batch("src", postgres::batch(path, self, schema_only, predicates).await?)?;
             return Ok(());
         }
-        register_source(ctx, "src", path, self.json()).await
+        if predicates.is_empty() {
+            return register_source(ctx, "src", path, self.json()).await;
+        }
+        let raw = new_ctx();
+        register_source(&raw, "src", path, self.json()).await?;
+        let mut df = raw.table("src").await?;
+        for &(key, value) in predicates {
+            if !df.schema().field_with_unqualified_name(key)?.data_type().is_string() {
+                return Err("scope columns must be text".into());
+            }
+            df = df.filter(Expr::Column(Column::from_name(key)).eq(lit(value)))?;
+        }
+        let df = df.select(self.properties.keys().map(|k| Expr::Column(Column::from_name(k))))?;
+        // Materialise the boundary before the optimizer can combine it with client expressions.
+        let scoped = if schema_only { df.limit(0, Some(0))? } else { df.cache().await? };
+        ctx.register_table("src", scoped.into_view())?;
+        Ok(())
     }
 
     /// Whether the source is newline-delimited JSON: `format: json`, or a .json file.
@@ -132,6 +153,8 @@ struct Property {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Purpose {
+    #[serde(default)]
+    filters: BTreeMap<String, BTreeMap<String,String>>,
     reads: Vec<String>,
 }
 
@@ -202,6 +225,7 @@ fn load(yaml: &str) -> Result<Ontology> {
             check(o.purposes.contains_key(p), format!("{name}: unknown purpose {p:?}"))?;
         }
     }
+    security::validate(&o)?;
     o.policies = PolicySet::from_str(&cedar_policies(&o))?;
     o.entities = field_entities(&o)?;
     Ok(o)
@@ -256,12 +280,17 @@ fn field_entities(o: &Ontology) -> Result<Entities> {
     Ok(Entities::from_json_value(json!(list), None)?)
 }
 
-fn allowed(o: &Ontology, user: &str, action: &str, resource: EntityUid, purpose: &str, justification: &str) -> Result<bool> {
+fn allowed(o: &Ontology, store: Option<&Store>, user: &str, action: &str, resource: EntityUid, purpose: &str, justification: &str) -> Result<bool> {
+    let mut context = match store {
+        Some(Store::Shared(scope)) => scope.context.clone(),
+        _ => json!({ "purpose": purpose }),
+    };
+    context["justification"] = json!(justification);
     let request = Request::new(
         uid("User", user)?,
         uid("Action", action)?,
         resource,
-        Context::from_json_value(json!({ "purpose": purpose, "justification": justification }), None)?,
+        Context::from_json_value(context, None)?,
         None,
     )?;
     Ok(Authorizer::new().is_authorized(&request, &o.policies, &o.entities).decision() == Decision::Allow)
@@ -433,6 +462,13 @@ async fn register_source(ctx: &SessionContext, name: &str, path: &str, json: boo
 /// Built in a private session, so the raw source is never nameable from user SQL.
 // shortcut: re-reads the whole edit history per request; materialise when edits get large.
 async fn current(name: &str, ob: &Object, pool: &Store) -> Result<DataFrame> {
+    let predicates = match pool {
+        Store::Shared(scope) => scope.predicates(name, ob)?,
+        _ if ob.tenant_key.is_some() => return Err("missing tenant context".into()),
+        _ => vec![],
+    };
+    let ctx = new_ctx();
+    ob.register(&ctx, false, &predicates).await?;
     let rows = pool.latest(name).await?;
     let column = |pick: fn(&(String, String, String)) -> &str| -> ArrayRef {
         Arc::new(StringArray::from_iter_values(rows.iter().map(pick)))
@@ -442,8 +478,6 @@ async fn current(name: &str, ob: &Object, pool: &Store) -> Result<DataFrame> {
         vec![column(|r| &r.0), column(|r| &r.1), column(|r| &r.2)],
     )?;
 
-    let ctx = new_ctx();
-    ob.register(&ctx, false).await?;
     ctx.register_batch("edits", edits)?;
     let src = ctx.table("src").await?;
     // Only fields that have edits get the overlay. Untouched fields stay plain source columns, so
@@ -496,7 +530,7 @@ async fn session(o: &Ontology, pool: &Store, user: &str, purpose: &str, justific
         for f in df.schema().fields() {
             let name = f.name();
             let field = format!("{obj}.{name}");
-            if !allowed(o, user, "read", uid("Field", &field)?, purpose, justification)? {
+            if !allowed(o, Some(pool), user, "read", uid("Field", &field)?, purpose, justification)? {
                 exprs.push(lit(ScalarValue::try_from(f.data_type())?).alias(name));
                 continue;
             }
@@ -524,6 +558,16 @@ async fn session(o: &Ontology, pool: &Store, user: &str, purpose: &str, justific
         s.ctx.register_table(obj.to_lowercase(), view.into_view())?;
         Ok(())
     };
+    for (obj, df) in build_objects(o, Some(pool), &mut s.derived).await? {
+        register(&mut s, obj, df)?;
+    }
+    Ok(s)
+}
+
+/// Without a store, plan the entire revision using only source schemas.
+async fn build_objects<'a>(
+    o: &'a Ontology, pool: Option<&Store>, derived: &mut BTreeMap<String, Vec<String>>,
+) -> Result<Vec<(&'a String, DataFrame)>> {
     // Objects are built unmasked in a private session, so derived SQL sees full data and the raw
     // sources stay unnameable. Each object is then masked for this request on its own grants.
     // Identifier reads inside derived SQL are not audited: tag derived columns that carry identifiers.
@@ -531,7 +575,10 @@ async fn session(o: &Ontology, pool: &Store, user: &str, purpose: &str, justific
     let mut built: Vec<(&String, DataFrame)> = Vec::new();
     let mut plans = Vec::new();
     for (obj, ob) in o.objects.iter().filter(|(_, ob)| ob.sql.is_none()) {
-        let df = current(obj, ob, pool).await?;
+        let df = match pool {
+            Some(pool) => current(obj, ob, pool).await?,
+            None => serve::validate_source(o, obj, ob).await?,
+        };
         plans.push((obj.to_lowercase(), df.logical_plan().clone()));
         private.register_table(obj.to_lowercase(), df.clone().into_view())?;
         built.push((obj, df));
@@ -551,7 +598,7 @@ async fn session(o: &Ontology, pool: &Store, user: &str, purpose: &str, justific
                         return Err(format!("{obj}: sql does not return property {missing:?}").into());
                     }
                     let df = df.select(cols.iter().map(|c| Expr::Column(Column::from_name(c))))?;
-                    s.derived.insert(obj.to_lowercase(), lineage::tables(df.logical_plan(), &plans));
+                    derived.insert(obj.to_lowercase(), lineage::tables(df.logical_plan(), &plans));
                     plans.push((obj.to_lowercase(), df.logical_plan().clone()));
                     private.register_table(obj.to_lowercase(), df.clone().into_view())?;
                     built.push((obj, df));
@@ -567,10 +614,7 @@ async fn session(o: &Ontology, pool: &Store, user: &str, purpose: &str, justific
         }
         pending = left;
     }
-    for (obj, df) in built {
-        register(&mut s, obj, df)?;
-    }
-    Ok(s)
+    Ok(built)
 }
 
 // shortcut: local append-only file, not tamper-proof; move into Postgres or an external sink before real use.
@@ -584,16 +628,28 @@ fn audit(user: &str, purpose: &str, justification: &str, field: &str) -> Result<
 async fn query(o: &Ontology, pool: &Store, user: &str, purpose: &str, justification: &str, sql: &str) -> Result<Vec<RecordBatch>> {
     let justification = justification.trim();
     let s = session(o, pool, user, purpose, justification).await?;
+    if o.security.is_some() {
+        use datafusion::sql::{parser::Statement, sqlparser::ast::Statement as Sql};
+        let state = s.ctx.state();
+        let stmt = state.sql_to_statement(sql, &state.config().options().sql_parser.dialect)?;
+        if !matches!(stmt, Statement::Statement(q) if matches!(*q, Sql::Query(_))) {
+            return Err("shared SQL accepts queries only".into());
+        }
+    }
     let df = s.ctx.sql_with_options(sql, read_only()).await?;
     let inputs = lineage::tables(df.logical_plan(), &s.views);
     let out = df.collect().await?;
-    report_reads(&s, user, purpose, justification, "query", &inputs).await?;
+    report_reads(pool, &s, user, purpose, justification, "query", &inputs).await?;
     Ok(out)
 }
 
 /// Lineage for a completed read. Derived objects are built inside the read, so their build steps
 /// ran too: report them upstream first.
-async fn report_reads(s: &Session, user: &str, purpose: &str, justification: &str, job: &str, inputs: &[String]) -> Result<()> {
+async fn report_reads(pool: &Store, s: &Session, user: &str, purpose: &str, justification: &str, job: &str, inputs: &[String]) -> Result<()> {
+    if let Store::Shared(scope) = pool {
+        let fields: Vec<_> = s.identifiers.iter().filter(|(_, used)| used.load(Ordering::Relaxed)).map(|(f, _)| f.clone()).collect();
+        return security::audit(&mut *scope.db.acquire().await?, &scope.context, job, "allowed", &fields).await;
+    }
     for (field, used) in &s.identifiers {
         if used.load(Ordering::Relaxed) {
             audit(user, purpose, justification, field)?;
@@ -646,7 +702,7 @@ async fn get(o: &Ontology, pool: &Store, user: &str, purpose: &str, justificatio
     }
     inputs.sort();
     inputs.dedup();
-    report_reads(&s, user, purpose, justification, "get", &inputs).await?;
+    report_reads(pool, &s, user, purpose, justification, "get", &inputs).await?;
     Ok(Value::Object(found))
 }
 
@@ -668,6 +724,7 @@ async fn act(
     const INSERT: &str = "INSERT INTO edits (actor, purpose, reason, action, object, key, before, after)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id";
     let id: i64 = match pool {
+        Store::Shared(scope) => return scope.append(&a.on, key, action, reason, before, after).await,
         Store::Postgres(p) => sqlx::query_scalar(INSERT).bind(user).bind(purpose).bind(reason).bind(action)
             .bind(&a.on).bind(key).bind(Json(before)).bind(Json(after)).fetch_one(p).await?,
         Store::Local(p) => sqlx::query_scalar(INSERT).bind(user).bind(purpose).bind(reason).bind(action)
@@ -690,7 +747,11 @@ async fn validate(
     if reason.trim().is_empty() {
         return Err("a reason is required".into());
     }
-    if !allowed(o, user, &format!("act:{action}"), uid("Object", &a.on)?, purpose, reason)? {
+    let store = match &input {
+        Input::Store(pool) => Some(*pool),
+        Input::Fixture(_) => None,
+    };
+    if !allowed(o, store, user, &format!("act:{action}"), uid("Object", &a.on)?, purpose, reason)? {
         return Ok(Validation::Denied);
     }
     let mut given: Vec<_> = params.keys().collect();
@@ -740,7 +801,7 @@ async fn validate(
     let ctx = new_ctx();
     ctx.register_table("proposed", ctx.read_batch(batch)?.select(proposed)?.into_view())?;
     for rule in &a.rules {
-        let out = ctx.sql_with_options(&format!("SELECT ({rule}) AS ok FROM proposed"), read_only()).await?.collect().await?;
+        let out = plan_rule(&ctx, rule).await?.collect().await?;
         let mut rows = out.iter().filter(|b| b.num_rows() > 0);
         let ok = rows.next().filter(|b| b.num_rows() == 1 && rows.next().is_none())
             .and_then(|b| b.column(0).as_boolean_opt())
@@ -753,7 +814,15 @@ async fn validate(
     Ok(Validation::Accepted(before, after))
 }
 
-const USAGE: &str = "usage: onto demo\n       onto init <directory> [Object=key ...]\n       onto init postgres://alias --schema NAME [--table NAME ...]\n       onto test\n       onto explain <purpose> <Object.field>\n       onto history <Object> <key>\n       onto policies\n       onto query <purpose> <sql> [justification]\n       onto get <purpose> <Object> <key> [justification]\n       onto act <purpose> <Action> <key> <params-json> <reason>\n       onto mcp <purpose>";
+async fn plan_rule(ctx: &SessionContext, rule: &str) -> Result<DataFrame> {
+    let df = ctx.sql_with_options(&format!("SELECT ({rule}) AS ok FROM proposed"), read_only()).await?;
+    if df.schema().fields().len() != 1 || df.schema().field(0).data_type() != &DataType::Boolean {
+        return Err(format!("rule must return one boolean: {rule}").into());
+    }
+    Ok(df)
+}
+
+const USAGE: &str = "usage: onto serve\n       onto history <dataset> <tenant> <Object> <key>\n       onto demo\n       onto init <directory> [Object=key ...]\n       onto init postgres://alias --schema NAME [--table NAME ...]\n       onto test\n       onto explain <purpose> <Object.field>\n       onto history <Object> <key>\n       onto policies\n       onto query <purpose> <sql> [justification]\n       onto get <purpose> <Object> <key> [justification]\n       onto act <purpose> <Action> <key> <params-json> <reason>\n       onto mcp <purpose>";
 
 #[tokio::main]
 async fn main() -> Result<()> {
@@ -771,7 +840,15 @@ async fn main() -> Result<()> {
     if let ["init", dir, keys @ ..] = argv.as_slice() {
         return discover::init(dir, keys).await;
     }
+    if argv == ["serve"] { return serve::run().await; }
     let o = load(&std::fs::read_to_string("ontology.yaml")?)?;
+    if let Some(sec) = &o.security {
+        match argv[..] {
+            ["history", dataset, tenant, object, key] => return security::history(sec, dataset, tenant, object, key).await,
+            ["policies"] | ["test"] | ["explain", _, _] => (),
+            _ => return Err("shared projects require onto serve or explicitly scoped operator history".into()),
+        }
+    }
     let user = std::env::var("USER").unwrap_or_else(|_| "unknown".into());
     match argv[..] {
         ["explain", purpose, field] => operator::explain(&o, purpose, field)?,

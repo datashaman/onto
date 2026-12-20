@@ -6,7 +6,7 @@ fn decision(o: &Ontology, purpose: &str, field: &str) -> Result<&'static str> {
     if !o.purposes.contains_key(purpose) || !o.objects.get(object).is_some_and(|ob| ob.properties.contains_key(property)) {
         return Err(format!("unknown purpose or property: {purpose} {field}").into());
     }
-    let can = |why| allowed(o, "operator", "read", uid("Field", field)?, purpose, why);
+    let can = |why| allowed(o, None, "operator", "read", uid("Field", field)?, purpose, why);
     Ok(if can("")? {
         "allowed"
     } else if can("check")? {

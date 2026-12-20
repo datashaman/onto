@@ -3,6 +3,7 @@ use sqlx::{PgPool, SqlitePool, sqlite::SqliteConnectOptions};
 use std::path::Path;
 
 pub enum Store {
+    Shared(Arc<security::Scope>),
     Postgres(PgPool),
     Local(SqlitePool),
 }
@@ -83,6 +84,7 @@ pub async fn local(path: &Path) -> Result<Store> {
 impl Store {
     pub async fn latest(&self, name: &str) -> Result<Vec<(String, String, String)>> {
         Ok(match self {
+            Self::Shared(scope) => scope.latest(name).await?,
             Self::Postgres(pool) => {
                 sqlx::query_as(
                     "SELECT DISTINCT ON (e.key, f.key) e.key, f.key, f.value #>> '{}'
@@ -120,6 +122,7 @@ impl Store {
                            FROM edits WHERE object = $1 AND key = $2 ORDER BY id";
         type Edit = (i64, String, String, String, String, String, Json<Value>, Json<Value>);
         let rows: Vec<Edit> = match self {
+            Self::Shared(_) => return Err("explicit history scope required".into()),
             Self::Postgres(p) => sqlx::query_as(SQL).bind(object).bind(key).fetch_all(p).await?,
             Self::Local(p) => sqlx::query_as(SQL).bind(object).bind(key).fetch_all(p).await?,
         };

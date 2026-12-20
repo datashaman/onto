@@ -14,7 +14,7 @@ use rmcp::{
 };
 
 pub struct OntoMcp {
-    o: Ontology,
+    o: Arc<Ontology>,
     pool: Store,
     user: String,
     purpose: String,
@@ -27,7 +27,7 @@ fn schema(v: Value) -> Arc<Map<String, Value>> {
 /// JSON Schema type for a field, read from its source: the same types `act` casts values to.
 async fn json_type(ob: &Object, field: &str) -> Result<Option<&'static str>> {
     let ctx = new_ctx();
-    ob.register(&ctx, true).await?;
+    ob.register(&ctx, true, &[]).await?;
     let df = ctx.table("src").await?;
     let ty = df.schema().field_with_unqualified_name(field)?.data_type();
     Ok(match ty {
@@ -42,11 +42,15 @@ async fn json_type(ob: &Object, field: &str) -> Result<Option<&'static str>> {
 impl OntoMcp {
     pub fn new(o: Ontology, pool: Store, user: &str, purpose: &str) -> Self {
         // Every agent edit and identifier read is attributed to the human and marked as agent-made.
-        Self { o, pool, user: format!("{user} via mcp"), purpose: purpose.into() }
+        Self { o: Arc::new(o), pool, user: format!("{user} via mcp"), purpose: purpose.into() }
+    }
+
+    pub fn shared(o: Arc<Ontology>, scope: Arc<security::Scope>) -> Self {
+        Self { o, user: scope.identity.subject.clone(), purpose: scope.identity.purpose.clone(), pool: Store::Shared(scope) }
     }
 
     fn can(&self, action: &str, resource: EntityUid, justification: &str) -> Result<bool> {
-        allowed(&self.o, &self.user, action, resource, &self.purpose, justification)
+        allowed(&self.o, Some(&self.pool), &self.user, action, resource, &self.purpose, justification)
     }
 
     fn allowed_actions(&self) -> Result<Vec<(&String, &Action)>> {
@@ -105,13 +109,13 @@ impl OntoMcp {
             props.insert("reason".into(), json!({ "type": "string", "description": "Why this change is made; stored in the edit log." }));
             for field in &a.set {
                 let mut p = json!({ "description": format!("new value for {}.{field}", a.on) });
-                if let Some(t) = json_type(&self.o.objects[&a.on], field).await? {
+                if self.o.security.is_none() && let Some(t) = json_type(&self.o.objects[&a.on], field).await? {
                     p["type"] = json!(t);
                 }
                 props.insert(field.clone(), p);
             }
             let required: Vec<_> = ["key", "reason"].iter().map(|s| s.to_string()).chain(a.set.iter().cloned()).collect();
-            let rules = if a.rules.is_empty() { String::new() } else { format!(" Rules: {}.", a.rules.join("; ")) };
+            let rules = if self.o.security.is_some() || a.rules.is_empty() { String::new() } else { format!(" Rules: {}.", a.rules.join("; ")) };
             tools.push(Tool::new(
                 format!("act_{name}"),
                 format!("Change {} on one {} (recorded in the append-only edit log).{rules}", a.set.join(", "), a.on),
@@ -142,7 +146,9 @@ impl OntoMcp {
             }
             if !fields.is_empty() {
                 visible.insert(obj, fields.keys().cloned().collect::<Vec<_>>());
-                objects.insert(obj.clone(), json!({ "table": obj.to_lowercase(), "key": ob.key, "fields": fields }));
+                let mut info = json!({ "table": obj.to_lowercase(), "fields": fields });
+                if fields.contains_key(&ob.key) { info["key"] = json!(ob.key); }
+                objects.insert(obj.clone(), info);
             }
         }
         // A link is only named when both ends are visible: otherwise it would hint at hidden fields.
@@ -165,7 +171,11 @@ impl OntoMcp {
         let actions: Map<_, _> = self
             .allowed_actions()?
             .into_iter()
-            .map(|(name, a)| (format!("act_{name}"), json!({ "on": a.on, "set": a.set, "rules": a.rules })))
+            .map(|(name, a)| {
+                let mut info = json!({ "on": a.on, "set": a.set });
+                if self.o.security.is_none() { info["rules"] = json!(a.rules); }
+                (format!("act_{name}"), info)
+            })
             .collect();
         Ok(json!({ "purpose": self.purpose, "objects": objects, "actions": actions }))
     }
@@ -187,6 +197,9 @@ impl OntoMcp {
                 let action = name.strip_prefix("act_").ok_or(format!("unknown tool {name:?}"))?;
                 let params: Map<_, _> = args.iter().filter(|(k, _)| *k != "key" && *k != "reason").map(|(k, v)| (k.clone(), v.clone())).collect();
                 let id = act(&self.o, &self.pool, &self.user, &self.purpose, action, text("key"), &params, text("reason")).await?;
+                if let Store::Shared(scope) = &self.pool {
+                    return Ok(format!("edit recorded ({})", scope.context["request_id"].as_str().unwrap()));
+                }
                 Ok(format!("edit {id} recorded"))
             }
         }

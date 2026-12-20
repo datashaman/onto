@@ -18,13 +18,36 @@ fn valid_alias(alias: &str) -> bool {
     !alias.is_empty() && alias.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
 }
 
-async fn connection(alias: &str) -> Result<PgConnection> {
+pub fn secure_options(url: &str) -> Result<sqlx::postgres::PgConnectOptions> {
+    use sqlx::postgres::{PgConnectOptions, PgSslMode};
+    let opts = url.parse::<PgConnectOptions>().map_err(|_| "invalid PostgreSQL connection configuration")?;
+    if opts.get_socket().is_some() {
+        return Ok(opts.ssl_mode(PgSslMode::Disable));
+    }
+    if !matches!(opts.get_ssl_mode(), PgSslMode::VerifyFull) {
+        return Err("shared PostgreSQL TCP requires sslmode=verify-full".into());
+    }
+    Ok(opts)
+}
+
+async fn connection(alias: &str, shared: bool) -> Result<PgConnection> {
     let var = format!("{}_DATABASE_URL", alias.to_ascii_uppercase());
     let url = std::env::var(&var).map_err(|_| format!("set {var} for the PostgreSQL source"))?;
     if !(url.starts_with("postgres://") || url.starts_with("postgresql://")) {
         return Err(format!("invalid PostgreSQL URL in {var}").into());
     }
-    PgConnection::connect(&url).await.map_err(|_| format!("cannot connect using {var}").into())
+    let conn = if shared {
+        let source = secure_options(&url)?;
+        let edits = security::edit_options()?;
+        // Require distinct database names even through host aliases or a local socket.
+        if source.get_database().unwrap_or(source.get_username()) == edits.get_database().unwrap_or(edits.get_username()) {
+            return Err("use a separate database name for shared edits".into());
+        }
+        PgConnection::connect_with(&source).await
+    } else {
+        PgConnection::connect(&url).await
+    };
+    conn.map_err(|_| format!("cannot connect using {var}").into())
 }
 
 async fn read_only(conn: &mut PgConnection) -> Result<sqlx::Transaction<'_, sqlx::Postgres>> {
@@ -110,7 +133,7 @@ pub async fn discover(alias: &str, args: &[&str]) -> Result<BTreeMap<String, Dat
         }
         tables.push(name.to_string());
     }
-    let mut conn = connection(alias).await?;
+    let mut conn = connection(alias, false).await?;
     let mut tx = read_only(&mut conn).await?;
     let mut datasets = catalog(&mut tx, schema, &tables).await?;
     datasets.retain(|name, data| {
@@ -159,9 +182,9 @@ pub async fn discover(alias: &str, args: &[&str]) -> Result<BTreeMap<String, Dat
     Ok(datasets)
 }
 
-pub async fn batch(path: &str, ob: &Object, schema_only: bool) -> Result<RecordBatch> {
+pub async fn batch(path: &str, ob: &Object, schema_only: bool, predicates: &[(&str, &str)]) -> Result<RecordBatch> {
     let (alias, schema, table) = source(path)?;
-    let mut conn = connection(alias).await?;
+    let mut conn = connection(alias, !predicates.is_empty()).await?;
     let mut tx = read_only(&mut conn).await?;
     let mut tables = catalog(&mut tx, schema, &[table.to_owned()]).await?;
     let data = tables.remove(table).ok_or("missing table")?;
@@ -172,16 +195,41 @@ pub async fn batch(path: &str, ob: &Object, schema_only: bool) -> Result<RecordB
         fields.push(Field::new(name, ty.clone(), true));
         select.push(format!(r#""{name}"::text"#));
     }
+    let mut conditions = vec![];
+    for (i, (key, _)) in predicates.iter().enumerate() {
+        let text: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT FROM pg_attribute a JOIN pg_class c ON a.attrelid=c.oid
+            JOIN pg_namespace n ON c.relnamespace=n.oid WHERE n.nspname=$1 AND c.relname=$2 AND a.attname=$3
+            AND a.atttypid IN ('text'::regtype,'varchar'::regtype) AND NOT a.attisdropped)",
+        )
+        .bind(schema)
+        .bind(table)
+        .bind(key)
+        .fetch_one(&mut *tx)
+        .await?;
+        if !text || !data.fields.contains_key(*key) {
+            return Err("scope requires readable text columns".into());
+        }
+        conditions.push(format!(r#""{key}"::text COLLATE "C" = ${}"#, i + 1));
+    }
     let schema_ref = Arc::new(Schema::new(fields));
     if schema_only {
         tx.commit().await?;
         return Ok(RecordBatch::new_empty(schema_ref));
     }
     // All identifiers pass plain() before interpolation. No caller SQL reaches PostgreSQL.
-    let sql = format!(r#"SELECT {} FROM "{schema}"."{table}""#, select.join(", "));
+    let mut sql = format!(r#"SELECT {} FROM "{schema}"."{table}""#, select.join(", "));
+    if !conditions.is_empty() {
+        sql.push_str(" WHERE ");
+        sql.push_str(&conditions.join(" AND "));
+    }
     // shortcut: materialise each configured projection, add streaming and pushdown for large sources.
     let mut cols = vec![Vec::<Option<String>>::new(); select.len()];
-    let mut rows = sqlx::query(AssertSqlSafe(sql)).fetch(&mut *tx);
+    let mut query = sqlx::query(AssertSqlSafe(sql));
+    for (_, value) in predicates {
+        query = query.bind(value);
+    }
+    let mut rows = query.fetch(&mut *tx);
     while let Some(row) = rows.try_next().await? {
         for (i, col) in cols.iter_mut().enumerate() {
             col.push(row.try_get(i)?);
