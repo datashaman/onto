@@ -132,10 +132,12 @@ Identifier reads are also appended to `audit.log` in the ontology folder.
 ## Tests
 
 ```sh
-DATABASE_URL=postgres://onto@127.0.0.1:54329/onto cargo test
+createdb -h 127.0.0.1 -p 54329 -U onto onto_test   # once
+TEST_DATABASE_URL=postgres://onto@127.0.0.1:54329/onto_test cargo test
 ```
 
-The tests write real edits into that database, so point them at a scratch one.
+The tests write real edits, so they only use `TEST_DATABASE_URL` and refuse to run if it is the same
+as `DATABASE_URL`.
 
 ## Limits
 

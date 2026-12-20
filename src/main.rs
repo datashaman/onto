@@ -747,14 +747,22 @@ async fn main() -> Result<()> {
     Ok(())
 }
 
+/// Tests write real edits, so they get their own database and never touch the real edit log.
+#[cfg(test)]
+fn test_database_url() -> String {
+    let url = std::env::var("TEST_DATABASE_URL").expect("tests need TEST_DATABASE_URL: a scratch database, not the real edit log");
+    assert_ne!(Some(&url), std::env::var("DATABASE_URL").ok().as_ref(), "TEST_DATABASE_URL must not be the real DATABASE_URL");
+    url
+}
+
 #[cfg(test)]
 mod tests {
-    //! Needs Postgres: DATABASE_URL=postgres://onto@127.0.0.1:54329/onto cargo test
+    //! Needs Postgres: TEST_DATABASE_URL=postgres://onto@127.0.0.1:54329/onto_test cargo test
     use super::*;
 
     async fn setup() -> (Ontology, PgPool) {
         let o = load(&std::fs::read_to_string("ontology.yaml").unwrap()).unwrap();
-        let url = std::env::var("DATABASE_URL").expect("tests need DATABASE_URL");
+        let url = test_database_url();
         (o, connect(&url).await.unwrap())
     }
 
