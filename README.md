@@ -18,6 +18,7 @@ Queries are SQL ([DataFusion](https://datafusion.apache.org/) dialect) over loca
 Parquet and JSON files, local CSV files and PostgreSQL tables.
 
 See the [product specification](SPEC.md) for proposed releases and acceptance criteria.
+The [v0.3.0 security draft](SECURITY-SPEC.md) covers proposed authentication and tenant isolation.
 
 ## Quick start
 
