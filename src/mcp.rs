@@ -1,0 +1,317 @@
+//! MCP server over stdio. The purpose is fixed when the server is launched (by the human who
+//! configures the client), so the agent cannot choose its own purpose. It sees `describe`,
+//! `query`, and one `act_<Action>` tool per action its purpose allows; all go through the same
+//! Cedar checks, masking, rules and edit log as the CLI.
+
+use super::*;
+use rmcp::{
+    ErrorData, RoleServer, ServerHandler,
+    model::{
+        CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, InitializeResult,
+        Implementation, ListToolsResult, PaginatedRequestParams, ServerCapabilities, Tool, ToolAnnotations,
+    },
+    service::RequestContext,
+};
+
+pub struct OntoMcp {
+    o: Ontology,
+    pool: PgPool,
+    user: String,
+    purpose: String,
+}
+
+fn schema(v: Value) -> Arc<Map<String, Value>> {
+    Arc::new(v.as_object().expect("schema literals are objects").clone())
+}
+
+/// JSON Schema type for a field, read from its source file: the same types `act` casts values to.
+async fn json_type(ob: &Object, field: &str) -> Result<Option<&'static str>> {
+    let ctx = new_ctx();
+    register_source(&ctx, "src", ob.source.as_deref().ok_or("derived objects have no source file")?, ob.json()).await?;
+    let df = ctx.table("src").await?;
+    let ty = df.schema().field_with_unqualified_name(field)?.data_type();
+    Ok(match ty {
+        t if t.is_integer() => Some("integer"),
+        t if t.is_numeric() => Some("number"),
+        DataType::Boolean => Some("boolean"),
+        DataType::Utf8 | DataType::LargeUtf8 | DataType::Utf8View => Some("string"),
+        _ => None, // dates, lists...: no hint, the cast in `act` still validates
+    })
+}
+
+impl OntoMcp {
+    pub fn new(o: Ontology, pool: PgPool, user: &str, purpose: &str) -> Self {
+        // Every agent edit and identifier read is attributed to the human and marked as agent-made.
+        Self { o, pool, user: format!("{user} via mcp"), purpose: purpose.into() }
+    }
+
+    fn can(&self, action: &str, resource: EntityUid, justification: &str) -> Result<bool> {
+        allowed(&self.o, &self.user, action, resource, &self.purpose, justification)
+    }
+
+    fn allowed_actions(&self) -> Result<Vec<(&String, &Action)>> {
+        let mut out = Vec::new();
+        for (name, a) in &self.o.actions {
+            if self.can(&format!("act:{name}"), uid("Object", &a.on)?, "any reason")? {
+                out.push((name, a));
+            }
+        }
+        Ok(out)
+    }
+
+    pub async fn tools(&self) -> Result<Vec<Tool>> {
+        // Hints for clients deciding what needs approval; enforcement stays in Cedar and the rules.
+        let read_only = ToolAnnotations::new().read_only(true).open_world(false);
+        let mut tools = vec![
+            Tool::new(
+                "describe",
+                "List the objects, fields and actions available under this server's purpose. Call this first.",
+                schema(json!({ "type": "object", "properties": {} })),
+            )
+            .annotate(read_only.clone()),
+            Tool::new(
+                "query",
+                "Run read-only SQL (DataFusion dialect) over the ontology. Tables are lowercase object names; \
+                 join along the links `describe` lists. Fields outside this purpose come back NULL. Identifier fields need a justification, which is audited.",
+                schema(json!({
+                    "type": "object",
+                    "properties": {
+                        "sql": { "type": "string" },
+                        "justification": { "type": "string", "description": "Why identifier fields are needed. Leave out unless required." }
+                    },
+                    "required": ["sql"]
+                })),
+            )
+            .annotate(read_only.clone()),
+            Tool::new(
+                "get",
+                "Fetch one object by its key, with each link followed one step (a Listing comes with its agent and \
+                 street). Fields hidden from this purpose are left out. Identifier fields need a justification, which is audited.",
+                schema(json!({
+                    "type": "object",
+                    "properties": {
+                        "object": { "type": "string", "description": "Object name as `describe` lists it, e.g. Listing" },
+                        "key": { "type": "string" },
+                        "justification": { "type": "string", "description": "Why identifier fields are needed. Leave out unless required." }
+                    },
+                    "required": ["object", "key"]
+                })),
+            )
+            .annotate(read_only),
+        ];
+        for (name, a) in self.allowed_actions()? {
+            let mut props = Map::new();
+            props.insert("key".into(), json!({ "type": "string", "description": format!("{} key", a.on) }));
+            props.insert("reason".into(), json!({ "type": "string", "description": "Why this change is made; stored in the edit log." }));
+            for field in &a.set {
+                let mut p = json!({ "description": format!("new value for {}.{field}", a.on) });
+                if let Some(t) = json_type(&self.o.objects[&a.on], field).await? {
+                    p["type"] = json!(t);
+                }
+                props.insert(field.clone(), p);
+            }
+            let required: Vec<_> = ["key", "reason"].iter().map(|s| s.to_string()).chain(a.set.iter().cloned()).collect();
+            let rules = if a.rules.is_empty() { String::new() } else { format!(" Rules: {}.", a.rules.join("; ")) };
+            tools.push(Tool::new(
+                format!("act_{name}"),
+                format!("Change {} on one {} (recorded in the append-only edit log).{rules}", a.set.join(", "), a.on),
+                schema(json!({ "type": "object", "properties": props, "required": required })),
+            )
+            // Destructive: the current value is replaced. The old one stays in the edit log, but
+            // clients should still ask before an agent changes live data.
+            .annotate(ToolAnnotations::new().read_only(false).destructive(true).idempotent(false).open_world(false)));
+        }
+        Ok(tools)
+    }
+
+    fn describe(&self) -> Result<Value> {
+        let mut objects = Map::new();
+        let mut visible = BTreeMap::new(); // object -> fields this purpose can see, for filtering links
+        for (obj, ob) in &self.o.objects {
+            let mut fields = Map::new();
+            for name in ob.properties.keys() {
+                let field = uid("Field", &format!("{obj}.{name}"))?;
+                let access = if self.can("read", field.clone(), "")? {
+                    "readable"
+                } else if self.can("read", field, "any reason")? {
+                    "needs justification"
+                } else {
+                    continue; // hidden fields are not even named
+                };
+                fields.insert(name.clone(), json!(access));
+            }
+            if !fields.is_empty() {
+                visible.insert(obj, fields.keys().cloned().collect::<Vec<_>>());
+                objects.insert(obj.clone(), json!({ "table": obj.to_lowercase(), "key": ob.key, "fields": fields }));
+            }
+        }
+        // A link is only named when both ends are visible: otherwise it would hint at hidden fields.
+        for (obj, ob) in &self.o.objects {
+            let sees = |o: &str, f: &str| visible.get(&o.to_string()).is_some_and(|fs| fs.iter().any(|x| x == f));
+            let links: Map<_, _> = ob
+                .links
+                .iter()
+                .filter(|(_, l)| sees(obj, &l.via) && sees(&l.to, &self.o.objects[&l.to].key))
+                .map(|(name, l)| {
+                    let (from, to) = (obj.to_lowercase(), l.to.to_lowercase());
+                    let join = format!("{from}.{} = {to}.{}", l.via, self.o.objects[&l.to].key);
+                    (name.clone(), json!({ "to": l.to, "join": join }))
+                })
+                .collect();
+            if let (false, Some(Value::Object(o))) = (links.is_empty(), objects.get_mut(obj)) {
+                o.insert("links".into(), Value::Object(links));
+            }
+        }
+        let actions: Map<_, _> = self
+            .allowed_actions()?
+            .into_iter()
+            .map(|(name, a)| (format!("act_{name}"), json!({ "on": a.on, "set": a.set, "rules": a.rules })))
+            .collect();
+        Ok(json!({ "purpose": self.purpose, "objects": objects, "actions": actions }))
+    }
+
+    /// Tool dispatch, kept free of MCP types so tests can call it directly.
+    pub async fn call(&self, name: &str, args: &Map<String, Value>) -> Result<String> {
+        let text = |k: &str| args.get(k).and_then(Value::as_str).unwrap_or("");
+        match name {
+            "describe" => Ok(serde_json::to_string_pretty(&self.describe()?)?),
+            "get" => {
+                let out = get(&self.o, &self.pool, &self.user, &self.purpose, text("justification"), text("object"), text("key")).await?;
+                Ok(serde_json::to_string_pretty(&out)?)
+            }
+            "query" => {
+                let out = query(&self.o, &self.pool, &self.user, &self.purpose, text("justification"), text("sql")).await?;
+                Ok(pretty_format_batches(&out)?.to_string())
+            }
+            _ => {
+                let action = name.strip_prefix("act_").ok_or(format!("unknown tool {name:?}"))?;
+                let params: Map<_, _> = args.iter().filter(|(k, _)| *k != "key" && *k != "reason").map(|(k, v)| (k.clone(), v.clone())).collect();
+                let id = act(&self.o, &self.pool, &self.user, &self.purpose, action, text("key"), &params, text("reason")).await?;
+                Ok(format!("edit {id} recorded"))
+            }
+        }
+    }
+}
+
+impl ServerHandler for OntoMcp {
+    fn get_info(&self) -> InitializeResult {
+        // rmcp's default server info names rmcp itself; clients show this name, so report ours.
+        InitializeResult::new(ServerCapabilities::builder().enable_tools().build())
+            .with_server_info(Implementation::new("onto", env!("CARGO_PKG_VERSION")))
+            .with_instructions(format!(
+            "Ontology access under the fixed purpose {:?}. Call `describe` first. Every identifier read and every edit is audited.",
+            self.purpose
+        ))
+    }
+
+    async fn list_tools(&self, _: Option<PaginatedRequestParams>, _: RequestContext<RoleServer>) -> std::result::Result<ListToolsResult, ErrorData> {
+        let tools = self.tools().await.map_err(|e| ErrorData::internal_error(e.to_string(), None))?;
+        Ok(ListToolsResult::with_all_items(tools))
+    }
+
+    async fn call_tool(&self, request: CallToolRequestParams, _: RequestContext<RoleServer>) -> std::result::Result<CallToolResponse, ErrorData> {
+        // Errors go back as tool results so the agent can read them (denials, failed rules, bad SQL).
+        let result = match self.call(&request.name, &request.arguments.unwrap_or_default()).await {
+            Ok(text) => CallToolResult::success(vec![ContentBlock::text(text)]),
+            Err(e) => CallToolResult::error(vec![ContentBlock::text(e.to_string())]),
+        };
+        Ok(result.into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    async fn server(purpose: &str) -> OntoMcp {
+        let o = load(&std::fs::read_to_string("ontology.yaml").unwrap()).unwrap();
+        let pool = connect(&std::env::var("DATABASE_URL").expect("tests need DATABASE_URL")).await.unwrap();
+        OntoMcp::new(o, pool, "test", purpose)
+    }
+
+    fn args(v: Value) -> Map<String, Value> {
+        v.as_object().unwrap().clone()
+    }
+
+    #[tokio::test]
+    async fn tools_and_describe_follow_the_purpose() {
+        let s = server("agent-outreach").await;
+        let names: Vec<_> = s.tools().await.unwrap().into_iter().map(|t| t.name).collect();
+        assert_eq!(names, ["describe", "query", "get"], "agent-outreach has no actions");
+        let d = s.call("describe", &Map::new()).await.unwrap();
+        assert!(d.contains(r#""phone": "needs justification""#) && !d.contains("Listing"), "{d}");
+
+        let s = server("listing-maintenance").await;
+        assert!(s.tools().await.unwrap().iter().any(|t| t.name == "act_CorrectPrice"));
+        let d = s.call("describe", &Map::new()).await.unwrap();
+        assert!(!d.contains("phone"), "hidden fields are not named: {d}");
+    }
+
+    #[tokio::test]
+    async fn tools_carry_hints_and_field_types() {
+        let tools = server("listing-maintenance").await.tools().await.unwrap();
+        let hints = |n: &str| {
+            let a = tools.iter().find(|t| t.name == n).unwrap().annotations.clone().unwrap();
+            (a.read_only_hint, a.destructive_hint)
+        };
+        assert_eq!(hints("describe"), (Some(true), None));
+        assert_eq!(hints("query"), (Some(true), None));
+        assert_eq!(hints("act_CorrectPrice"), (Some(false), Some(true)));
+        let act = tools.iter().find(|t| t.name == "act_CorrectPrice").unwrap();
+        assert_eq!(act.input_schema["properties"]["price"]["type"], "integer");
+    }
+
+    #[tokio::test]
+    async fn describe_shows_links_as_joins_only_when_both_ends_are_visible() {
+        let d: Value = serde_json::from_str(&server("owner").await.call("describe", &Map::new()).await.unwrap()).unwrap();
+        assert_eq!(d["objects"]["Listing"]["links"]["agent"], json!({ "to": "Agent", "join": "listing.agent_id = agent.agent_id" }));
+        assert_eq!(d["objects"]["StreetStats"]["links"]["street"]["join"], "streetstats.street_id = street.street_id");
+
+        let yaml = std::fs::read_to_string("ontology.yaml").unwrap().replacen("purposes:\n", "purposes:\n  probe:\n    reads: [Listing.*, Street.*]\n", 1);
+        let s = OntoMcp::new(load(&yaml).unwrap(), server("owner").await.pool, "test", "probe");
+        let d: Value = serde_json::from_str(&s.call("describe", &Map::new()).await.unwrap()).unwrap();
+        let links = &d["objects"]["Listing"]["links"];
+        assert!(links.get("street").is_some() && links.get("agent").is_none(), "Agent is hidden: {links}");
+    }
+
+    #[tokio::test]
+    async fn get_follows_links_and_respects_the_purpose() {
+        let s = server("owner").await;
+        let l: Value = serde_json::from_str(&s.call("get", &args(json!({ "object": "Listing", "key": "1" }))).await.unwrap()).unwrap();
+        assert_eq!((&l["street"]["name"], &l["agent"]["name"]), (&json!("Strada Lipscani"), &json!("Ana Pop")));
+        assert!(l["agent"].get("phone").is_none(), "identifier needs a justification: {l}");
+        let a: Value = serde_json::from_str(&s.call("get", &args(json!({ "object": "Agent", "key": "100", "justification": "test" }))).await.unwrap()).unwrap();
+        assert_eq!(a["phone"], "+40700000001");
+
+        let yaml = std::fs::read_to_string("ontology.yaml").unwrap().replacen("purposes:\n", "purposes:\n  probe:\n    reads: [Listing.*, Street.*]\n", 1);
+        let p = OntoMcp::new(load(&yaml).unwrap(), s.pool.clone(), "test", "probe");
+        let l: Value = serde_json::from_str(&p.call("get", &args(json!({ "object": "Listing", "key": "1" }))).await.unwrap()).unwrap();
+        assert!(l.get("street").is_some() && l.get("agent").is_none(), "Agent is hidden: {l}");
+        let err = p.call("get", &args(json!({ "object": "Agent", "key": "100" }))).await.unwrap_err();
+        assert!(err.to_string().contains("no Agent with key"), "a hidden object looks absent: {err}");
+        let err = s.call("get", &args(json!({ "object": "Listing", "key": "1' OR '1'='1" }))).await.unwrap_err();
+        assert!(err.to_string().contains("no Listing with key"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn server_reports_itself_as_onto() {
+        let info = server("owner").await.get_info().server_info;
+        assert_eq!((info.name.as_str(), info.version.as_str()), ("onto", env!("CARGO_PKG_VERSION")));
+    }
+
+    #[tokio::test]
+    async fn agent_cannot_act_outside_its_purpose_even_by_guessing_the_tool() {
+        let s = server("agent-outreach").await;
+        let err = s.call("act_CorrectPrice", &args(json!({ "key": "2", "reason": "x", "price": 1 }))).await.unwrap_err();
+        assert!(err.to_string().contains("not permitted"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn agent_edits_are_attributed_to_the_human_via_mcp() {
+        let s = server("listing-maintenance").await;
+        let out = s.call("act_CorrectPrice", &args(json!({ "key": "3", "reason": "agent test", "price": 210000 }))).await.unwrap();
+        let id: i64 = out.trim_start_matches("edit ").trim_end_matches(" recorded").parse().unwrap();
+        let (actor,): (String,) = sqlx::query_as("SELECT actor FROM edits WHERE id = $1").bind(id).fetch_one(&s.pool).await.unwrap();
+        assert_eq!(actor, "test via mcp");
+    }
+}

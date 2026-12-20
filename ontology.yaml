@@ -1,0 +1,67 @@
+# Sources are .parquet or .json (one object per line) files, or a folder of Parquet part files
+# (path ending in /; Spark- or Athena-style, files starting with _ or . are skipped). Folders are
+# Parquet unless the object says `format: json`. Only properties listed here are
+# readable; other source columns are dropped.
+objects:
+  Listing:
+    source: data/listings/
+    key: listing_id
+    properties:
+      listing_id: {}
+      street_id: {}
+      price: {}
+      area_m2: {}
+      agent_id: {}
+      dt: {} # from the dt=YYYY-MM-DD partition folders
+    # Links are many-to-one: `via` holds the key of the `to` object. `describe` turns them into joins.
+    links:
+      street: { to: Street, via: street_id }
+      agent: { to: Agent, via: agent_id }
+  Street:
+    source: data/streets.parquet
+    key: street_id
+    properties:
+      street_id: {}
+      name: {}
+  Agent:
+    source: data/agents.json
+    key: agent_id
+    properties:
+      agent_id: {}
+      name: { tags: [personal] }
+      phone: { tags: [personal, identifier] }
+  # Derived: SQL over the other objects' full data. Who may read it is set by its own grants, so a
+  # purpose can get these totals without the listing rows. Tag any column that carries an
+  # identifier. Read-only; rebuilt on every request.
+  StreetStats:
+    sql: >
+      SELECT s.street_id, s.name, count(l.listing_id) AS listings, sum(l.price) AS total_price,
+             round(avg(CAST(l.price AS DOUBLE) / l.area_m2)) AS avg_price_per_m2
+      FROM street s LEFT JOIN listing l ON l.street_id = s.street_id
+      GROUP BY s.street_id, s.name
+    key: street_id
+    properties:
+      street_id: {}
+      name: {}
+      listings: {}
+      total_price: {}
+      avg_price_per_m2: {}
+    links:
+      street: { to: Street, via: street_id }
+
+purposes:
+  # "*" grants every field of every object; fields tagged identifier still ask for a justification.
+  owner:
+    reads: ["*"]
+  listing-maintenance:
+    reads: [Listing.*, Street.*, Agent.agent_id, Agent.name, StreetStats.*]
+  agent-outreach:
+    reads: [Agent.*]
+
+# Actions are the only way to change data. Rules are SQL over the object as it would be after the edit.
+actions:
+  CorrectPrice:
+    on: Listing
+    set: [price]
+    rules: ["price > 0", "price < 100000000"]
+    purposes: [listing-maintenance]

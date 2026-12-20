@@ -1,0 +1,1083 @@
+//! onto: purpose-bound ontology queries and actions.
+//!
+//! Reads: each object is its read-only source with the latest Postgres edits applied, built in a
+//! private session. User SQL only sees per-request projections filtered by Cedar, so it cannot
+//! reach the raw sources. Writes: actions are the only way to change data; each one is checked
+//! by Cedar and the action's rules, then appended to an edit log that cannot be updated or deleted.
+//! Derived objects are SQL over the other objects' full data; who may read them is set by their own
+//! grants, like any object. That lets a purpose see aggregates without the rows behind them. They
+//! cannot be edited.
+
+use std::{collections::BTreeMap, error::Error, fs::OpenOptions, io::Write, str::FromStr, sync::Arc};
+
+use cedar_policy::{
+    Authorizer, Context, Decision, Entities, EntityId, EntityTypeName, EntityUid, PolicySet,
+    Request,
+};
+use datafusion::{
+    arrow::{
+        array::{Array, ArrayRef, AsArray, StringArray},
+        datatypes::{DataType, Field, Schema},
+        record_batch::RecordBatch,
+        util::pretty::pretty_format_batches,
+    },
+    common::Column,
+    datasource::listing::ListingTableUrl,
+    execution::{context::SQLOptions, object_store::ObjectStoreUrl},
+    logical_expr::LogicalPlan,
+    prelude::*,
+    scalar::ScalarValue,
+};
+use futures::TryStreamExt;
+use serde::Deserialize;
+use serde_json::{Map, Value, json};
+use sqlx::{PgPool, types::Json};
+
+mod lineage;
+mod listed;
+mod mcp;
+
+// Send + Sync so futures can run on the MCP server's multi-threaded runtime.
+type Result<T> = std::result::Result<T, Box<dyn Error + Send + Sync>>;
+
+const AUDIT_LOG: &str = "audit.log";
+
+// Identifier fields are never readable without a stated justification, whatever the purpose says.
+const FORBID_UNJUSTIFIED_IDENTIFIERS: &str = r#"forbid(principal, action, resource) when { resource has tags && resource.tags.contains("identifier") && context.justification == "" };"#;
+
+// The advisory lock serialises concurrent first-time setup (parallel tests, parallel CLIs).
+const SCHEMA: &str = r#"
+SELECT pg_advisory_xact_lock(7262);
+CREATE TABLE IF NOT EXISTS edits (
+    id      bigserial PRIMARY KEY,
+    ts      timestamptz NOT NULL DEFAULT now(),
+    actor   text NOT NULL,
+    purpose text NOT NULL,
+    reason  text NOT NULL CHECK (reason <> ''),
+    action  text NOT NULL,
+    object  text NOT NULL,
+    key     text NOT NULL,
+    before  jsonb NOT NULL,
+    after   jsonb NOT NULL
+);
+CREATE INDEX IF NOT EXISTS edits_object_key ON edits (object, key, id);
+CREATE OR REPLACE FUNCTION edits_append_only() RETURNS trigger LANGUAGE plpgsql AS
+    $$ BEGIN RAISE EXCEPTION 'edits is append-only'; END $$;
+CREATE OR REPLACE TRIGGER edits_append_only BEFORE UPDATE OR DELETE OR TRUNCATE ON edits
+    FOR EACH STATEMENT EXECUTE FUNCTION edits_append_only();
+"#;
+
+#[derive(Deserialize)]
+struct Ontology {
+    objects: BTreeMap<String, Object>,
+    purposes: BTreeMap<String, Purpose>,
+    #[serde(default)]
+    actions: BTreeMap<String, Action>,
+}
+
+/// Exactly one of `source` (a JSON file) or `sql` (a derived object) is set.
+#[derive(Deserialize)]
+struct Object {
+    source: Option<String>,
+    /// `parquet` or `json` (newline-delimited). Only needed for a folder of JSON part files: folders
+    /// default to Parquet and single files go by their extension.
+    format: Option<String>,
+    sql: Option<String>,
+    key: String,
+    properties: BTreeMap<String, Property>,
+    #[serde(default)]
+    links: BTreeMap<String, Link>,
+}
+
+/// Many-to-one: this object's `via` field holds the key of one `to` object.
+#[derive(Deserialize)]
+struct Link {
+    to: String,
+    via: String,
+}
+
+/// How a JSON file is compressed, from its name (`.gz`, `.zst`, as Athena and Spark write them).
+// shortcut: gzip and zstd only; add BZIP2/XZ here if those exports show up.
+fn compression_of(name: &str) -> datafusion::datasource::file_format::file_compression_type::FileCompressionType {
+    use datafusion::datasource::file_format::file_compression_type::FileCompressionType as C;
+    if name.ends_with(".gz") {
+        C::GZIP
+    } else if name.ends_with(".zst") {
+        C::ZSTD
+    } else {
+        C::UNCOMPRESSED
+    }
+}
+
+/// A file name without a compression suffix, so `agents.json.zst` checks as `agents.json`.
+fn uncompressed_name(name: &str) -> &str {
+    name.strip_suffix(".gz").or_else(|| name.strip_suffix(".zst")).unwrap_or(name)
+}
+
+impl Object {
+    /// Whether the source is newline-delimited JSON: `format: json`, or a .json file.
+    fn json(&self) -> bool {
+        self.format.as_deref() == Some("json") || self.source.as_deref().is_some_and(|s| uncompressed_name(s).ends_with(".json"))
+    }
+}
+
+#[derive(Deserialize)]
+struct Property {
+    #[serde(default)]
+    tags: Vec<String>,
+}
+
+#[derive(Deserialize)]
+struct Purpose {
+    reads: Vec<String>,
+}
+
+#[derive(Deserialize)]
+struct Action {
+    on: String,
+    set: Vec<String>,
+    #[serde(default)]
+    rules: Vec<String>,
+    purposes: Vec<String>,
+}
+
+/// Parse and validate. Names must be plain identifiers (they are spliced into Cedar and SQL),
+/// and every reference must point at a real object, property or purpose.
+fn load(yaml: &str) -> Result<Ontology> {
+    let o: Ontology = serde_norway::from_str(yaml)?;
+    let plain = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
+    let check = |ok: bool, msg: String| if ok { Ok(()) } else { Err(msg) };
+    for (name, obj) in &o.objects {
+        for field in obj.properties.keys().chain([name]) {
+            check(plain(field), format!("invalid name {field:?}"))?;
+        }
+        check(obj.properties.contains_key(&obj.key), format!("{name}: key {:?} is not a property", obj.key))?;
+        check(obj.source.is_some() != obj.sql.is_some(), format!("{name}: needs exactly one of source or sql"))?;
+        if let Some(src) = &obj.source {
+            let base = uncompressed_name(src);
+            let ok = src.ends_with(".parquet") || base.ends_with(".json") || src.ends_with('/');
+            check(ok, format!("{name}: source {src:?} must be a .parquet, .json, .json.gz or .json.zst file, or a folder ending in /"))?;
+        }
+        if let Some(f) = &obj.format {
+            check(f == "parquet" || f == "json", format!("{name}: format {f:?} must be parquet or json"))?;
+            let src = obj.source.as_deref().ok_or(format!("{name}: format only applies to a source"))?;
+            let matches = src.ends_with('/') || uncompressed_name(src).ends_with(&format!(".{f}"));
+            check(matches, format!("{name}: format {f} does not match source {src:?}"))?;
+        }
+        for (link, l) in &obj.links {
+            check(plain(link), format!("{name}: invalid link name {link:?}"))?;
+            check(o.objects.contains_key(&l.to), format!("{name}.{link}: unknown object {:?}", l.to))?;
+            check(obj.properties.contains_key(&l.via), format!("{name}.{link}: unknown field {name}.{}", l.via))?;
+            // `get` nests the linked object under the link's name, next to the fields.
+            check(!obj.properties.contains_key(link), format!("{name}.{link}: link name clashes with a field"))?;
+        }
+    }
+    for (purpose, p) in &o.purposes {
+        check(plain(purpose), format!("invalid purpose name {purpose:?}"))?;
+        for read in p.reads.iter().filter(|r| *r != "*") {
+            let (obj, field) = read.split_once('.').ok_or(format!("{purpose}: {read:?} is not Object.field"))?;
+            let known = o.objects.get(obj).is_some_and(|ob| field == "*" || ob.properties.contains_key(field));
+            check(known, format!("{purpose}: unknown field {read:?}"))?;
+        }
+    }
+    for (name, a) in &o.actions {
+        check(plain(name), format!("invalid action name {name:?}"))?;
+        let ob = o.objects.get(&a.on).ok_or(format!("{name}: unknown object {:?}", a.on))?;
+        check(ob.sql.is_none(), format!("{name}: {} is derived and cannot be edited", a.on))?;
+        for field in &a.set {
+            check(ob.properties.contains_key(field), format!("{name}: unknown field {}.{field}", a.on))?;
+            check(*field != ob.key, format!("{name}: cannot set key field {field}"))?;
+        }
+        for p in &a.purposes {
+            check(o.purposes.contains_key(p), format!("{name}: unknown purpose {p:?}"))?;
+        }
+    }
+    Ok(o)
+}
+
+/// Compile purposes and actions into Cedar.
+fn cedar_policies(o: &Ontology) -> String {
+    let mut out = format!("{FORBID_UNJUSTIFIED_IDENTIFIERS}\n");
+    for (purpose, p) in &o.purposes {
+        for read in &p.reads {
+            // "*" grants every field of every object. Tagged identifiers still need a justification.
+            if read == "*" {
+                out += &format!("permit(principal, action == Action::\"read\", resource) when {{ context.purpose == \"{purpose}\" }};\n");
+                continue;
+            }
+            let (obj, field) = read.split_once('.').expect("validated in load");
+            let field_cond = if field == "*" { String::new() } else { format!(r#" && resource.field == "{field}""#) };
+            out += &format!(
+                "permit(principal, action == Action::\"read\", resource) when {{ context.purpose == \"{purpose}\" && resource.object == \"{obj}\"{field_cond} }};\n"
+            );
+        }
+    }
+    for (name, a) in &o.actions {
+        for purpose in &a.purposes {
+            out += &format!(
+                "permit(principal, action == Action::\"act:{name}\", resource == Object::\"{}\") when {{ context.purpose == \"{purpose}\" }};\n",
+                a.on
+            );
+        }
+    }
+    out
+}
+
+fn uid(kind: &str, id: &str) -> Result<EntityUid> {
+    Ok(EntityUid::from_type_name_and_id(EntityTypeName::from_str(kind)?, EntityId::new(id)))
+}
+
+fn field_entities(o: &Ontology) -> Result<Entities> {
+    let list: Vec<_> = o
+        .objects
+        .iter()
+        .flat_map(|(obj, ob)| {
+            ob.properties.iter().map(move |(field, p)| {
+                json!({
+                    "uid": { "type": "Field", "id": format!("{obj}.{field}") },
+                    "attrs": { "object": obj, "field": field, "tags": p.tags },
+                    "parents": []
+                })
+            })
+        })
+        .collect();
+    Ok(Entities::from_json_value(json!(list), None)?)
+}
+
+fn allowed(o: &Ontology, user: &str, action: &str, resource: EntityUid, purpose: &str, justification: &str) -> Result<bool> {
+    let request = Request::new(
+        uid("User", user)?,
+        uid("Action", action)?,
+        resource,
+        Context::from_json_value(json!({ "purpose": purpose, "justification": justification }), None)?,
+        None,
+    )?;
+    let policies = PolicySet::from_str(&cedar_policies(o))?;
+    Ok(Authorizer::new().is_authorized(&request, &policies, &field_entities(o)?).decision() == Decision::Allow)
+}
+
+async fn connect(url: &str) -> Result<PgPool> {
+    let pool = PgPool::connect(url).await?;
+    sqlx::raw_sql(SCHEMA).execute(&pool).await?;
+    Ok(pool)
+}
+
+/// The `key=value` folders in a path relative to a source folder, e.g. `dt=2026-12-20/part0`.
+// shortcut: values are used as written; Hive percent-encodes some characters (`:` as %3A), decode if they show up.
+fn partitions(rel: &str) -> Partition {
+    let folders = rel.rsplit_once('/').map_or("", |(dirs, _)| dirs);
+    folders.split('/').filter_map(|f| f.split_once('=')).map(|(k, v)| (k.to_string(), v.to_string())).collect()
+}
+
+/// Every session shares one runtime, so an object store registered while building a source (in a
+/// private session) is also there when the request's session runs the plan, and S3 clients and their
+/// credentials are made once per bucket per process.
+fn new_ctx() -> SessionContext {
+    static RUNTIME: std::sync::OnceLock<Arc<datafusion::execution::runtime_env::RuntimeEnv>> = std::sync::OnceLock::new();
+    let rt = RUNTIME.get_or_init(|| Arc::new(datafusion::execution::runtime_env::RuntimeEnv::default()));
+    SessionContext::new_with_config_rt(SessionConfig::new(), rt.clone())
+}
+
+/// Register an S3 store for an s3:// source's bucket, unless one is already registered (tests use
+/// an in-memory one). Credentials, region and endpoint come from the standard AWS_* variables.
+// shortcut: the check-then-register can race between two first requests; both build the same store, harmless.
+fn ensure_store(ctx: &SessionContext, path: &str) -> Result<()> {
+    let Some(rest) = path.strip_prefix("s3://") else { return Ok(()) };
+    let bucket = rest.split('/').next().filter(|b| !b.is_empty()).ok_or(format!("{path}: no bucket"))?;
+    let url = ObjectStoreUrl::parse(format!("s3://{bucket}"))?;
+    if ctx.runtime_env().object_store(&url).is_err() {
+        let s3 = object_store::aws::AmazonS3Builder::from_env().with_bucket_name(bucket).build()?;
+        ctx.register_object_store(url.as_ref(), Arc::new(s3));
+    }
+    Ok(())
+}
+
+/// Data files under a local or s3:// folder, recursively, with their partition values. Paths with a
+/// part starting with `_` or `.` are skipped (`_SUCCESS`, `.crc`, `_temporary/`): the Hadoop
+/// convention that Spark and Athena write to. A single file (no trailing `/`) is looked up on its own,
+/// so it can be scanned like a one-file folder.
+async fn part_files(ctx: &SessionContext, folder: &str) -> Result<PartFiles> {
+    let url = ListingTableUrl::parse(folder)?;
+    let store = ctx.runtime_env().object_store(url.object_store())?;
+    if !folder.ends_with('/') {
+        return Ok(vec![(object_store::ObjectStoreExt::head(&store, url.prefix()).await?, Vec::new())]);
+    }
+    let objects: Vec<_> = store.list(Some(url.prefix())).try_collect().await?;
+    let mut files = Vec::new();
+    for o in objects {
+        let location = o.location.as_ref();
+        let rel = location.strip_prefix(url.prefix().as_ref()).unwrap_or(location).trim_start_matches('/');
+        if rel.split('/').any(|part| part.starts_with(['_', '.'])) {
+            continue;
+        }
+        let parts = partitions(rel);
+        files.push((o, parts));
+    }
+    Ok(files)
+}
+
+// S3 folder listings are reused this long across requests; new files show up within it.
+const S3_LISTING_TTL: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// A file's `key=value` partition folders, outermost first.
+type Partition = Vec<(String, String)>;
+type PartFiles = Vec<(object_store::ObjectMeta, Partition)>;
+
+/// `part_files`, with s3:// listings cached for `ttl` across requests (one LIST per folder, or HEAD
+/// per single file, per TTL rather than per request). Local folders are always listed fresh: it is cheap and edits show at once.
+/// Empty listings are not cached, so a folder being filled is not stuck "empty" for the TTL.
+async fn listed(ctx: &SessionContext, folder: &str, ttl: std::time::Duration) -> Result<PartFiles> {
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<BTreeMap<String, (std::time::Instant, PartFiles)>>> = std::sync::OnceLock::new();
+    let cache = CACHE.get_or_init(Default::default);
+    let remote = folder.starts_with("s3://");
+    if remote && let Some((at, files)) = cache.lock().expect("cache lock").get(folder) && at.elapsed() < ttl {
+        return Ok(files.clone());
+    }
+    let files = part_files(ctx, folder).await?;
+    if remote && !files.is_empty() {
+        cache.lock().expect("cache lock").insert(folder.to_string(), (std::time::Instant::now(), files.clone()));
+    }
+    Ok(files)
+}
+
+/// Register a source under `name`, local or s3://. A path ending in `/` is a folder of part files
+/// (Parquet, or newline-delimited JSON when `json`), with or without an extension (Athena writes none). `key=value` folders become text
+/// columns, NULL for files outside them. Otherwise the format comes from the extension. Both are
+/// checked in `load`. Every kind is scanned from listed file details (a single file is a folder of
+/// one), so DataFusion never looks a file up again, and on S3 the listing is cached.
+async fn register_source(ctx: &SessionContext, name: &str, path: &str, json: bool) -> Result<()> {
+    use datafusion::{
+        common::GetExt,
+        datasource::file_format::{FileFormat, json::JsonFormat, parquet::ParquetFormat},
+    };
+    ensure_store(ctx, path)?;
+    if !(json || path.ends_with(".parquet") || path.ends_with('/')) {
+        return Err(format!("{path}: unknown source format, expected .parquet or .json").into());
+    }
+    let files = listed(ctx, path, S3_LISTING_TTL).await.map_err(|e| format!("{path}: {e}"))?;
+    if files.is_empty() {
+        return Err(format!("{path}: no part files").into());
+    }
+    // Files in the same partition folders are read together, then tagged with that folder's values.
+    // JSON files are also split by compression (from the name), since one scan has one compression
+    // setting; so a folder may mix gzip, zstd and plain parts. Parquet compresses inside the file.
+    let compression = |m: &object_store::ObjectMeta| if json { compression_of(m.location.as_ref()) } else { compression_of("") };
+    let mut groups: BTreeMap<(Partition, String), Vec<object_store::ObjectMeta>> = BTreeMap::new();
+    for (f, parts) in files {
+        // The extension string keys the group (the compression type itself is not orderable).
+        groups.entry((parts, compression(&f).get_ext())).or_default().push(f);
+    }
+    let mut keys: Vec<String> = Vec::new();
+    for (k, _) in groups.keys().flat_map(|(parts, _)| parts) {
+        if !keys.contains(k) {
+            keys.push(k.clone());
+        }
+    }
+    // One schema for all groups, from the newest file (most likely to have every column), read
+    // using its listed size. Files missing a column read it as NULL.
+    let url = ListingTableUrl::parse(path)?;
+    let store = ctx.runtime_env().object_store(url.object_store())?;
+    let newest = groups.values().flatten().max_by_key(|m| (m.last_modified, m.location.clone())).expect("files is not empty").clone();
+    // Cached by the newest file's identity rather than a timer: while it is the same file (path, size,
+    // modified time) its column types are too; a newer or rewritten file gets a new key and is read.
+    // shortcut: entries are never evicted; one per newest file seen, fine unless a process runs for years.
+    static SCHEMAS: std::sync::OnceLock<std::sync::Mutex<BTreeMap<String, datafusion::arrow::datatypes::SchemaRef>>> = std::sync::OnceLock::new();
+    let key = format!("{}|{json}|{}|{}|{}", url.object_store().as_str(), newest.location, newest.size, newest.last_modified.to_rfc3339());
+    let cached = SCHEMAS.get_or_init(Default::default).lock().expect("schema cache lock").get(&key).cloned();
+    let schema = match cached {
+        Some(s) => s,
+        None => {
+            let schema = if json {
+                JsonFormat::default().with_file_compression_type(compression(&newest)).infer_schema(&ctx.state(), &store, &[newest]).await
+            } else {
+                ParquetFormat::default().infer_schema(&ctx.state(), &store, &[newest]).await
+            }
+            .map_err(|e| format!("{path}: {e}"))?;
+            SCHEMAS.get_or_init(Default::default).lock().expect("schema cache lock").insert(key, schema.clone());
+            schema
+        }
+    };
+    // Each group's partition values are constants, so a filter like dt = '...' simplifies to
+    // false for the other groups and the optimizer drops them before any file is opened.
+    let mut all: Option<DataFrame> = None;
+    for ((parts, _), files) in groups {
+        let compression = compression(&files[0]);
+        let table = listed::ListedFiles { json, compression, store: url.object_store(), schema: schema.clone(), files };
+        let mut df = ctx.read_table(Arc::new(table))?;
+        for k in &keys {
+            if df.schema().has_column_with_unqualified_name(k) {
+                return Err(format!("{path}: partition folder {k}= clashes with a column of the same name").into());
+            }
+            let v = parts.iter().find(|(pk, _)| pk == k).map(|(_, v)| v.clone());
+            df = df.with_column(k, lit(ScalarValue::Utf8(v)))?;
+        }
+        all = Some(match all {
+            None => df,
+            Some(prev) => prev.union(df)?,
+        });
+    }
+    ctx.register_table(name, all.expect("files is not empty").into_view())?;
+    Ok(())
+}
+
+/// The object as it is now: source rows with the latest edit per (key, field) applied.
+/// Built in a private session, so the raw source is never nameable from user SQL.
+// shortcut: re-reads the whole edit history per request; materialise when edits get large.
+async fn current(name: &str, ob: &Object, pool: &PgPool) -> Result<DataFrame> {
+    let rows: Vec<(String, String, String)> = sqlx::query_as(
+        "SELECT DISTINCT ON (e.key, f.key) e.key, f.key, f.value #>> '{}'
+         FROM edits e CROSS JOIN LATERAL jsonb_each(e.after) f
+         WHERE e.object = $1 ORDER BY e.key, f.key, e.id DESC",
+    )
+    .bind(name)
+    .fetch_all(pool)
+    .await?;
+    let column = |pick: fn(&(String, String, String)) -> &str| -> ArrayRef {
+        Arc::new(StringArray::from_iter_values(rows.iter().map(pick)))
+    };
+    let edits = RecordBatch::try_new(
+        Arc::new(Schema::new(["key", "field", "value"].map(|n| Field::new(n, DataType::Utf8, false)).to_vec())),
+        vec![column(|r| &r.0), column(|r| &r.1), column(|r| &r.2)],
+    )?;
+
+    let ctx = new_ctx();
+    register_source(&ctx, "src", ob.source.as_deref().ok_or(format!("{name} is derived, not a source"))?, ob.json()).await?;
+    ctx.register_batch("edits", edits)?;
+    let src = ctx.table("src").await?;
+    // Only fields that have edits get the overlay. Untouched fields stay plain source columns, so
+    // filters on them (e.g. a dt partition) reach the source and skip the files they exclude.
+    let edited: std::collections::BTreeSet<&str> = rows.iter().map(|r| r.1.as_str()).collect();
+    let (mut pivots, mut selects) = (Vec::new(), Vec::new());
+    for field in ob.properties.keys() {
+        let ty = src.schema().field_with_unqualified_name(field).map_err(|_| format!("{name}: source has no column {field:?}"))?.data_type();
+        if edited.contains(field.as_str()) {
+            pivots.push(format!(r#"max(CASE WHEN field = '{field}' THEN value END) AS "{field}""#));
+            selects.push(format!(r#"CASE WHEN p."{field}" IS NULL THEN src."{field}" ELSE arrow_cast(p."{field}", '{ty}') END AS "{field}""#));
+        } else {
+            selects.push(format!(r#"src."{field}" AS "{field}""#));
+        }
+    }
+    let sql = if pivots.is_empty() {
+        format!("SELECT {} FROM src", selects.join(", "))
+    } else {
+        format!(
+            r#"SELECT {} FROM src LEFT JOIN (SELECT key, {} FROM edits GROUP BY key) p ON arrow_cast(src."{}", 'Utf8') = p.key"#,
+            selects.join(", "),
+            pivots.join(", "),
+            ob.key
+        )
+    };
+    Ok(ctx.sql(&sql).await?)
+}
+
+/// A query session for one request, plus what lineage needs: each table's plan (to spot object
+/// reads in a query plan) and each derived object's inputs.
+struct Session {
+    ctx: SessionContext,
+    views: Vec<(String, LogicalPlan)>,
+    derived: BTreeMap<String, Vec<String>>,
+}
+
+// Read-only SQL: CREATE EXTERNAL TABLE would otherwise read the raw files directly.
+fn read_only() -> SQLOptions {
+    SQLOptions::new().with_allow_ddl(false).with_allow_dml(false).with_allow_statements(false)
+}
+
+/// Build a query session for one request. Columns the request may not read become typed NULLs.
+async fn session(o: &Ontology, pool: &PgPool, user: &str, purpose: &str, justification: &str) -> Result<Session> {
+    let mut s = Session { ctx: new_ctx(), views: Vec::new(), derived: BTreeMap::new() };
+    let register = |s: &mut Session, obj: &str, df: DataFrame| -> Result<()> {
+        let ob = &o.objects[obj];
+        let mut exprs = Vec::new();
+        for f in df.schema().fields() {
+            let name = f.name();
+            let ok = allowed(o, user, "read", uid("Field", &format!("{obj}.{name}"))?, purpose, justification)?;
+            if ok && ob.properties[name].tags.iter().any(|t| t == "identifier") {
+                audit(user, purpose, justification, &format!("{obj}.{name}"))?;
+            }
+            exprs.push(if ok {
+                Expr::Column(Column::from_name(name))
+            } else {
+                lit(ScalarValue::try_from(f.data_type())?).alias(name)
+            });
+        }
+        let view = df.select(exprs)?;
+        // DataFusion lowercases unquoted SQL identifiers, so `FROM Agent` resolves to "agent".
+        s.views.push((obj.to_lowercase(), view.logical_plan().clone()));
+        s.ctx.register_table(obj.to_lowercase(), view.into_view())?;
+        Ok(())
+    };
+    // Objects are built unmasked in a private session, so derived SQL sees full data and the raw
+    // sources stay unnameable. Each object is then masked for this request on its own grants.
+    // Identifier reads inside derived SQL are not audited: tag derived columns that carry identifiers.
+    let private = new_ctx();
+    let mut built: Vec<(&String, DataFrame)> = Vec::new();
+    let mut plans = Vec::new();
+    for (obj, ob) in o.objects.iter().filter(|(_, ob)| ob.sql.is_none()) {
+        let df = current(obj, ob, pool).await?;
+        plans.push((obj.to_lowercase(), df.logical_plan().clone()));
+        private.register_table(obj.to_lowercase(), df.clone().into_view())?;
+        built.push((obj, df));
+    }
+    // Derived objects may build on each other: keep registering until all are in, or none can be.
+    let mut pending: Vec<_> = o.objects.iter().filter_map(|(obj, ob)| Some((obj, ob.sql.as_deref()?))).collect();
+    while !pending.is_empty() {
+        let mut left = Vec::new();
+        let mut first_err = None;
+        for (obj, sql) in pending.iter().copied() {
+            match private.sql_with_options(sql, read_only()).await {
+                Ok(df) => {
+                    // Keep the SQL's column order; drop undeclared columns, like source columns are dropped.
+                    let props = &o.objects[obj].properties;
+                    let cols: Vec<String> = df.schema().fields().iter().map(|f| f.name().clone()).filter(|n| props.contains_key(n)).collect();
+                    if let Some(missing) = props.keys().find(|p| !cols.contains(p)) {
+                        return Err(format!("{obj}: sql does not return property {missing:?}").into());
+                    }
+                    let df = df.select(cols.iter().map(|c| Expr::Column(Column::from_name(c))))?;
+                    s.derived.insert(obj.to_lowercase(), lineage::tables(df.logical_plan(), &plans));
+                    plans.push((obj.to_lowercase(), df.logical_plan().clone()));
+                    private.register_table(obj.to_lowercase(), df.clone().into_view())?;
+                    built.push((obj, df));
+                }
+                Err(e) => {
+                    first_err.get_or_insert(format!("{obj}: {e}"));
+                    left.push((obj, sql));
+                }
+            }
+        }
+        if left.len() == pending.len() {
+            return Err(first_err.expect("nothing registered, so something failed").into());
+        }
+        pending = left;
+    }
+    for (obj, df) in built {
+        register(&mut s, obj, df)?;
+    }
+    Ok(s)
+}
+
+// shortcut: local append-only file, not tamper-proof; move into Postgres or an external sink before real use.
+fn audit(user: &str, purpose: &str, justification: &str, field: &str) -> Result<()> {
+    let ts = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs();
+    let line = json!({ "ts": ts, "user": user, "purpose": purpose, "justification": justification, "field": field });
+    writeln!(OpenOptions::new().create(true).append(true).open(AUDIT_LOG)?, "{line}")?;
+    Ok(())
+}
+
+async fn query(o: &Ontology, pool: &PgPool, user: &str, purpose: &str, justification: &str, sql: &str) -> Result<Vec<RecordBatch>> {
+    let s = session(o, pool, user, purpose, justification).await?;
+    let df = s.ctx.sql_with_options(sql, read_only()).await?;
+    let inputs = lineage::tables(df.logical_plan(), &s.views);
+    let out = df.collect().await?;
+    report_reads(&s, user, purpose, "query", &inputs).await;
+    Ok(out)
+}
+
+/// Lineage for a completed read. Derived objects are built inside the read, so their build steps
+/// ran too: report them upstream first.
+async fn report_reads(s: &Session, user: &str, purpose: &str, job: &str, inputs: &[String]) {
+    for (name, from) in lineage::derivations(inputs, &s.derived) {
+        lineage::emit(lineage::event(&format!("derive.{name}"), user, purpose, &from, &[name], json!({}))).await;
+    }
+    lineage::emit(lineage::event(&format!("{purpose}.{job}"), user, purpose, inputs, &[], json!({}))).await;
+}
+
+/// The row of `table` whose `field` equals `value`, as JSON. Fields this request may not read are
+/// NULL in the view and left out here. Filtering in the DataFrame API keeps `value` out of any SQL.
+async fn row(ctx: &SessionContext, table: &str, field: &str, value: &str) -> Result<Option<Map<String, Value>>> {
+    let df = ctx.table(table).await?.filter(cast(Expr::Column(Column::from_name(field)), DataType::Utf8).eq(lit(value)))?;
+    let batches = df.collect().await?;
+    match batches.iter().map(RecordBatch::num_rows).sum::<usize>() {
+        0 => return Ok(None),
+        1 => {}
+        n => return Err(format!("{n} {table} rows have {field} = {value:?}").into()),
+    }
+    let mut w = datafusion::arrow::json::ArrayWriter::new(Vec::new());
+    w.write_batches(&batches.iter().collect::<Vec<_>>())?;
+    w.finish()?;
+    let rows: Vec<Map<String, Value>> = serde_json::from_slice(&w.into_inner())?;
+    Ok(rows.into_iter().next())
+}
+
+/// One object by key, with each link followed one step (nested under the link's name). A link
+/// whose field or target this purpose cannot see is left out, as `describe` does.
+async fn get(o: &Ontology, pool: &PgPool, user: &str, purpose: &str, justification: &str, object: &str, key: &str) -> Result<Value> {
+    let ob = o.objects.get(object).ok_or(format!("unknown object {object:?}"))?;
+    let s = session(o, pool, user, purpose, justification).await?;
+    // A key this purpose cannot read is NULL, so a hidden object looks the same as a missing one.
+    let mut found = row(&s.ctx, &object.to_lowercase(), &ob.key, key).await?.ok_or(format!("no {object} with key {key:?}"))?;
+    let mut inputs = vec![object.to_lowercase()];
+    for (name, l) in &ob.links {
+        let via = match found.get(&l.via) {
+            Some(Value::String(v)) => v.clone(),
+            Some(Value::Number(n)) => n.to_string(),
+            _ => continue, // hidden or empty
+        };
+        let target = l.to.to_lowercase();
+        if let Some(linked) = row(&s.ctx, &target, &o.objects[&l.to].key, &via).await? {
+            found.insert(name.clone(), Value::Object(linked));
+            inputs.push(target);
+        }
+    }
+    inputs.sort();
+    inputs.dedup();
+    report_reads(&s, user, purpose, "get", &inputs).await;
+    Ok(Value::Object(found))
+}
+
+/// Run an action: check Cedar, the parameters and the rules, then append to the edit log.
+/// Returns the id of the new edit.
+// shortcut: no locking between reading `before` and inserting; two concurrent edits both succeed
+// and the later id wins. Add SELECT ... FOR UPDATE on a per-object row if that matters.
+#[allow(clippy::too_many_arguments)]
+async fn act(
+    o: &Ontology, pool: &PgPool, user: &str, purpose: &str,
+    action: &str, key: &str, params: &Map<String, Value>, reason: &str,
+) -> Result<i64> {
+    let a = o.actions.get(action).ok_or(format!("unknown action {action:?}"))?;
+    if reason.trim().is_empty() {
+        return Err("a reason is required".into());
+    }
+    if !allowed(o, user, &format!("act:{action}"), uid("Object", &a.on)?, purpose, reason)? {
+        return Err(format!("{action} is not permitted for purpose {purpose:?}").into());
+    }
+    let mut given: Vec<_> = params.keys().collect();
+    let mut wanted: Vec<_> = a.set.iter().collect();
+    given.sort();
+    wanted.sort();
+    if given != wanted {
+        return Err(format!("{action} takes exactly {:?}", a.set).into());
+    }
+
+    let ob = &o.objects[&a.on];
+    let row = current(&a.on, ob, pool).await?.filter(cast(col(&ob.key), DataType::Utf8).eq(lit(key)))?;
+    let batches = row.clone().collect().await?;
+    if batches.iter().map(RecordBatch::num_rows).sum::<usize>() != 1 {
+        return Err(format!("no {} with key {key:?}", a.on).into());
+    }
+    let batch = batches.into_iter().find(|b| b.num_rows() == 1).expect("counted above");
+
+    // The proposed object: current row with the parameters swapped in, typed like the source.
+    let mut before = Map::new();
+    let mut proposed = Vec::new();
+    for (i, f) in batch.schema().fields().iter().enumerate() {
+        let name = f.name();
+        match params.get(name) {
+            Some(v) => {
+                let old = ScalarValue::try_from_array(batch.column(i), 0)?;
+                before.insert(name.clone(), if old.is_null() { Value::Null } else { json!(old.to_string()) });
+                let text = match v {
+                    Value::String(s) => s.clone(),
+                    Value::Number(n) => n.to_string(),
+                    Value::Bool(b) => b.to_string(),
+                    _ => return Err(format!("{name}: unsupported value {v}").into()),
+                };
+                let typed = ScalarValue::Utf8(Some(text)).cast_to(f.data_type()).map_err(|e| format!("{name}: {e}"))?;
+                proposed.push(lit(typed).alias(name));
+            }
+            None => proposed.push(Expr::Column(Column::from_name(name))),
+        }
+    }
+    let ctx = new_ctx();
+    ctx.register_table("proposed", row.select(proposed)?.into_view())?;
+    for rule in &a.rules {
+        let out = ctx.sql(&format!("SELECT ({rule}) AS ok FROM proposed")).await?.collect().await?;
+        let ok = out.first().map(|b| b.column(0).as_boolean()).is_some_and(|c| c.is_valid(0) && c.value(0));
+        if !ok {
+            return Err(format!("rule failed: {rule}").into());
+        }
+    }
+
+    let (id,): (i64,) = sqlx::query_as(
+        "INSERT INTO edits (actor, purpose, reason, action, object, key, before, after)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id",
+    )
+    .bind(user)
+    .bind(purpose)
+    .bind(reason)
+    .bind(action)
+    .bind(&a.on)
+    .bind(key)
+    .bind(Json(Value::Object(before)))
+    .bind(Json(Value::Object(params.clone())))
+    .fetch_one(pool)
+    .await?;
+    let object = vec![a.on.to_lowercase()];
+    lineage::emit(lineage::event(&format!("{purpose}.{action}"), user, purpose, &object, &object, json!({ "editId": id }))).await;
+    Ok(id)
+}
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    let args: Vec<String> = std::env::args().collect();
+    // MCP clients launch servers from arbitrary directories; ONTO_DIR points at the ontology.
+    if let Ok(dir) = std::env::var("ONTO_DIR") {
+        std::env::set_current_dir(dir)?;
+    }
+    let o = load(&std::fs::read_to_string("ontology.yaml")?)?;
+    let user = std::env::var("USER").unwrap_or_else(|_| "unknown".into());
+    let pool = || async { connect(&std::env::var("DATABASE_URL").map_err(|_| "set DATABASE_URL")?).await };
+    match args.iter().map(String::as_str).collect::<Vec<_>>()[1..] {
+        ["policies"] => print!("{}", cedar_policies(&o)),
+        ["query", purpose, sql] | ["query", purpose, sql, _] => {
+            let justification = args.get(4).map_or("", String::as_str);
+            let out = query(&o, &pool().await?, &user, purpose, justification, sql).await?;
+            println!("{}", pretty_format_batches(&out)?);
+        }
+        ["get", purpose, object, key] | ["get", purpose, object, key, _] => {
+            let justification = args.get(5).map_or("", String::as_str);
+            let out = get(&o, &pool().await?, &user, purpose, justification, object, key).await?;
+            println!("{}", serde_json::to_string_pretty(&out)?);
+        }
+        ["act", purpose, action, key, params, reason] => {
+            let params: Map<String, Value> = serde_json::from_str(params)?;
+            let id = act(&o, &pool().await?, &user, purpose, action, key, &params, reason).await?;
+            println!("edit {id} recorded");
+        }
+        ["mcp", purpose] => {
+            // stdout carries the protocol; nothing else may print to it on this path.
+            use rmcp::ServiceExt;
+            let server = mcp::OntoMcp::new(o, pool().await?, &user, purpose);
+            server.serve(rmcp::transport::stdio()).await?.waiting().await?;
+        }
+        _ => eprintln!(
+            "usage: onto policies\n       onto query <purpose> <sql> [justification]\n       onto get <purpose> <Object> <key> [justification]\n       onto act <purpose> <Action> <key> <params-json> <reason>\n       onto mcp <purpose>"
+        ),
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    //! Needs Postgres: DATABASE_URL=postgres://onto@127.0.0.1:54329/onto cargo test
+    use super::*;
+
+    async fn setup() -> (Ontology, PgPool) {
+        let o = load(&std::fs::read_to_string("ontology.yaml").unwrap()).unwrap();
+        let url = std::env::var("DATABASE_URL").expect("tests need DATABASE_URL");
+        (o, connect(&url).await.unwrap())
+    }
+
+    async fn run(purpose: &str, sql: &str, justification: &str) -> Result<String> {
+        let (o, pool) = setup().await;
+        Ok(pretty_format_batches(&query(&o, &pool, "test", purpose, justification, sql).await?)?.to_string())
+    }
+
+    async fn correct_price(purpose: &str, key: &str, price: Value, reason: &str) -> Result<i64> {
+        let (o, pool) = setup().await;
+        let params = json!({ "price": price }).as_object().unwrap().clone();
+        act(&o, &pool, "test", purpose, "CorrectPrice", key, &params, reason).await
+    }
+
+    #[tokio::test]
+    async fn purpose_masks_fields_it_does_not_list() {
+        let out = run("listing-maintenance", "SELECT name, phone FROM agent", "").await.unwrap();
+        assert!(out.contains("Ana Pop"), "{out}");
+        assert!(!out.contains("+4070"), "{out}");
+    }
+
+    #[tokio::test]
+    async fn identifiers_need_justification_even_when_purpose_allows() {
+        let out = run("agent-outreach", "SELECT phone FROM agent", "").await.unwrap();
+        assert!(!out.contains("+4070"), "{out}");
+
+        let out = run("agent-outreach", "SELECT phone FROM agent", "renewal-call-xyz").await.unwrap();
+        assert!(out.contains("+40700000001"), "{out}");
+        assert!(std::fs::read_to_string(AUDIT_LOG).unwrap().contains("renewal-call-xyz"));
+    }
+
+    #[tokio::test]
+    async fn unknown_purpose_sees_nothing() {
+        let out = run("curiosity", "SELECT * FROM listing", "").await.unwrap();
+        assert!(!out.contains("120000"), "{out}");
+    }
+
+    // Compares against a join-free query, so it holds whatever edits the database already has.
+    #[tokio::test]
+    async fn joins_work_within_purpose() {
+        let joined = run(
+            "listing-maintenance",
+            "SELECT sum(l.price) AS total FROM listing l JOIN street s ON l.street_id = s.street_id WHERE s.name = 'Strada Lipscani'",
+            "",
+        )
+        .await
+        .unwrap();
+        let direct = run("listing-maintenance", "SELECT sum(price) AS total FROM listing WHERE street_id = 10", "").await.unwrap();
+        assert_eq!(joined, direct);
+        assert!(joined.chars().any(|c| c.is_ascii_digit()), "join returned no total: {joined}");
+    }
+
+    #[tokio::test]
+    async fn ddl_cannot_reach_raw_files() {
+        let sql = "CREATE EXTERNAL TABLE raw STORED AS JSON LOCATION 'data/agents.json'";
+        let err = run("listing-maintenance", sql, "").await.err().unwrap().to_string();
+        assert!(err.contains("DDL not supported"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn derived_object_matches_its_definition_over_live_data() {
+        // One statement, so both sides see the same edits even while other tests write prices.
+        let out = run(
+            "listing-maintenance",
+            "SELECT count(*) AS mismatches, count(d.street_id) AS derived_rows FROM streetstats d FULL JOIN \
+             (SELECT s.street_id, count(l.listing_id) AS listings, sum(l.price) AS total_price FROM street s \
+              LEFT JOIN listing l ON l.street_id = s.street_id GROUP BY s.street_id) x ON d.street_id = x.street_id \
+             WHERE d.street_id IS NULL OR x.street_id IS NULL OR d.listings <> x.listings \
+                OR d.total_price IS DISTINCT FROM x.total_price",
+            "",
+        )
+        .await
+        .unwrap();
+        assert!(out.contains("| 0          | 0            |"), "{out}");
+        let rows = run("listing-maintenance", "SELECT * FROM streetstats", "").await.unwrap();
+        assert!(rows.contains("Strada Lipscani"), "{rows}");
+    }
+
+    async fn with_purpose(reads: &str) -> (Ontology, PgPool) {
+        let yaml = std::fs::read_to_string("ontology.yaml").unwrap();
+        let (_, pool) = setup().await;
+        (load(&yaml.replacen("purposes:\n", &format!("purposes:\n  probe:\n    reads: {reads}\n"), 1)).unwrap(), pool)
+    }
+
+    async fn rows(o: &Ontology, pool: &PgPool, sql: &str) -> usize {
+        query(o, pool, "test", "probe", "", sql).await.unwrap().iter().map(RecordBatch::num_rows).sum()
+    }
+
+    #[tokio::test]
+    async fn derived_object_gives_aggregates_without_the_rows() {
+        let (o, pool) = with_purpose("[StreetStats.*]").await;
+        assert_eq!(rows(&o, &pool, "SELECT * FROM streetstats WHERE total_price > 0 AND name IS NOT NULL").await, 2);
+        assert_eq!(rows(&o, &pool, "SELECT * FROM listing WHERE price IS NOT NULL").await, 0, "listing rows stay hidden");
+    }
+
+    #[tokio::test]
+    async fn star_grants_everything_but_identifiers_still_need_a_reason() {
+        let (o, pool) = with_purpose(r#"["*"]"#).await;
+        assert_eq!(rows(&o, &pool, "SELECT * FROM listing WHERE price IS NOT NULL").await, 3);
+        assert_eq!(rows(&o, &pool, "SELECT * FROM streetstats WHERE total_price IS NOT NULL").await, 2);
+        assert_eq!(rows(&o, &pool, "SELECT * FROM agent WHERE name IS NOT NULL").await, 2);
+        assert_eq!(rows(&o, &pool, "SELECT * FROM agent WHERE phone IS NOT NULL").await, 0);
+    }
+
+    #[test]
+    fn derived_objects_cannot_be_edited_or_ambiguous() {
+        let yaml = std::fs::read_to_string("ontology.yaml").unwrap();
+        let on_derived = yaml.replace("    on: Listing\n    set: [price]", "    on: StreetStats\n    set: [name]");
+        assert!(load(&on_derived).err().unwrap().to_string().contains("derived and cannot be edited"));
+        let both = yaml.replace("  StreetStats:\n", "  StreetStats:\n    source: data/streets.json\n");
+        assert!(load(&both).err().unwrap().to_string().contains("exactly one of source or sql"));
+    }
+
+    #[tokio::test]
+    async fn derived_object_must_return_every_declared_property() {
+        let yaml = std::fs::read_to_string("ontology.yaml").unwrap().replace("sum(l.price) AS total_price", "sum(l.price) AS total");
+        let (_, pool) = setup().await;
+        let err = query(&load(&yaml).unwrap(), &pool, "test", "listing-maintenance", "", "SELECT 1").await.unwrap_err();
+        assert!(err.to_string().contains(r#"StreetStats: sql does not return property "total_price""#), "{err}");
+    }
+
+    #[test]
+    fn unknown_source_format_fails_load() {
+        let yaml = std::fs::read_to_string("ontology.yaml").unwrap().replace("data/agents.json", "data/agents.csv");
+        assert!(load(&yaml).err().unwrap().to_string().contains(r#"Agent: source "data/agents.csv" must be a .parquet, .json, .json.gz or .json.zst file, or a folder ending in /"#));
+    }
+
+    #[test]
+    fn partition_folders_become_key_values() {
+        assert_eq!(partitions("dt=2026-12-20/region=ro/part0"), [("dt".into(), "2026-12-20".into()), ("region".into(), "ro".into())]);
+        assert_eq!(partitions("part0.parquet"), []);
+        assert_eq!(partitions("batch1/part0"), [], "plain folders are not partitions");
+    }
+
+    #[tokio::test]
+    async fn partition_values_are_readable_columns() {
+        let out = run("owner", "SELECT listing_id, dt FROM listing ORDER BY listing_id", "").await.unwrap();
+        for row in ["| 1          | 2026-12-19 |", "| 2          | 2026-12-19 |", "| 3          | 2026-12-20 |"] {
+            assert!(out.contains(row), "{out}");
+        }
+    }
+
+    #[tokio::test]
+    async fn partition_filters_skip_other_folders() {
+        let plan = run("owner", "EXPLAIN SELECT listing_id, price FROM listing WHERE dt = '2026-12-20'", "").await.unwrap();
+        assert!(plan.contains("20261220_103000"), "the matching partition is read: {plan}");
+        assert!(!plan.contains("part-00000"), "the other partition is skipped: {plan}");
+        let all = run("owner", "EXPLAIN SELECT listing_id FROM listing", "").await.unwrap();
+        assert!(all.contains("part-00000") && all.contains("20261220_103000"), "{all}");
+    }
+
+    #[tokio::test]
+    async fn s3_folders_read_like_local_ones() {
+        // An in-memory store stands in for S3, registered where every session finds it, and the
+        // ontology reads Listing from it through a full query: listing, reading, partitions, pruning.
+        use object_store::{ObjectStoreExt, PutPayload, memory::InMemory, path::Path};
+        let mem = Arc::new(InMemory::new());
+        let local = |f: &str| PutPayload::from(std::fs::read(format!("data/listings/{f}")).unwrap());
+        for (key, body) in [
+            ("dt=2026-12-19/part-00000.snappy.parquet", local("dt=2026-12-19/part-00000.snappy.parquet")),
+            ("dt=2026-12-20/20261220_103000_00012_x7k2q_0f3c9a1e", local("dt=2026-12-20/20261220_103000_00012_x7k2q_0f3c9a1e")),
+            ("_SUCCESS", PutPayload::from_static(b"")),
+            ("_temporary/0/part-9", PutPayload::from_static(b"not parquet")),
+        ] {
+            mem.put(&Path::from(format!("exports/listings/{key}")), body).await.unwrap();
+        }
+        new_ctx().register_object_store(ObjectStoreUrl::parse("s3://onto-test-bucket").unwrap().as_ref(), mem);
+        let yaml = std::fs::read_to_string("ontology.yaml").unwrap().replace("source: data/listings/", "source: s3://onto-test-bucket/exports/listings/");
+        let o = load(&yaml).unwrap();
+        let (_, pool) = setup().await;
+        let q = |sql| query(&o, &pool, "test", "owner", "", sql);
+        let out = pretty_format_batches(&q("SELECT dt, count(*) AS n FROM listing GROUP BY dt ORDER BY dt").await.unwrap()).unwrap().to_string();
+        assert!(out.contains("| 2026-12-19 | 2 |") && out.contains("| 2026-12-20 | 1 |"), "{out}");
+        let plan = pretty_format_batches(&q("EXPLAIN SELECT price FROM listing WHERE dt = '2026-12-20'").await.unwrap()).unwrap().to_string();
+        assert!(plan.contains("exports/listings/dt=2026-12-20/20261220_103000"), "reads the S3 object: {plan}");
+        assert!(!plan.contains("part-00000"), "pruned on S3 too: {plan}");
+    }
+
+    #[tokio::test]
+    async fn s3_listings_are_reused_within_the_ttl() {
+        use object_store::{ObjectStoreExt, PutPayload, memory::InMemory, path::Path};
+        let mem = Arc::new(InMemory::new());
+        let ctx = new_ctx();
+        ctx.register_object_store(ObjectStoreUrl::parse("s3://onto-cache-bucket").unwrap().as_ref(), mem.clone());
+        let put = async |k: &str| mem.put(&Path::from(format!("x/{k}")), PutPayload::from_static(b"p")).await;
+        let n = async |ttl| listed(&ctx, "s3://onto-cache-bucket/x/", ttl).await.unwrap().len();
+        let (minute, zero) = (std::time::Duration::from_secs(60), std::time::Duration::ZERO);
+
+        assert_eq!(n(minute).await, 0);
+        put("a").await.unwrap();
+        assert_eq!(n(minute).await, 1, "empty listings are not cached");
+        put("b").await.unwrap();
+        assert_eq!(n(minute).await, 1, "within the TTL the cached listing is reused");
+        assert_eq!(n(zero).await, 2, "after the TTL the folder is listed again");
+    }
+
+    #[tokio::test]
+    async fn json_folders_read_like_parquet_ones() {
+        let dir = std::env::temp_dir().join(format!("onto-json-{}", std::process::id()));
+        let write = |rel: &str, body: &str| {
+            let f = dir.join(rel);
+            std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+            std::fs::write(f, body).unwrap();
+        };
+        write("dt=2026-12-19/part-00000.json", "{\"id\": 1, \"name\": \"a\"}\n{\"id\": 2, \"name\": \"b\"}\n");
+        write("dt=2026-12-20/20261220_x_00001", "{\"id\": 3, \"name\": \"c\"}\n");
+        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        std::io::Write::write_all(&mut gz, b"{\"id\": 4, \"name\": \"d\"}\n").unwrap();
+        std::fs::write(dir.join("dt=2026-12-20/20261220_x_00002.gz"), gz.finish().unwrap()).unwrap();
+        let zst = zstd::encode_all(&b"{\"id\": 5, \"name\": \"e\"}\n"[..], 0).unwrap();
+        std::fs::write(dir.join("dt=2026-12-20/part-00003.json.zst"), zst).unwrap();
+        write("_SUCCESS", "");
+        write("_temporary/junk", "not json");
+        let ctx = new_ctx();
+        register_source(&ctx, "t", &format!("{}/", dir.display()), true).await.unwrap();
+        let out = ctx.sql("SELECT dt, count(*) AS n, max(name) AS last FROM t GROUP BY dt ORDER BY dt").await.unwrap().collect().await.unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        let out = pretty_format_batches(&out).unwrap().to_string();
+        assert!(out.contains("| 2026-12-19 | 2 | b    |") && out.contains("| 2026-12-20 | 3 | e    |"), "plain, gzip and zstd parts: {out}");
+    }
+
+    #[test]
+    fn format_must_be_known_and_match_the_source() {
+        let yaml = std::fs::read_to_string("ontology.yaml").unwrap();
+        let with = |src: &str, fmt: &str| yaml.replace("    source: data/agents.json\n", &format!("    source: {src}\n    format: {fmt}\n"));
+        assert!(load(&with("data/agents/", "json")).is_ok());
+        assert!(load(&with("data/agents/", "jsn")).err().unwrap().to_string().contains(r#"format "jsn" must be parquet or json"#));
+        assert!(load(&with("data/agents.json", "parquet")).err().unwrap().to_string().contains("format parquet does not match"));
+    }
+
+    #[tokio::test]
+    async fn column_types_follow_the_newest_file() {
+        // Local folders are listed fresh, so a rewritten newest file must show its new column.
+        let dir = std::env::temp_dir().join(format!("onto-schema-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = format!("{}/", dir.display());
+        let columns = async || {
+            let ctx = new_ctx();
+            register_source(&ctx, "t", &path, true).await.unwrap();
+            ctx.table("t").await.unwrap().schema().fields().iter().map(|f| f.name().clone()).collect::<Vec<_>>()
+        };
+        std::fs::write(dir.join("part-0.json"), "{\"id\": 1}\n").unwrap();
+        assert_eq!(columns().await, ["id"]);
+        assert_eq!(columns().await, ["id"], "same file, same (cached) types");
+        std::fs::write(dir.join("part-0.json"), "{\"id\": 1, \"extra\": \"x\"}\n").unwrap();
+        let after = columns().await;
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(after, ["id", "extra"], "a rewritten file is read again");
+    }
+
+    #[tokio::test]
+    async fn folder_with_only_markers_is_an_error_not_an_empty_object() {
+        let dir = std::env::temp_dir().join(format!("onto-empty-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("_temporary")).unwrap();
+        std::fs::write(dir.join("_SUCCESS"), "").unwrap();
+        let path = format!("{}/", dir.display());
+        let err = register_source(&SessionContext::new(), "t", &path, false).await.unwrap_err();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(err.to_string().contains("no part files"), "{err}");
+    }
+
+    #[test]
+    fn broken_links_fail_load() {
+        let yaml = std::fs::read_to_string("ontology.yaml").unwrap();
+        let to = yaml.replacen("agent: { to: Agent,", "agent: { to: Agnet,", 1);
+        assert!(load(&to).err().unwrap().to_string().contains(r#"Listing.agent: unknown object "Agnet""#));
+        let via = yaml.replacen("via: agent_id }", "via: agentid }", 1);
+        assert!(load(&via).err().unwrap().to_string().contains("Listing.agent: unknown field Listing.agentid"));
+    }
+
+    #[test]
+    fn typo_in_purpose_fails_load() {
+        let yaml = std::fs::read_to_string("ontology.yaml").unwrap().replace("Agent.name,", "Agent.nmae,");
+        assert!(load(&yaml).err().unwrap().to_string().contains("Agent.nmae"));
+    }
+
+    #[test]
+    fn action_on_unknown_field_fails_load() {
+        let yaml = std::fs::read_to_string("ontology.yaml").unwrap().replace("set: [price]", "set: [prize]");
+        assert!(load(&yaml).err().unwrap().to_string().contains("Listing.prize"));
+    }
+
+    #[tokio::test]
+    async fn action_edits_reads_and_logs_before_and_after() {
+        // A fresh value per run, so the assertion can't pass on a previous run's edit.
+        let price = 90_000 + (std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_micros() % 9_000) as i64;
+        let id = correct_price("listing-maintenance", "2", json!(price), "agent typo").await.unwrap();
+
+        let out = run("listing-maintenance", "SELECT price FROM listing WHERE listing_id = 2", "").await.unwrap();
+        assert!(out.contains(&price.to_string()), "{out}");
+
+        let (_, pool) = setup().await;
+        let (actor, before, after): (String, Json<Value>, Json<Value>) =
+            sqlx::query_as("SELECT actor, before, after FROM edits WHERE id = $1").bind(id).fetch_one(&pool).await.unwrap();
+        assert_eq!(actor, "test");
+        assert!(before.0["price"].is_string(), "{:?}", before.0);
+        assert_eq!(after.0["price"], json!(price));
+    }
+
+    #[tokio::test]
+    async fn rules_reject_bad_values() {
+        let err = correct_price("listing-maintenance", "2", json!(-5), "oops").await.err().unwrap().to_string();
+        assert!(err.contains("price > 0"), "{err}");
+        let err = correct_price("listing-maintenance", "2", json!("cheap"), "oops").await.err().unwrap().to_string();
+        assert!(err.starts_with("price:"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn actions_need_an_allowed_purpose_a_reason_and_a_real_key() {
+        let err = correct_price("agent-outreach", "2", json!(100), "x").await.err().unwrap().to_string();
+        assert!(err.contains("not permitted"), "{err}");
+        let err = correct_price("listing-maintenance", "2", json!(100), " ").await.err().unwrap().to_string();
+        assert!(err.contains("reason"), "{err}");
+        let err = correct_price("listing-maintenance", "999", json!(100), "x").await.err().unwrap().to_string();
+        assert!(err.contains("no Listing"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn edit_log_is_append_only() {
+        let (_, pool) = setup().await;
+        for sql in ["UPDATE edits SET reason = 'rewritten'", "DELETE FROM edits", "TRUNCATE edits"] {
+            let err = sqlx::query(sql).execute(&pool).await.err().unwrap().to_string();
+            assert!(err.contains("append-only"), "{sql}: {err}");
+        }
+    }
+}
