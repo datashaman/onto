@@ -8,7 +8,7 @@
 //! grants, like any object. That lets a purpose see aggregates without the rows behind them. They
 //! cannot be edited.
 
-use std::{collections::BTreeMap, error::Error, fs::OpenOptions, io::Write, str::FromStr, sync::Arc};
+use std::{collections::BTreeMap, error::Error, fs::OpenOptions, io::Write, str::FromStr, sync::{Arc, atomic::{AtomicBool, Ordering}}};
 
 use cedar_policy::{
     Authorizer, Context, Decision, Entities, EntityId, EntityTypeName, EntityUid, PolicySet,
@@ -24,7 +24,7 @@ use datafusion::{
     common::Column,
     datasource::listing::ListingTableUrl,
     execution::{context::SQLOptions, object_store::ObjectStoreUrl},
-    logical_expr::LogicalPlan,
+    logical_expr::{LogicalPlan, Volatility},
     prelude::*,
     scalar::ScalarValue,
 };
@@ -68,15 +68,21 @@ CREATE OR REPLACE TRIGGER edits_append_only BEFORE UPDATE OR DELETE OR TRUNCATE 
 "#;
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Ontology {
     objects: BTreeMap<String, Object>,
     purposes: BTreeMap<String, Purpose>,
     #[serde(default)]
     actions: BTreeMap<String, Action>,
+    #[serde(skip)]
+    policies: PolicySet,
+    #[serde(skip)]
+    entities: Entities,
 }
 
 /// Exactly one of `source` (a JSON file) or `sql` (a derived object) is set.
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Object {
     source: Option<String>,
     /// `parquet` or `json` (newline-delimited). Only needed for a folder of JSON part files: folders
@@ -91,6 +97,7 @@ struct Object {
 
 /// Many-to-one: this object's `via` field holds the key of one `to` object.
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Link {
     to: String,
     via: String,
@@ -122,17 +129,20 @@ impl Object {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Property {
     #[serde(default)]
     tags: Vec<String>,
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Purpose {
     reads: Vec<String>,
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Action {
     on: String,
     set: Vec<String>,
@@ -144,7 +154,7 @@ struct Action {
 /// Parse and validate. Names must be plain identifiers (they are spliced into Cedar and SQL),
 /// and every reference must point at a real object, property or purpose.
 fn load(yaml: &str) -> Result<Ontology> {
-    let o: Ontology = serde_norway::from_str(yaml)?;
+    let mut o: Ontology = serde_norway::from_str(yaml)?;
     let plain = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
     let check = |ok: bool, msg: String| if ok { Ok(()) } else { Err(msg) };
     for (name, obj) in &o.objects {
@@ -186,12 +196,15 @@ fn load(yaml: &str) -> Result<Ontology> {
         check(ob.sql.is_none(), format!("{name}: {} is derived and cannot be edited", a.on))?;
         for field in &a.set {
             check(ob.properties.contains_key(field), format!("{name}: unknown field {}.{field}", a.on))?;
+            check(field != "key" && field != "reason", format!("{name}: {field} is reserved for action arguments"))?;
             check(*field != ob.key, format!("{name}: cannot set key field {field}"))?;
         }
         for p in &a.purposes {
             check(o.purposes.contains_key(p), format!("{name}: unknown purpose {p:?}"))?;
         }
     }
+    o.policies = PolicySet::from_str(&cedar_policies(&o))?;
+    o.entities = field_entities(&o)?;
     Ok(o)
 }
 
@@ -252,12 +265,16 @@ fn allowed(o: &Ontology, user: &str, action: &str, resource: EntityUid, purpose:
         Context::from_json_value(json!({ "purpose": purpose, "justification": justification }), None)?,
         None,
     )?;
-    let policies = PolicySet::from_str(&cedar_policies(o))?;
-    Ok(Authorizer::new().is_authorized(&request, &policies, &field_entities(o)?).decision() == Decision::Allow)
+    Ok(Authorizer::new().is_authorized(&request, &o.policies, &o.entities).decision() == Decision::Allow)
 }
 
 async fn connect(url: &str) -> Result<PgPool> {
     let pool = PgPool::connect(url).await?;
+    #[cfg(test)]
+    {
+        let db: String = sqlx::query_scalar("SELECT current_database()").fetch_one(&pool).await?;
+        check_test_database(&db, std::env::var("DATABASE_URL").ok().as_deref())?;
+    }
     sqlx::raw_sql(SCHEMA).execute(&pool).await?;
     Ok(pool)
 }
@@ -461,7 +478,7 @@ async fn current(name: &str, ob: &Object, pool: &PgPool) -> Result<DataFrame> {
         format!("SELECT {} FROM src", selects.join(", "))
     } else {
         format!(
-            r#"SELECT {} FROM src LEFT JOIN (SELECT key, {} FROM edits GROUP BY key) p ON arrow_cast(src."{}", 'Utf8') = p.key"#,
+            r#"SELECT {} FROM src LEFT JOIN (SELECT key AS "edit.key", {} FROM edits GROUP BY key) p ON arrow_cast(src."{}", 'Utf8') = p."edit.key""#,
             selects.join(", "),
             pivots.join(", "),
             ob.key
@@ -476,6 +493,7 @@ struct Session {
     ctx: SessionContext,
     views: Vec<(String, LogicalPlan)>,
     derived: BTreeMap<String, Vec<String>>,
+    identifiers: Vec<(String, Arc<AtomicBool>)>,
 }
 
 // Read-only SQL: CREATE EXTERNAL TABLE would otherwise read the raw files directly.
@@ -485,23 +503,37 @@ fn read_only() -> SQLOptions {
 
 /// Build a query session for one request. Columns the request may not read become typed NULLs.
 async fn session(o: &Ontology, pool: &PgPool, user: &str, purpose: &str, justification: &str) -> Result<Session> {
-    let mut s = Session { ctx: new_ctx(), views: Vec::new(), derived: BTreeMap::new() };
+    let mut s = Session { ctx: new_ctx(), views: Vec::new(), derived: BTreeMap::new(), identifiers: Vec::new() };
     let register = |s: &mut Session, obj: &str, df: DataFrame| -> Result<()> {
         let ob = &o.objects[obj];
         let mut exprs = Vec::new();
+        let mut visible = false;
         for f in df.schema().fields() {
             let name = f.name();
-            let ok = allowed(o, user, "read", uid("Field", &format!("{obj}.{name}"))?, purpose, justification)?;
-            if ok && ob.properties[name].tags.iter().any(|t| t == "identifier") {
-                audit(user, purpose, justification, &format!("{obj}.{name}"))?;
+            let field = format!("{obj}.{name}");
+            if !allowed(o, user, "read", uid("Field", &field)?, purpose, justification)? {
+                exprs.push(lit(ScalarValue::try_from(f.data_type())?).alias(name));
+                continue;
             }
-            exprs.push(if ok {
-                Expr::Column(Column::from_name(name))
-            } else {
-                lit(ScalarValue::try_from(f.data_type())?).alias(name)
-            });
+            visible = true;
+            let mut expr = Expr::Column(Column::from_name(name));
+            if ob.properties[name].tags.iter().any(|t| t == "identifier") {
+                // Track evaluation after projection pruning, including filters, joins and subqueries.
+                let used = Arc::new(AtomicBool::new(false));
+                s.identifiers.push((field.clone(), used.clone()));
+                let ty = f.data_type().clone();
+                let track = create_udf(&field, vec![ty.clone()], ty, Volatility::Volatile, Arc::new(move |args| {
+                    used.store(true, Ordering::Relaxed);
+                    Ok(args[0].clone())
+                }));
+                expr = track.call(vec![expr]).alias(name);
+            }
+            exprs.push(expr);
         }
-        let view = df.select(exprs)?;
+        let mut view = df.select(exprs)?;
+        if !visible {
+            view = view.limit(0, Some(0))?;
+        }
         // DataFusion lowercases unquoted SQL identifiers, so `FROM Agent` resolves to "agent".
         s.views.push((obj.to_lowercase(), view.logical_plan().clone()));
         s.ctx.register_table(obj.to_lowercase(), view.into_view())?;
@@ -565,21 +597,28 @@ fn audit(user: &str, purpose: &str, justification: &str, field: &str) -> Result<
 }
 
 async fn query(o: &Ontology, pool: &PgPool, user: &str, purpose: &str, justification: &str, sql: &str) -> Result<Vec<RecordBatch>> {
+    let justification = justification.trim();
     let s = session(o, pool, user, purpose, justification).await?;
     let df = s.ctx.sql_with_options(sql, read_only()).await?;
     let inputs = lineage::tables(df.logical_plan(), &s.views);
     let out = df.collect().await?;
-    report_reads(&s, user, purpose, "query", &inputs).await;
+    report_reads(&s, user, purpose, justification, "query", &inputs).await?;
     Ok(out)
 }
 
 /// Lineage for a completed read. Derived objects are built inside the read, so their build steps
 /// ran too: report them upstream first.
-async fn report_reads(s: &Session, user: &str, purpose: &str, job: &str, inputs: &[String]) {
+async fn report_reads(s: &Session, user: &str, purpose: &str, justification: &str, job: &str, inputs: &[String]) -> Result<()> {
+    for (field, used) in &s.identifiers {
+        if used.load(Ordering::Relaxed) {
+            audit(user, purpose, justification, field)?;
+        }
+    }
     for (name, from) in lineage::derivations(inputs, &s.derived) {
         lineage::emit(lineage::event(&format!("derive.{name}"), user, purpose, &from, &[name], json!({}))).await;
     }
     lineage::emit(lineage::event(&format!("{purpose}.{job}"), user, purpose, inputs, &[], json!({}))).await;
+    Ok(())
 }
 
 /// The row of `table` whose `field` equals `value`, as JSON. Fields this request may not read are
@@ -603,6 +642,7 @@ async fn row(ctx: &SessionContext, table: &str, field: &str, value: &str) -> Res
 /// whose field or target this purpose cannot see is left out, as `describe` does.
 async fn get(o: &Ontology, pool: &PgPool, user: &str, purpose: &str, justification: &str, object: &str, key: &str) -> Result<Value> {
     let ob = o.objects.get(object).ok_or(format!("unknown object {object:?}"))?;
+    let justification = justification.trim();
     let s = session(o, pool, user, purpose, justification).await?;
     // A key this purpose cannot read is NULL, so a hidden object looks the same as a missing one.
     let mut found = row(&s.ctx, &object.to_lowercase(), &ob.key, key).await?.ok_or(format!("no {object} with key {key:?}"))?;
@@ -621,7 +661,7 @@ async fn get(o: &Ontology, pool: &PgPool, user: &str, purpose: &str, justificati
     }
     inputs.sort();
     inputs.dedup();
-    report_reads(&s, user, purpose, "get", &inputs).await;
+    report_reads(&s, user, purpose, justification, "get", &inputs).await?;
     Ok(Value::Object(found))
 }
 
@@ -650,8 +690,8 @@ async fn act(
     }
 
     let ob = &o.objects[&a.on];
-    let row = current(&a.on, ob, pool).await?.filter(cast(col(&ob.key), DataType::Utf8).eq(lit(key)))?;
-    let batches = row.clone().collect().await?;
+    let row = current(&a.on, ob, pool).await?.filter(cast(Expr::Column(Column::from_name(&ob.key)), DataType::Utf8).eq(lit(key)))?;
+    let batches = row.collect().await?;
     if batches.iter().map(RecordBatch::num_rows).sum::<usize>() != 1 {
         return Err(format!("no {} with key {key:?}", a.on).into());
     }
@@ -659,6 +699,7 @@ async fn act(
 
     // The proposed object: current row with the parameters swapped in, typed like the source.
     let mut before = Map::new();
+    let mut after = Map::new();
     let mut proposed = Vec::new();
     for (i, f) in batch.schema().fields().iter().enumerate() {
         let name = f.name();
@@ -672,6 +713,8 @@ async fn act(
                     Value::Bool(b) => b.to_string(),
                     _ => return Err(format!("{name}: unsupported value {v}").into()),
                 };
+                // JSONB rewrites floating-point notation. Replay the exact text that passed the cast.
+                after.insert(name.clone(), if v.is_f64() { Value::String(text.clone()) } else { v.clone() });
                 let typed = ScalarValue::Utf8(Some(text)).cast_to(f.data_type()).map_err(|e| format!("{name}: {e}"))?;
                 proposed.push(lit(typed).alias(name));
             }
@@ -679,11 +722,14 @@ async fn act(
         }
     }
     let ctx = new_ctx();
-    ctx.register_table("proposed", row.select(proposed)?.into_view())?;
+    ctx.register_table("proposed", ctx.read_batch(batch)?.select(proposed)?.into_view())?;
     for rule in &a.rules {
         let out = ctx.sql(&format!("SELECT ({rule}) AS ok FROM proposed")).await?.collect().await?;
-        let ok = out.first().map(|b| b.column(0).as_boolean()).is_some_and(|c| c.is_valid(0) && c.value(0));
-        if !ok {
+        let mut rows = out.iter().filter(|b| b.num_rows() > 0);
+        let ok = rows.next().filter(|b| b.num_rows() == 1 && rows.next().is_none())
+            .and_then(|b| b.column(0).as_boolean_opt())
+            .ok_or_else(|| format!("rule must return one boolean: {rule}"))?;
+        if ok.is_null(0) || !ok.value(0) {
             return Err(format!("rule failed: {rule}").into());
         }
     }
@@ -699,7 +745,7 @@ async fn act(
     .bind(&a.on)
     .bind(key)
     .bind(Json(Value::Object(before)))
-    .bind(Json(Value::Object(params.clone())))
+    .bind(Json(Value::Object(after)))
     .fetch_one(pool)
     .await?;
     let object = vec![a.on.to_lowercase()];
@@ -750,9 +796,21 @@ async fn main() -> Result<()> {
 /// Tests write real edits, so they get their own database and never touch the real edit log.
 #[cfg(test)]
 fn test_database_url() -> String {
-    let url = std::env::var("TEST_DATABASE_URL").expect("tests need TEST_DATABASE_URL: a scratch database, not the real edit log");
-    assert_ne!(Some(&url), std::env::var("DATABASE_URL").ok().as_ref(), "TEST_DATABASE_URL must not be the real DATABASE_URL");
-    url
+    std::env::var("TEST_DATABASE_URL").expect("tests need TEST_DATABASE_URL: a scratch database, not the real edit log")
+}
+
+#[cfg(test)]
+fn check_test_database(db: &str, live: Option<&str>) -> Result<()> {
+    if db != "onto_test" {
+        return Err("tests require a dedicated database named onto_test".into());
+    }
+    if let Some(url) = live {
+        let options = url.parse::<sqlx::postgres::PgConnectOptions>()?;
+        if options.get_database().unwrap_or(options.get_username()) == db {
+            return Err("DATABASE_URL must not use the test database name".into());
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -798,6 +856,55 @@ mod tests {
     async fn unknown_purpose_sees_nothing() {
         let out = run("curiosity", "SELECT * FROM listing", "").await.unwrap();
         assert!(!out.contains("120000"), "{out}");
+        for purpose in ["curiosity", "agent-outreach"] {
+            let out = run(purpose, "SELECT count(*) AS n FROM listing", "").await.unwrap();
+            assert!(out.contains("| 0 |"), "{out}");
+        }
+    }
+
+    #[tokio::test]
+    async fn audit_only_successful_identifier_accesses() {
+        let (o, pool) = setup().await;
+        let marker = uuid::Uuid::new_v4().to_string();
+        let why = format!("  {marker}  ");
+        let q = |sql| query(&o, &pool, "test", "owner", &why, sql);
+        let logged = || std::fs::read_to_string(AUDIT_LOG).unwrap_or_default().lines()
+            .filter(|line| line.contains(&format!(r#""justification":"{marker}""#))).count();
+        let out = run("owner", "SELECT phone FROM agent", " \t ").await.unwrap();
+        assert!(!out.contains("+4070"));
+        q("SELECT 1").await.unwrap();
+        q("SELECT name FROM agent").await.unwrap();
+        q("SELECT count(*) FROM agent").await.unwrap();
+        assert!(q("SELECT missing FROM agent").await.is_err());
+        get(&o, &pool, "test", "owner", &why, "Street", "10").await.unwrap();
+        assert!(get(&o, &pool, "test", "owner", &why, "Agent", "999").await.is_err());
+        assert_eq!(logged(), 0);
+        q("SELECT name FROM agent a WHERE a.phone IS NOT NULL").await.unwrap();
+        assert_eq!(logged(), 1);
+        q("SELECT * FROM listing WHERE agent_id IN (SELECT agent_id FROM agent WHERE phone LIKE '+4%')").await.unwrap();
+        assert_eq!(logged(), 2);
+        get(&o, &pool, "test", "owner", &why, "Listing", "1").await.unwrap();
+        assert_eq!(logged(), 3);
+    }
+
+    #[test]
+    fn configuration_rejects_typos_and_reserved_action_arguments() {
+        let yaml = include_str!("../ontology.yaml");
+        for (from, to) in [("tags:", "tag:"), ("rules:", "rule:")] {
+            assert!(load(&yaml.replace(from, to)).err().unwrap().to_string().contains("unknown field"));
+        }
+        for field in ["key", "reason"] {
+            let bad = yaml.replace("price: {}", &format!("price: {{}}\n      {field}: {{}}"))
+                .replace("set: [price]", &format!("set: [{field}]"));
+            assert!(load(&bad).err().unwrap().to_string().contains("reserved"));
+        }
+    }
+
+    #[test]
+    fn tests_require_a_separate_database_even_with_different_url_options() {
+        assert!(check_test_database("onto", None).is_err());
+        assert!(check_test_database("onto_test", Some("postgres://localhost/onto_test?application_name=live")).is_err());
+        assert!(check_test_database("onto_test", Some("postgres://localhost/onto")).is_ok());
     }
 
     // Compares against a join-free query, so it holds whatever edits the database already has.
@@ -841,9 +948,9 @@ mod tests {
         assert!(rows.contains("Strada Lipscani"), "{rows}");
     }
 
-    async fn with_purpose(reads: &str) -> (Ontology, PgPool) {
+    pub(super) async fn with_purpose(reads: &str) -> (Ontology, PgPool) {
         let yaml = std::fs::read_to_string("ontology.yaml").unwrap();
-        let (_, pool) = setup().await;
+        let pool = connect(&test_database_url()).await.unwrap();
         (load(&yaml.replacen("purposes:\n", &format!("purposes:\n  probe:\n    reads: {reads}\n"), 1)).unwrap(), pool)
     }
 

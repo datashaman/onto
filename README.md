@@ -3,8 +3,8 @@
 A small, purpose-bound ontology layer over files. You describe your data once in `ontology.yaml`
 (objects, links, derived objects, actions), and every read and write goes through it:
 
-- **Reads are filtered by purpose.** A purpose lists the fields it may read; everything else comes
-  back as NULL. Fields tagged `identifier` also need a stated justification, which is audited.
+- **Reads are filtered by purpose.** Unreadable fields come back as NULL. Objects with no readable
+  fields return zero rows. Fields tagged `identifier` also need a nonblank justification.
   Rules are compiled to [Cedar](https://www.cedarpolicy.com/) policies.
 - **Writes only go through actions.** An action names the fields it may set and SQL rules the
   result must pass. Edits are appended to a Postgres log that cannot be updated or deleted, and
@@ -82,6 +82,11 @@ actions:
 
 See [`ontology.yaml`](ontology.yaml) for the full demo.
 
+Unknown configuration fields are rejected. Actions reserve `key` and `reason` for their arguments,
+so neither can appear in `set`. Each rule must return one Boolean value and only true passes.
+The edit log stores floating-point inputs as text to preserve the exact representation used
+for validation. Reads cast edits back to the source column type.
+
 Derived objects are computed from the full data and governed by their own grants, so a purpose
 can be given aggregates without the rows behind them. Tag any derived column that carries an
 identifier.
@@ -127,7 +132,8 @@ what needs approval.
 | `OPENLINEAGE_URL` | send lineage events to `$OPENLINEAGE_URL/api/v1/lineage` (http only) |
 | `AWS_*` | S3 access, see above |
 
-Identifier reads are also appended to `audit.log` in the ontology folder.
+Successful queries and gets append one entry per identifier field evaluated to `audit.log`
+in the ontology folder, including identifiers used in filters and linked objects.
 
 ## Tests
 
@@ -136,8 +142,9 @@ createdb -h 127.0.0.1 -p 54329 -U onto onto_test   # once
 TEST_DATABASE_URL=postgres://onto@127.0.0.1:54329/onto_test cargo test
 ```
 
-The tests write real edits, so they only use `TEST_DATABASE_URL` and refuse to run if it is the same
-as `DATABASE_URL`.
+Tests write real edits. They check that `TEST_DATABASE_URL` connects to a dedicated database
+named `onto_test` before setting up the schema. If `DATABASE_URL` is set, it must use a different
+database name, even on another server.
 
 ## Limits
 

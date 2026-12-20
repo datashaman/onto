@@ -267,8 +267,8 @@ mod tests {
         assert_eq!(d["objects"]["Listing"]["links"]["agent"], json!({ "to": "Agent", "join": "listing.agent_id = agent.agent_id" }));
         assert_eq!(d["objects"]["StreetStats"]["links"]["street"]["join"], "streetstats.street_id = street.street_id");
 
-        let yaml = std::fs::read_to_string("ontology.yaml").unwrap().replacen("purposes:\n", "purposes:\n  probe:\n    reads: [Listing.*, Street.*]\n", 1);
-        let s = OntoMcp::new(load(&yaml).unwrap(), server("owner").await.pool, "test", "probe");
+        let (o, pool) = crate::tests::with_purpose("[Listing.*, Street.*]").await;
+        let s = OntoMcp::new(o, pool, "test", "probe");
         let d: Value = serde_json::from_str(&s.call("describe", &Map::new()).await.unwrap()).unwrap();
         let links = &d["objects"]["Listing"]["links"];
         assert!(links.get("street").is_some() && links.get("agent").is_none(), "Agent is hidden: {links}");
@@ -283,8 +283,8 @@ mod tests {
         let a: Value = serde_json::from_str(&s.call("get", &args(json!({ "object": "Agent", "key": "100", "justification": "test" }))).await.unwrap()).unwrap();
         assert_eq!(a["phone"], "+40700000001");
 
-        let yaml = std::fs::read_to_string("ontology.yaml").unwrap().replacen("purposes:\n", "purposes:\n  probe:\n    reads: [Listing.*, Street.*]\n", 1);
-        let p = OntoMcp::new(load(&yaml).unwrap(), s.pool.clone(), "test", "probe");
+        let (o, pool) = crate::tests::with_purpose("[Listing.*, Street.*]").await;
+        let p = OntoMcp::new(o, pool, "test", "probe");
         let l: Value = serde_json::from_str(&p.call("get", &args(json!({ "object": "Listing", "key": "1" }))).await.unwrap()).unwrap();
         assert!(l.get("street").is_some() && l.get("agent").is_none(), "Agent is hidden: {l}");
         let err = p.call("get", &args(json!({ "object": "Agent", "key": "100" }))).await.unwrap_err();

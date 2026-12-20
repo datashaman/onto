@@ -129,6 +129,43 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn action_preserves_key_case_and_validated_text() {
+        use crate::{act, connect, get, load, test_database_url};
+        let pool = connect(&test_database_url()).await.unwrap();
+        let object = format!("Item{}", uuid::Uuid::new_v4().simple());
+        let store = std::sync::Arc::new(CountingHeads::default());
+        new_ctx().register_object_store(ObjectStoreUrl::parse("s3://onto-action-test").unwrap().as_ref(), store.clone());
+        let body = PutPayload::from_static(br#"{"ID":1,"id":2,"label":"A"}
+{"ID":2,"id":1,"label":"B"}
+"#);
+        store.put(&Path::from("rows.json"), body).await.unwrap();
+        let yaml = format!(r#"
+objects:
+  {object}:
+    source: s3://onto-action-test/rows.json
+    key: ID
+    properties: {{ID: {{}}, id: {{}}, label: {{}}}}
+purposes:
+  test: {{reads: ["*"]}}
+actions:
+  Rename: {{on: {object}, set: [label], rules: ["id = 2", "label = '1e-7'"], purposes: [test]}}
+  Broken: {{on: {object}, set: [label], rules: ["id"], purposes: [test]}}
+"#);
+        let o = load(&yaml).unwrap();
+        let params = serde_json::json!({"label": 1e-7});
+        let edit = |action| act(&o, &pool, "test", "test", action, "1", params.as_object().unwrap(), "correction");
+        assert!(edit("Broken").await.unwrap_err().to_string().contains("one boolean"));
+        let reads = store.gets.load(Ordering::SeqCst);
+        let id = edit("Rename").await.unwrap();
+        assert_eq!(store.gets.load(Ordering::SeqCst) - reads, 1, "both rules reuse the fetched row");
+        let before: String = sqlx::query_scalar("SELECT before->>'label' FROM edits WHERE id = $1")
+            .bind(id).fetch_one(&pool).await.unwrap();
+        assert_eq!(before, "A");
+        let row = get(&o, &pool, "test", "test", "", &object, "1").await.unwrap();
+        assert_eq!(row["label"], "1e-7");
+    }
+
+    #[tokio::test]
     async fn listed_folders_are_read_without_a_head_per_file() {
         let store = std::sync::Arc::new(CountingHeads::default());
         for f in ["dt=2026-12-19/part-00000.snappy.parquet", "dt=2026-12-20/20261220_103000_00012_x7k2q_0f3c9a1e"] {
