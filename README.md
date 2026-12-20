@@ -259,8 +259,8 @@ column types per file, and scans use the listed sizes instead of a request per f
 
 ### Read PostgreSQL and join files
 
-Use a build from this checkout for PostgreSQL sources. The v0.1.0 binaries
-support PostgreSQL only as an edit log.
+PostgreSQL sources require Onto v0.2.0 or later. If you installed v0.1.0 with
+Homebrew, run `brew upgrade datashaman/tap/onto`.
 
 Give a dedicated login schema usage and SELECT on the tables or columns it
 needs. Onto opens read-only transactions and rejects source roles with INSERT,
