@@ -30,24 +30,28 @@ pub fn secure_options(url: &str) -> Result<sqlx::postgres::PgConnectOptions> {
     Ok(opts)
 }
 
-async fn connection(alias: &str, shared: bool) -> Result<PgConnection> {
+pub fn source_options(alias: &str, shared: bool) -> Result<sqlx::postgres::PgConnectOptions> {
     let var = format!("{}_DATABASE_URL", alias.to_ascii_uppercase());
     let url = std::env::var(&var).map_err(|_| format!("set {var} for the PostgreSQL source"))?;
     if !(url.starts_with("postgres://") || url.starts_with("postgresql://")) {
         return Err(format!("invalid PostgreSQL URL in {var}").into());
     }
-    let conn = if shared {
+    if shared {
         let source = secure_options(&url)?;
         let edits = security::edit_options()?;
         // Require distinct database names even through host aliases or a local socket.
         if source.get_database().unwrap_or(source.get_username()) == edits.get_database().unwrap_or(edits.get_username()) {
             return Err("use a separate database name for shared edits".into());
         }
-        PgConnection::connect_with(&source).await
+        Ok(source)
     } else {
-        PgConnection::connect(&url).await
-    };
-    conn.map_err(|_| format!("cannot connect using {var}").into())
+        url.parse().map_err(|_| format!("invalid PostgreSQL URL in {var}").into())
+    }
+}
+
+async fn connection(alias: &str, shared: bool) -> Result<PgConnection> {
+    PgConnection::connect_with(&source_options(alias, shared)?).await
+        .map_err(|_| format!("cannot connect using {}_DATABASE_URL", alias.to_ascii_uppercase()).into())
 }
 
 async fn read_only(conn: &mut PgConnection) -> Result<sqlx::Transaction<'_, sqlx::Postgres>> {

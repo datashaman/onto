@@ -36,6 +36,8 @@ use storage::Store;
 #[cfg(test)]
 use storage::connect;
 
+mod diff;
+mod doctor;
 mod discover;
 mod lineage;
 mod listed;
@@ -89,7 +91,7 @@ struct Object {
 }
 
 /// Many-to-one: this object's `via` field holds the key of one `to` object.
-#[derive(Deserialize)]
+#[derive(Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 struct Link {
     to: String,
@@ -858,7 +860,7 @@ async fn validate_row(a: &Action, batch: RecordBatch, params: &Map<String, Value
         Some(policy) => evaluate_rule(approvals::plan_condition(&ctx, &policy.when).await?, &policy.when).await?.ok_or("NULL approval condition")?,
         None => false,
     };
-    let mandatory = refund && params["amount"].as_i64().is_some_and(|n| n > 50000);
+    let mandatory = refund && params["amount"].as_i64().is_some_and(|n| n > refunds::REVIEW_LIMIT);
     Ok(Validation::Accepted(before, after, review || mandatory))
 }
 
@@ -879,7 +881,7 @@ async fn plan_rule(ctx: &SessionContext, rule: &str) -> Result<DataFrame> {
     Ok(df)
 }
 
-const USAGE: &str = "usage: onto serve\n       onto approvals <list|unsettled>\n       onto approvals <show|approve|reject|reconcile|cancel> <approval-id>\n       onto audit <dataset> <tenant> <request-id-or-receipt-or-approval-id>\n       onto history <dataset> <tenant> <Object> <key>\n       onto demo [--interactive [--output FILE]]\n       onto inspect <dataset> <tenant> --output FILE\n       onto init <directory> [Object=key ...]\n       onto init postgres://alias --schema NAME [--table NAME ...]\n       onto test\n       onto explain <purpose> <Object.field>\n       onto history <Object> <key>\n       onto policies\n       onto query <purpose> <sql> [justification]\n       onto get <purpose> <Object> <key> [justification]\n       onto act <purpose> <Action> <key> <params-json> <reason>\n       onto mcp <purpose>";
+const USAGE: &str = "usage: onto diff <revision | --from FILE> [--json] [--check]\n       onto doctor [--connect]\n       onto serve\n       onto approvals <list|unsettled>\n       onto approvals <show|approve|reject|reconcile|cancel> <approval-id>\n       onto audit <dataset> <tenant> <request-id-or-receipt-or-approval-id>\n       onto history <dataset> <tenant> <Object> <key>\n       onto demo [--interactive [--output FILE]]\n       onto inspect <dataset> <tenant> --output FILE\n       onto init <directory> [Object=key ...]\n       onto init postgres://alias --schema NAME [--table NAME ...]\n       onto test\n       onto explain <purpose> <Object.field>\n       onto history <Object> <key>\n       onto policies\n       onto query <purpose> <sql> [justification]\n       onto get <purpose> <Object> <key> [justification]\n       onto act <purpose> <Action> <key> <params-json> <reason>\n       onto mcp <purpose>";
 
 #[tokio::main]
 async fn main() -> Result<()> {
@@ -888,6 +890,14 @@ async fn main() -> Result<()> {
     if argv.is_empty() || argv == ["--help"] || argv == ["-h"] {
         println!("{USAGE}");
         return Ok(());
+    }
+    if let [cmd @ ("diff" | "doctor"), args @ ..] = argv.as_slice() {
+        let result = if *cmd == "diff" { diff::run(args) } else { doctor::run(args).await };
+        match result {
+            Ok(false) => return Ok(()),
+            Ok(true) => std::process::exit(1),
+            Err(msg) => { eprintln!("{msg}"); std::process::exit(2); }
+        }
     }
     if let ["approvals", args @ ..] = argv.as_slice() { return approvals::cli(args).await; }
     if argv == ["demo"] { return operator::demo().await; }

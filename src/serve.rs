@@ -471,14 +471,19 @@ impl Service {
     }
 }
 
-pub async fn run() -> Result<()> {
-    let mut active = Some(Arc::new(
-        Service::load_revision().await.map_err(|_| "shared service configuration, credentials or schema unavailable")?,
-    ));
+pub fn listen_address() -> Result<std::net::SocketAddr> {
     let addr = std::env::var("ONTO_LISTEN").unwrap_or_else(|_| "127.0.0.1:8080".into()).parse::<std::net::SocketAddr>()?;
     if !addr.ip().is_loopback() {
         return Err("serve requires a loopback address".into());
     }
+    Ok(addr)
+}
+
+pub async fn run() -> Result<()> {
+    let mut active = Some(Arc::new(
+        Service::load_revision().await.map_err(|_| "shared service configuration, credentials or schema unavailable")?,
+    ));
+    let addr = listen_address()?;
     let listener = TcpListener::bind(addr).await?;
     let mut reload = signal(SignalKind::hangup())?;
     eprintln!("listening on {}", listener.local_addr()?);

@@ -1359,6 +1359,15 @@ objects:
             p = subprocess.run([BIN, "serve"], env=settings, capture_output=True, timeout=12)
             assert p.returncode != 0 and b"panicked" not in p.stderr, p.stderr
 
+        def doctor(expected, address, **changes):
+            settings = env | {"ONTO_LISTEN": f"127.0.0.1:{address}"} | changes
+            p = subprocess.run([BIN, "doctor", "--connect"], env=settings, capture_output=True, text=True, timeout=25)
+            assert p.returncode == expected and "secret" not in p.stdout + p.stderr, p
+            return p.stdout
+
+        assert "FAIL edit database" in doctor(1, 0)
+        assert "FAIL Order schema" in doctor(1, 0, CRM_DATABASE_URL=env["CRM_DATABASE_URL"].replace("reader@", "onto@"))
+        assert sql("SELECT to_regclass('onto_policy')", "log") == ""
         rejected(env | {"DATABASE_URL": env["DATABASE_URL"].replace("/log?", "/crm?")})
         assert sql("SELECT to_regclass('onto_edits')") == ""
         history = subprocess.run(
@@ -1406,6 +1415,13 @@ objects:
         env = tcp
         try:
             start()
+            count = sql("SELECT count(*) FROM onto_audit", "log")
+            assert "PASS readyz" in doctor(0, listen)
+            assert sql("SELECT count(*) FROM onto_audit", "log") == count
+            reload_policy(yaml.replace("SELECT * FROM totals", "SELECT * FROM absent"), False)
+            assert "FAIL readyz" in doctor(1, listen)
+            reload_policy(yaml)
+            assert "PASS readyz" in doctor(0, listen)
             exercise()
             reliable_edits()
             approvals()

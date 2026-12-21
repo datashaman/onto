@@ -1,0 +1,36 @@
+name: Onto policy diff
+description: Compare two committed ontologies on Linux x86-64 without checking out candidate code
+inputs:
+  project:
+    description: Repository-relative project directory
+    default: .
+  base:
+    description: Base commit SHA
+    default: ${{ github.event.pull_request.base.sha }}
+  candidate:
+    description: Candidate commit SHA
+    default: ${{ github.event.pull_request.head.sha }}
+  sha256:
+    description: Trusted SHA-256 of onto-linux-x86_64.tar.gz for v0.8.0
+    required: true
+outputs:
+  expand:
+    description: Expansion count
+    value: ${{ steps.compare.outputs.expand }}
+  reduce:
+    description: Reduction count
+    value: ${{ steps.compare.outputs.reduce }}
+  uncertain:
+    description: Uncertain change count
+    value: ${{ steps.compare.outputs.uncertain }}
+runs:
+  using: composite
+  steps:
+    - id: compare
+      shell: bash
+      env:
+        ONTO_PROJECT: ${{ inputs.project }}
+        ONTO_BASE: ${{ inputs.base }}
+        ONTO_CANDIDATE: ${{ inputs.candidate }}
+        ONTO_SHA256: ${{ inputs.sha256 }}
+      run: python3 -I "$GITHUB_ACTION_PATH/scripts/policy_action.py"

@@ -3,6 +3,8 @@ use super::*;
 use reqwest::{Client, RequestBuilder};
 use std::time::Duration;
 
+pub const REVIEW_LIMIT: i64 = 50000;
+
 pub fn value(row: &RecordBatch, name: &str) -> Result<Value> {
     approvals::typed(&ScalarValue::try_from_array(row.column_by_name(name).ok_or("missing charge field")?, 0)?)
 }

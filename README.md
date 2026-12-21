@@ -21,7 +21,7 @@ Queries are SQL ([DataFusion](https://datafusion.apache.org/) dialect) over loca
 Parquet and JSON files, local CSV files and PostgreSQL tables.
 
 See the [product specification](SPEC.md) for proposed releases and acceptance criteria.
-The [v0.8.0 proposal](POLICY-SAFETY-SPEC.md) covers policy diffs, diagnostics, pull request checks and MCP client compatibility.
+See [policy change safety](POLICY-SAFETY-SPEC.md), [review commands](#review-policy-changes) and [MCP client results](COMPATIBILITY.md).
 See the [v0.7.0 walkthrough and inspector specification](ADOPTION-SPEC.md) and [operator checklist](VALIDATION.md).
 The [v0.3.0 security specification](SECURITY-SPEC.md) covers authentication and tenant isolation.
 
@@ -356,6 +356,39 @@ With `listing-maintenance`, the agent can use these four tools:
 The server enforces the same permissions and action rules as the CLI. Agent edits are logged as
 `<user> via mcp`. Tools carry MCP annotations (read-only vs destructive) so clients can decide
 what needs approval.
+
+## Review policy changes
+
+From a project directory compare the working ontology, including uncommitted edits, against the same path at a local Git revision. Explicit base files work outside Git. `ONTO_DIR` selects the project while the explicit file is relative to the invocation directory.
+
+```sh
+onto diff main
+onto diff --from previous.yaml --json --check
+onto test
+```
+
+The offline comparison evaluates effective reads and actions, including wildcard grants and identifier justifications. It also checks filters, assignments, approval thresholds, rules and source bindings. Changed SQL or complex predicates need review. It never opens source data or checks current service state. A comment-only shared policy change can still invalidate pending reviews on activation.
+
+Plain diff returns 0 for a completed comparison. With `--check`, expansions and uncertain changes return 1. Reductions remain visible and can break callers. Errors return 2 with diagnostics on stderr. See the [version 1 JSON example](POLICY-SAFETY-SPEC.md#output-contract). Run policy tests separately to check expected behavior.
+
+### Diagnose configuration
+
+Run `onto doctor` for offline checks of configuration, file access, required environment settings and reviewer coverage. On a trusted host, `onto doctor --connect` also probes PostgreSQL catalogs and shared loopback health endpoints, allowing five seconds per probe. It performs no migrations or business reads. S3, actual OAuth authentication and Stripe connectivity remain untested. Warnings and skips alone exit 0, failed checks exit 1 and bad usage exits 2.
+
+### Check pull requests
+
+The [GitHub Action](action.yml) uses a verified v0.8.0 Linux x86-64 archive. Once the release is published, obtain the reviewed release commit and archive SHA-256 independently of the candidate branch. In a consumer repository, set `ONTO_ACTION_COMMIT` to that full 40-character commit and `ONTO_ARCHIVE_SHA256` to the 64 lowercase hex digits for `onto-linux-x86_64.tar.gz`. Set `ONTO_CHECKOUT` to your trusted Onto checkout at that commit and render the [workflow template](examples/policy-review.yml).
+
+```sh
+mkdir -p .github/workflows
+sed -e "s/ONTO_ACTION_COMMIT/${ONTO_ACTION_COMMIT:?}/" \
+    -e "s/ONTO_ARCHIVE_SHA256/${ONTO_ARCHIVE_SHA256:?}/" \
+    "$ONTO_CHECKOUT/examples/policy-review.yml" > .github/workflows/onto-policy.yml
+```
+
+Review the pins before committing. Change `project` for a nested ontology. The action defaults to the pull request base and head commits. Both must exist locally. To compare other revisions supply full `base` and `candidate` SHAs. The job summary distinguishes review required from comparison unavailable. Completed comparisons export `expand`, `reduce` and `uncertain` counts.
+
+Start with a non-required check. Protect the workflow and decide how your team reviews intentional expansions before requiring it. Keep permissions read-only and never provide secrets or run candidate scripts in this job. The check has no approval override. Keep connected diagnostics out of pull request workflows.
 
 ## Inspect a shared project
 

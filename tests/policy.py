@@ -1,0 +1,166 @@
+"""Run against the built binary, including the trusted action code before release."""
+
+import hashlib
+import json
+import tarfile
+from unittest.mock import patch
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+import policy_action  # noqa: E402
+
+BIN = Path(sys.argv[1]).resolve()
+BASE = """objects:
+  Item:
+    source: nonexistent.csv
+    key: id
+    properties: {id: {}, phone: {tags: [identifier]}}
+purposes:
+  staff: {reads: [Item.*]}
+"""
+WIDER = BASE.replace("id: {}", "id: {}, email: {}")
+SHARED = (ROOT / "deploy/ontology.yaml").read_text()
+STRIPE = (ROOT / "src/refund-demo.yaml").read_text()
+
+
+def archive_check():
+    # Exercise the same checksum boundary without downloading a future release.
+    def fetch(command, **kwargs):
+        member = Path("onto")
+        member.write_bytes(b"fixture")
+        with tarfile.open(command[command.index("-o") + 1], "w:gz") as tar:
+            tar.add(member, "onto")
+        member.unlink()
+
+    with (
+        patch.object(policy_action.platform, "machine", return_value="x86_64"),
+        patch.object(sys, "platform", "linux"),
+        patch.object(subprocess, "run", side_effect=fetch),
+    ):
+        os.environ["ONTO_SHA256"] = "0" * 64
+        try:
+            policy_action.download(Path.cwd())
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("accepted mismatched archive")
+        assert not Path("onto").exists()
+        os.environ["ONTO_SHA256"] = hashlib.sha256(Path("release.tar.gz").read_bytes()).hexdigest()
+    with (
+        patch.object(policy_action.platform, "machine", return_value="x86_64"),
+        patch.object(sys, "platform", "linux"),
+        patch.object(subprocess, "run"),
+    ):
+        assert policy_action.download(Path.cwd()).read_bytes() == b"fixture"
+    Path("onto").unlink()
+    Path("release.tar.gz").unlink()
+
+
+def git(*args):
+    return subprocess.check_output(["git", *args], text=True).strip()
+
+
+def cli(*args, code=0):
+    p = subprocess.run([BIN, *args], capture_output=True, text=True, timeout=30)
+    assert p.returncode == code, (args, p)
+    assert "private-subject" not in p.stdout + p.stderr
+    if code == 2:
+        assert p.stderr and not p.stdout
+    return p.stdout
+
+
+def commit(text):
+    file.write_text(text)
+    git("add", ".")
+    git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "fixture")
+    return git("rev-parse", "HEAD")
+
+
+def action(head, code):
+    summary, outputs = Path("summary"), Path("outputs")
+    summary.write_text("")
+    outputs.write_text("")
+    os.environ.update(ONTO_CANDIDATE=head, GITHUB_STEP_SUMMARY=str(summary), GITHUB_OUTPUT=str(outputs))
+    result = policy_action.main(lambda _: BIN)
+    assert result == code, (result, summary.read_text())
+    assert ("expand=" in outputs.read_text()) == (code != 2)
+    assert "private-subject" not in summary.read_text()
+    return summary.read_text()
+
+
+def diff(a, b, expand=0, reduce=0, uncertain=0):
+    Path("old.yaml").write_text(a)
+    file.write_text(b)
+    data = json.loads(cli("diff", "--from", "old.yaml", "--check", "--json", code=int(bool(expand or uncertain))))
+    assert data["summary"] == dict(expand=expand, reduce=reduce, uncertain=uncertain), data
+    return data
+
+
+with tempfile.TemporaryDirectory() as tmp:
+    os.chdir(tmp)
+    os.environ.update(ONTO_DIR="nested", ONTO_PROJECT="nested", GIT_CONFIG_GLOBAL=os.devnull)
+    archive_check()
+    git("init", "-q")
+    file = Path("nested/ontology.yaml")
+    file.parent.mkdir()
+    base = commit(BASE)
+    os.environ["ONTO_BASE"] = base
+    file.write_text(WIDER)
+    before = git("status", "--porcelain")
+    assert "Item.email" in cli("diff", "HEAD")
+    assert cli("diff", "HEAD", "--json") == cli("diff", "HEAD", "--check", "--json", code=1)
+    assert before == git("status", "--porcelain")
+    assert "FAIL Item" in cli("doctor", code=1)
+    cli("doctor", "--bogus", code=2)
+    cli("diff", "--bad", code=2)
+    cli("diff", "missing", code=2)
+    file.unlink()
+    file.symlink_to("absent")
+    cli("diff", "HEAD", code=2)
+    file.unlink()
+    action(base, 0)
+    wider = commit(WIDER)
+    assert "Item.email" in action(wider, 1)
+    file.with_name("onto.tests.yaml").write_text("cases: [{purpose: staff, read: Item.email, expect: allowed}]")
+    cli("test")
+    assert "reduce 1" in action(commit(BASE.replace("Item.*", "Item.id")), 0)
+    assert "uncertain" in action(commit(BASE.replace("nonexistent", "private-subject")), 1)
+    action(commit("private-subject: ["), 2)
+    cli("diff", base, code=2)
+    action("0" * 40, 2)
+    os.environ["ONTO_PROJECT"] = "../nested"
+    action(wider, 2)
+    diff(BASE, BASE.replace("Item.*", "Item.phone, Item.id, Item.id"))
+    diff(BASE, BASE.replace("staff:", "visitor:"), 2, 2)
+    diff(
+        BASE,
+        BASE.replace(
+            "purposes:", "  Other: {source: second.csv, key: id, properties: {id: {}}}\npurposes:"
+        ).replace("Item.*", '"*"'),
+        1,
+    )
+    diff(SHARED, SHARED.replace("purposes: [support]", "purposes: [finance]"), 1, 1)
+    diff(SHARED, SHARED.replace('rules: ["amount > 0"]', "rules: []"), 1)
+    assert (
+        diff(BASE, BASE.replace("identifier", "ordinary"), 1)["changes"][0]["before"] == "requires_justification"
+    )
+    assert diff(SHARED, SHARED + "# comment\n")["notices"] == ["pending_reviews_invalidated_on_activation"]
+    diff(SHARED, SHARED.replace("50000", "500000"), 1)
+    diff(SHARED, SHARED.replace("50000", "100"), reduce=1)
+    diff(SHARED, SHARED.replace("amount > 50000", "amount * 2 > 1"), uncertain=1)
+    diff(SHARED, SHARED.replace("tenant: north", "tenant: south", 1), uncertain=1)
+    diff(
+        SHARED,
+        SHARED.replace("support: {reads:", "support: {filters: {Order: {private_owner: subject}}, reads:"),
+        reduce=1,
+    )
+    assert any("mandatory_finance" in n for n in diff(STRIPE, STRIPE.replace("50000", "500000"))["notices"])
+    diff(STRIPE.replace("50000", "10000"), STRIPE.replace("50000", "60000"), 1)
+    assert not Path("nested/.onto").exists()
+    os.chdir(ROOT)
+print("Policy comparison and action passed")

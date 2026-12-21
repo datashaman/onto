@@ -144,6 +144,7 @@ def correction(**settings):
     for purpose in ("listing-maintenance", "agent-outreach"):
         mcp(purpose, **settings)
     assert len(Path("audit.log").read_text().splitlines()) == 1
+    assert "FAIL" not in run("doctor", "--connect", **settings)
     act = ("act", "listing-maintenance", "CorrectPrice", "1")
     assert "price > 0" in run(*act, '{"price":-1}', "invalid", fail=True, **settings)
     assert json.loads(run("history", "Listing", "1", **settings)) == []

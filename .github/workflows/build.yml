@@ -26,6 +26,7 @@ jobs:
       - run: cargo build --release --locked
       - name: Verify packaged CLI
         run: |
+          python3 -B tests/policy.py target/release/onto
           if [ "$RUNNER_OS" = Linux ]; then
             PATH="$(pg_config --bindir):$PATH"
             export PATH

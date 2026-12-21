@@ -1,0 +1,183 @@
+//! Static diagnostics by default. Connected checks never initialize a store.
+use super::*;
+use sqlx::{Connection, PgConnection};
+use std::{env, path::Path, time::Duration};
+
+const LIMIT: Duration = Duration::from_secs(5);
+
+async fn edits(options: sqlx::postgres::PgConnectOptions, shared: bool) -> Result<()> {
+    let mut db = PgConnection::connect_with(&options).await?;
+    let mut tx = db.begin_with("BEGIN READ ONLY").await?;
+    let tables = if shared {
+        vec!["onto_policy", "onto_audit", "onto_approvals", "onto_versions", "onto_edits"]
+    } else {
+        vec!["edits"]
+    };
+    let ok: bool = sqlx::query_scalar(
+        "SELECT bool_and(EXISTS(SELECT FROM pg_catalog.pg_class WHERE oid=pg_catalog.to_regclass(t) AND relkind IN ('r','p')))
+         FROM pg_catalog.unnest($1::text[]) AS t",
+    ).bind(tables)
+    .fetch_one(&mut *tx)
+    .await?;
+    if !ok {
+        return Err("missing schema".into());
+    }
+    tx.commit().await?;
+    Ok(())
+}
+
+async fn probe(addr: std::net::SocketAddr, path: &str) -> Result<&'static str> {
+    let status = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(LIMIT)
+        .build()?
+        .get(format!("http://{addr}/{path}"))
+        .send()
+        .await?
+        .status();
+    Ok(match status.as_u16() {
+        200 => "ready",
+        404 => "probe missing, check server version",
+        503 => "service unavailable, check reload and edit database",
+        _ => "unexpected response, check listener",
+    })
+}
+
+pub async fn run(args: &[&str]) -> Result<bool> {
+    let connect = match args {
+        [] => false,
+        ["--connect"] => true,
+        _ => return Err("usage: onto doctor [--connect]".into()),
+    };
+    let dir = env::var_os("ONTO_DIR").unwrap_or_else(|| ".".into());
+    let dir = Path::new(&dir);
+    if !dir.join("onto.tests.yaml").is_file() {
+        println!("WARN policy tests missing. Add onto.tests.yaml")
+    }
+    let Ok(o) = std::fs::read_to_string(dir.join("ontology.yaml")).map_err(Into::into).and_then(|s| load(&s)) else {
+        println!("FAIL ontology.yaml. Check ONTO_DIR, YAML and policy references.\nSKIP dependent checks");
+        return Ok(true);
+    };
+    println!("PASS ontology.yaml and Cedar policies");
+    let mut failed = false;
+    let mut check = |ok: bool, label: &str, hint: &str| {
+        if ok {
+            println!("PASS {label}")
+        } else {
+            failed = true;
+            println!("FAIL {label}. {hint}")
+        }
+    };
+    if !connect {
+        println!("SKIP connectivity. Use --connect only for a trusted project")
+    }
+    for (name, ob) in &o.objects {
+        let Some(path) = &ob.source else { continue };
+        if path.starts_with("s3://") {
+            println!("SKIP {name} S3 connectivity");
+            continue;
+        }
+        if let Ok((alias, _, _)) = postgres::source(path) {
+            let shared = o.security.is_some();
+            let label = format!("{name} {}_DATABASE_URL", alias.to_ascii_uppercase());
+            let valid = postgres::source_options(alias, shared).is_ok();
+            check(valid, &label, "Check URL, TLS settings and separate shared database names");
+            if connect && valid {
+                let result = tokio::time::timeout(LIMIT, async {
+                    if shared {
+                        serve::validate_source(&o, name, ob).await?;
+                    } else {
+                        postgres::batch(path, ob, true, &[], &[]).await?;
+                    }
+                    Result::Ok(())
+                })
+                .await;
+                check(
+                    matches!(result, Ok(Ok(()))),
+                    &format!("{name} schema"),
+                    "Check connection, columns, rules and read-only privileges",
+                );
+            } else if connect {
+                println!("SKIP {name} schema")
+            }
+        } else {
+            let local = dir.join(path);
+            let ok = if path.ends_with('/') {
+                local.read_dir().is_ok()
+            } else {
+                local.is_file() && std::fs::File::open(local).is_ok()
+            };
+            check(ok, &format!("{name} local source"), "Check path and read permissions");
+        }
+    }
+    if let Some(s) = &o.security {
+        for var in ["ONTO_OAUTH_CLIENT_ID", "ONTO_OAUTH_CLIENT_SECRET"] {
+            check(env::var(var).is_ok_and(|v| !v.trim().is_empty()), var, "Set the introspection credential");
+        }
+        if let Some(path) = env::var_os("ONTO_OAUTH_CA") {
+            check(
+                std::fs::read(dir.join(path))
+                    .is_ok_and(|pem| reqwest::Certificate::from_pem_bundle(&pem).is_ok_and(|v| !v.is_empty())),
+                "ONTO_OAUTH_CA",
+                "Check the PEM bundle",
+            );
+        }
+        println!("SKIP OAuth introspection");
+        if s.assignments.is_empty() {
+            println!("WARN no shared assignments. Assign a subject and client")
+        }
+        for (name, a) in &o.actions {
+            if let Some(policy) = &a.approval {
+                let requesters: Vec<_> = s.assignments.iter().filter(|r| a.purposes.contains(&r.purpose)).collect();
+                if requesters.is_empty() {
+                    println!("WARN {name} has no assigned requester")
+                }
+                if requesters.iter().any(|r| {
+                    !s.assignments
+                        .iter()
+                        .any(|v| v.tenant == r.tenant && v.subject != r.subject && v.purpose == policy.purpose)
+                }) {
+                    println!("WARN {name} needs a distinct reviewer in each requester tenant")
+                }
+            }
+        }
+        if o.actions.values().any(|a| a.execute.is_some()) {
+            check(refunds::Stripe::load().is_ok(), "ONTO_STRIPE_TEST_KEY", "Configure a Stripe test credential");
+            println!("SKIP Stripe connectivity")
+        }
+        let addr = serve::listen_address();
+        check(addr.is_ok(), "ONTO_LISTEN", "Use a loopback socket address");
+        if connect && addr.is_err() {
+            println!("SKIP private health probes")
+        }
+        if connect && let Ok(addr) = addr {
+            for path in ["livez", "readyz"] {
+                let result = probe(addr, path).await.unwrap_or("unreachable, check ONTO_LISTEN and service process");
+                check(result == "ready", path, result);
+            }
+        }
+    }
+    let shared = o.security.is_some();
+    if shared || env::var_os("DATABASE_URL").is_some() {
+        let options = if shared {
+            security::edit_options()
+        } else {
+            env::var("DATABASE_URL").map_err(Into::into).and_then(|v| Ok(v.parse()?))
+        };
+        check(options.is_ok(), "DATABASE_URL", "Check the PostgreSQL URL and shared TLS or socket settings");
+        if connect {
+            match options {
+                Ok(opts) => {
+                    check(
+                        matches!(tokio::time::timeout(LIMIT, edits(opts, shared)).await, Ok(Ok(()))),
+                        "edit database",
+                        "Check connection and migrated edit tables",
+                    );
+                }
+                Err(_) => println!("SKIP edit database"),
+            }
+        }
+    }
+    Ok(failed)
+}
