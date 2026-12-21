@@ -169,6 +169,10 @@ The demo has seven eligible refunds. Five execute immediately and two await revi
 
 The [v0.7.0 adoption specification](ADOPTION-SPEC.md) proposes a five-minute offline refund walkthrough, a read-only HTML inspector, a Docker Compose deployment and a real Stripe sandbox validation checklist. A developer should be able to explain the approval decision and trace the outcome before configuring a shared service.
 
+## Release 5 — Review policy changes before deployment
+
+The [v0.8.0 policy change safety specification](POLICY-SAFETY-SPEC.md) proposes an offline comparison of effective permissions, project diagnostics, a GitHub Action and MCP client compatibility checks. A reviewer should see an access expansion even when the proposed policy tests pass.
+
 ## Scope and decisions to revisit
 
 Keep YAML in Git, SQL for queries and rules, and MCP as the agent interface. No embedded model, hosted account or graph database is required. Keep decisions in the authenticated reviewer CLI. The proposed inspector is read-only.
