@@ -41,6 +41,7 @@ mod lineage;
 mod listed;
 mod mcp;
 mod operator;
+mod inspect;
 mod postgres;
 mod storage;
 mod security;
@@ -878,7 +879,7 @@ async fn plan_rule(ctx: &SessionContext, rule: &str) -> Result<DataFrame> {
     Ok(df)
 }
 
-const USAGE: &str = "usage: onto serve\n       onto approvals <list|unsettled>\n       onto approvals <show|approve|reject|reconcile|cancel> <approval-id>\n       onto audit <dataset> <tenant> <request-id-or-receipt-or-approval-id>\n       onto history <dataset> <tenant> <Object> <key>\n       onto demo\n       onto init <directory> [Object=key ...]\n       onto init postgres://alias --schema NAME [--table NAME ...]\n       onto test\n       onto explain <purpose> <Object.field>\n       onto history <Object> <key>\n       onto policies\n       onto query <purpose> <sql> [justification]\n       onto get <purpose> <Object> <key> [justification]\n       onto act <purpose> <Action> <key> <params-json> <reason>\n       onto mcp <purpose>";
+const USAGE: &str = "usage: onto serve\n       onto approvals <list|unsettled>\n       onto approvals <show|approve|reject|reconcile|cancel> <approval-id>\n       onto audit <dataset> <tenant> <request-id-or-receipt-or-approval-id>\n       onto history <dataset> <tenant> <Object> <key>\n       onto demo [--interactive [--output FILE]]\n       onto inspect <dataset> <tenant> --output FILE\n       onto init <directory> [Object=key ...]\n       onto init postgres://alias --schema NAME [--table NAME ...]\n       onto test\n       onto explain <purpose> <Object.field>\n       onto history <Object> <key>\n       onto policies\n       onto query <purpose> <sql> [justification]\n       onto get <purpose> <Object> <key> [justification]\n       onto act <purpose> <Action> <key> <params-json> <reason>\n       onto mcp <purpose>";
 
 #[tokio::main]
 async fn main() -> Result<()> {
@@ -890,6 +891,12 @@ async fn main() -> Result<()> {
     }
     if let ["approvals", args @ ..] = argv.as_slice() { return approvals::cli(args).await; }
     if argv == ["demo"] { return operator::demo().await; }
+    match argv[..] {
+        ["demo", "--interactive"] => return inspect::demo(None).await,
+        ["demo", "--interactive", "--output", path] => return inspect::demo(Some(path)).await,
+        ["inspect", dataset, tenant, "--output", path] => return inspect::run(dataset, tenant, path).await,
+        _ => (),
+    }
     // MCP clients launch servers from arbitrary directories; ONTO_DIR points at the ontology.
     if let Ok(dir) = std::env::var("ONTO_DIR") {
         std::env::set_current_dir(dir)?;

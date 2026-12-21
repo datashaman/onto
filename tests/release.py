@@ -23,6 +23,39 @@ def run(*args, fail=False, **settings):
     return p.stderr if fail else p.stdout
 
 
+def interactive():
+    import pty
+
+    env = ENV | dict(ONTO_DIR="/missing", DATABASE_URL="bad", ONTO_STRIPE_TEST_KEY="bad",
+                     ONTO_FIXTURE_PORT="bad", OPENLINEAGE_URL="bad", HTTPS_PROXY="bad")
+    assert "onto demo" in run("demo", "--interactive", fail=True)
+    report = Path.cwd() / "demo.html"
+    for answers, outcome, writes in [
+        (b"quit\n", "No request submitted", None),
+        (b"submit\n\x04", "pending", 0),
+        (b"submit\napprove\nquit\n", "pending_reconciliation", 1),
+        (b"submit\n\nwrong\nreject\n", "rejected", 0),
+        (b"submit\napprove\nreconcile\n", "refunded", 1),
+    ]:
+        master, slave = pty.openpty()
+        try:
+            os.write(master, answers)
+            args = [BINARY, "demo", "--interactive"]
+            if writes is not None:
+                args.extend(["--output", report])
+            p = subprocess.run(args, stdin=slave, env=env, cwd="/", capture_output=True, timeout=15, text=True)
+            assert p.returncode == 0 and outcome in p.stdout, p
+            if writes is not None:
+                assert f"Final status {outcome} · provider writes: {writes}" in p.stdout
+                html = report.read_text()
+                assert outcome in html and "Simulation" in html and "Charge.customer · denied" in html
+                assert report.stat().st_mode & 0o777 == 0o600
+                report.unlink()
+        finally:
+            os.close(master)
+            os.close(slave)
+
+
 def discovery():
     Path("data").mkdir()
     csv = Path("data/Customer.csv")
@@ -252,7 +285,7 @@ def postgres():
         subprocess.run(["pg_ctl", "-D", "pg", "stop"], check=True)
 
 
-for scenario in [offline, discovery, correction] + ([postgres] if "--postgres" in sys.argv else []):
+for scenario in [offline, interactive, discovery, correction] + ([postgres] if "--postgres" in sys.argv else []):
     with tempfile.TemporaryDirectory() as tmp:
         os.chdir(tmp)
         try:

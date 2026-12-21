@@ -1,0 +1,8 @@
+**
+!Cargo.toml
+!Cargo.lock
+!src/**
+!ontology.yaml
+!data/**
+!deploy/start.sh
+!target/debug/onto

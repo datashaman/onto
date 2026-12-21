@@ -310,7 +310,7 @@ pub async fn database(config: &str, revision: &str) -> Result<(PgPool, String)> 
     Ok((db, generation))
 }
 
-async fn operator_db(s: &Security, dataset: &str, tenant: &str) -> Result<PgPool> {
+pub async fn operator_db(s: &Security, dataset: &str, tenant: &str) -> Result<PgPool> {
     if dataset != s.dataset || tenant.trim().is_empty() {
         return Err("invalid history scope".into());
     }

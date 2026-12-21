@@ -2,3 +2,6 @@ target/
 audit.log
 .marquez-backup/
 .onto/
+
+deploy/private/
+deploy/project/

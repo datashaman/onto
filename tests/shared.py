@@ -236,10 +236,65 @@ def send(user, sid, args, name="act_CorrectAmount", status=200):
     return data, request_id
 
 
+def inspect_report(aid):
+    import hashlib
+
+    sql("""CREATE ROLE inspector LOGIN;
+        GRANT SELECT ON onto_approvals,onto_audit TO inspector;
+        INSERT INTO onto_approvals(id,dataset,tenant,generation,retry,proposal,expires_at)
+        SELECT 'fixture-'||t, 'refunds', t, generation, 'fixture-'||t, proposal, now()-interval '1 hour'
+        FROM onto_approvals CROSS JOIN (VALUES ('north'),('south')) AS tenants(t)
+        WHERE status='pending_reconciliation' AND dataset='refunds';
+        INSERT INTO onto_audit(context,operation,outcome,identifiers)
+        SELECT '{"dataset":"refunds","tenant":"north","subject":"private-subject"}','<script>','test','{}'
+        FROM generate_series(1,101);
+        INSERT INTO onto_audit(context,operation,outcome,identifiers) VALUES
+        ('{"dataset":"refunds","tenant":"south"}','wrong-tenant','test','{}'),
+        ('{"dataset":"other","tenant":"north"}','wrong-dataset','test','{}')""", "log")
+    output = Path("review.html")
+
+    def inspect(dataset="refunds", tenant="north", fail=False):
+        settings = dict(DATABASE_URL=env["DATABASE_URL"].replace("onto@", "inspector@"))
+        p = subprocess.run([BIN, "inspect", dataset, tenant, "--output", output], env=settings, capture_output=True)
+        assert (p.returncode != 0) == fail, p.stderr
+
+    inspect("wrong", fail=True)
+    inspect(tenant="missing", fail=True)
+    assert not output.exists()
+    inspect()
+    html = output.read_text()
+    assert hashlib.sha256(config.read_bytes()).hexdigest() in html
+    assert aid in html and "pending_reconciliation" in html and "Truncated" in html
+    assert "fixture-north" in html and "fixture-south" not in html and "(elapsed)" in html
+    assert sql("SELECT status FROM onto_approvals WHERE id='fixture-north'", "log") == "pending"
+    sql("DELETE FROM onto_approvals WHERE id IN ('fixture-north','fixture-south')", "log")
+    explanation = subprocess.check_output([BIN, "explain", "support", "Charge.amount"], env=env, text=True)
+    assert "Charge.amount: allowed" in explanation and "Charge.amount · allowed · Charge.*" in html
+    assert html.count("&lt;script&gt;") == 100 and "trace outside view" in html
+    for secret in ("<script>", "private-subject", "wrong-tenant", "wrong-dataset", "ch_7", "re_6"):
+        assert secret not in html
+    inspect(fail=True)
+    assert output.read_text() == html
+    output.unlink()
+    output.symlink_to("missing")
+    inspect(fail=True)
+    assert not Path("missing").exists()
+    output.unlink()
+
+
+def probe(path, expected):
+    c = http.client.HTTPConnection("127.0.0.1", listen, timeout=5)
+    c.request("GET", path)
+    response = c.getresponse()
+    assert response.status == expected and response.read() == b"" and response.getheader("Cache-Control") == "no-store"
+
+
 def reload_policy(content, success=True):
     config.write_text(content)
     process.send_signal(signal.SIGHUP)
     wait_for("policy activated" if success else "service blocked")
+    probe("/livez", 200)
+    probe("/readyz", 200 if success else 503)
 
 
 def wait_for(marker):
@@ -1107,6 +1162,7 @@ objects:""",
         assert status(ids[6])["status"] == "pending_reconciliation"
         assert submit(args) == data
         assert submit(plan(7)) == dict(status="conflict")
+        inspect_report(ids[6])
         stop()
         start()
         alice = request("alice")

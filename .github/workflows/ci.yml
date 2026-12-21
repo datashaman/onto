@@ -45,6 +45,8 @@ jobs:
           target/debug/onto test
           python3 tests/release.py target/debug/onto --postgres
           python3 tests/shared.py target/debug/onto
+      - name: Exercise the deployment kit
+        run: python3 tests/compose.py
 
   build:
     needs: test

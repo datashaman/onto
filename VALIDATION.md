@@ -1,0 +1,17 @@
+# v0.7.0 manual release checks
+
+Record candidate commit, date, platform and pass, fail or skipped for each check. Keep account and operation identifiers, credentials and receipts private. CI exercises the simulated provider independently.
+
+- [ ] Hand an installed binary to a first-time user. Time from launching `onto demo --interactive` to confirmed refund without coaching. Record elapsed time, threshold, reviewer and outcome. Target under five minutes.
+- [ ] Open an approved and an interrupted demo report offline. Use only the keyboard to expand permissions and follow a queue link. Check narrow screens, focus visibility, empty states and UTC timestamps.
+- [ ] Rehearse the [deployment upgrade](deploy/README.md#reload-backup-and-upgrade) with pending and unsettled IDs. Verify the same IDs survive and no refund is dispatched on restart.
+
+## Operator-only Stripe test
+
+Run only with an explicitly provisioned dedicated sandbox and the candidate binary. Skip and record **unverified** if unavailable. Keep keys on the server. Do not use live charges or share secrets with agents.
+
+1. Follow [sandbox setup](EXECUTION-SPEC.md#configure-a-sandbox). Provision two fresh, fully captured USD test charges of 80,000 cents each with no refunds. Match dataset and tenant metadata, mirror rows, account and test mode. Stop on any mismatch.
+2. Read the first charge. Preview and submit 50,000 cents under the example rule. Confirm immediate success. Replay identical arguments including version and retry key. Verify one provider refund and the same receipt.
+3. Read the second charge. Submit 60,000 cents. Verify pending and zero provider writes. Have finance reject it. Verify zero refunds again. Reread and submit a fresh intent with a new retry key. Have a separate authorized finance reviewer approve it.
+4. Require two successful provider refunds totaling 110,000 cents, one rejected intent and no duplicates. Match scoped audit history, receipts and provider records. Only `refunded` confirms success. Stop new submissions on uncertainty and follow [recovery](EXECUTION-SPEC.md#operator-recovery). Simulate lost replies only in the automated fixture.
+5. Record counts and outcome. Refresh both source rows. Claim real sandbox validation only after a recorded pass.

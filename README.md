@@ -21,7 +21,7 @@ Queries are SQL ([DataFusion](https://datafusion.apache.org/) dialect) over loca
 Parquet and JSON files, local CSV files and PostgreSQL tables.
 
 See the [product specification](SPEC.md) for proposed releases and acceptance criteria.
-The [v0.7.0 adoption proposal](ADOPTION-SPEC.md) covers the planned interactive demo, inspector, deployment kit and sandbox validation.
+See the [v0.7.0 walkthrough and inspector specification](ADOPTION-SPEC.md) and [operator checklist](VALIDATION.md).
 The [v0.3.0 security specification](SECURITY-SPEC.md) covers authentication and tenant isolation.
 
 ## Quick start
@@ -49,6 +49,12 @@ onto explain listing-maintenance Agent.phone
 onto test
 onto query owner "SELECT * FROM streetstats"
 ```
+
+### Walk through a refund offline
+
+With v0.7.0, run `onto demo --interactive` in a terminal. Type `submit`, `approve`, then `reconcile` to see how a lost response is resolved. Try `reject` instead of approving to see zero provider writes. This uses synthetic data and simulated roles, storage and provider responses. No network or credentials are needed.
+
+Add `--output demo.html` for a self-contained browser report. Quit at a review or reconciliation prompt to inspect an unresolved example. The next run starts fresh.
 
 ### Try your own files
 
@@ -350,7 +356,19 @@ The server enforces the same permissions and action rules as the CLI. Agent edit
 `<user> via mcp`. Tools carry MCP annotations (read-only vs destructive) so clients can decide
 what needs approval.
 
+## Inspect a shared project
+
+On a trusted operator host, set `ONTO_DIR` to the project and `DATABASE_URL` to a read-only edit database connection with SELECT on `onto_approvals` and `onto_audit`.
+
+```sh
+onto inspect refunds north --output review.html
+```
+
+Use your dataset and assigned tenant. Open the owner-only file locally. It shows grants from the local YAML, the newest 100 entries in each review and unsettled queue, and the latest 100 audit events. The policy digest identifies the file inspected. The running service can have a different revision. The report excludes record values, reasons and identities. Treat it as sensitive. Regenerate to a new path to refresh. Use the authenticated CLI for decisions.
+
 ## Shared MCP service
+
+For a Linux x86-64 example with private health probes, PostgreSQL and an HTTPS proxy, see the [Compose runbook](deploy/README.md).
 
 Use one Onto instance behind an HTTPS reverse proxy on a trusted host. Give
 agents access only to the HTTPS endpoint. Keep the shell, databases, files

@@ -1,0 +1,104 @@
+# Run a single Onto instance
+
+Use Linux x86-64 with Docker Engine, Compose v2 with `--wait`, OpenSSL and a trusted operator account. Run from the repository root at the desired tag. The default Dockerfile builds source with `cargo build --locked --release`. Allow space for the Rust build. Use a clean checkout since the demo embeds repository data.
+
+## Provision
+
+```sh
+mkdir -p deploy/project
+mkdir -m 700 deploy/private
+cp deploy/ontology.yaml deploy/project/ontology.yaml
+openssl rand -hex 32 > deploy/private/bootstrap
+```
+
+Keep the private directory accessible only to the operator. Provision these files from your secret manager before starting.
+
+| File under deploy/private | Contents |
+|---|---|
+| server.crt, server.key | TLS certificate chain for localhost and its private key |
+| client_id, client_secret | Single-line HTTP Basic credentials for OAuth introspection |
+| bootstrap | Random PostgreSQL bootstrap password generated above |
+
+Compose binds individual files. On Linux the bootstrap file and client files must be readable by their container users. Use mode 0444 inside the private 0700 directory for those three files and mode 0600 for the TLS key. The project directory and YAML must be readable by UID 65534. Keep secrets outside the project. Never commit credentials, copy private files into build inputs or grant agents access to Docker.
+
+Edit the project YAML with the real issuer, HTTPS introspection endpoint and subject/client assignments. For a private identity CA add `deploy/project/oauth-ca.pem`. Register the exact audience `https://localhost:8443/mcp`. Issue support tokens with `onto:use` and finance tokens with both `onto:use` and `onto:review`. Follow the [identity contract](../SECURITY-SPEC.md). The test issuer is confined to the CI fixture.
+
+## Start and check
+
+```sh
+export COMPOSE_FILE=deploy/compose.yaml
+export COMPOSE_PROJECT_NAME=onto
+docker compose config --quiet
+docker compose up --build --wait
+docker compose ps
+docker compose exec onto curl -i http://127.0.0.1:8080/livez
+docker compose exec onto curl -i http://127.0.0.1:8080/readyz
+curl --cacert "$TLS_CA" https://localhost:8443/.well-known/oauth-protected-resource/mcp
+```
+
+Set `TLS_CA` to the path of the proxy's issuing CA. Only host loopback port 8443 is published. Nginx shares the Onto network namespace and forwards discovery, MCP and approvals. The probes return empty, uncached responses and are private. Liveness means the process can answer. Readiness needs an active policy and a successful two-second edit database check. A 503 indicates draining, failed activation or database trouble. Startup may refuse connections. Check `docker compose logs --tail 50 onto db`, the project file permissions and database health. Readiness does not exercise OAuth, sources or Stripe.
+
+The private PostgreSQL volume seeds two synthetic orders once. Peer authentication maps container UID 65534 to reader on crm and writer on edits. Mount the socket only in trusted containers. Connect a local MCP client as Alice, read Order 42, then preview and submit CorrectAmount for 60000 with the returned version, a fresh retry key and reason. Follow the [reviewer workflow](../README.md#review-shared-corrections) with `ONTO_SERVER=https://localhost:8443` and `ONTO_SERVER_CA=$TLS_CA`. Priya should see the pending review. No payment credential is needed.
+
+## Reload, backup and upgrade
+
+Keep the Compose variables above set. Stage a reviewed replacement as `deploy/project/next.yaml`.
+
+```sh
+mv deploy/project/next.yaml deploy/project/ontology.yaml
+docker compose kill -s HUP onto
+docker compose logs --tail 10 onto
+docker compose exec onto curl -fsS http://127.0.0.1:8080/readyz
+```
+
+Wait for `policy activated` and reconnect clients. On failure restore a known good file atomically and signal again. A changed policy invalidates pending approvals. Recreate containers when changing secrets.
+
+For a v0.6.0 rehearsal record pending and unsettled IDs privately first. Stop new requests, let outstanding requests finish and stop all writers. Back up the unchanged policy, role definitions and both databases in a new protected directory outside the checkout.
+
+```sh
+docker compose stop proxy onto
+umask 077
+backup=$(mktemp -d)
+cp deploy/project/ontology.yaml "$backup/"
+docker compose exec -T -u postgres db pg_dumpall --globals-only > "$backup/roles.sql"
+for name in crm edits; do
+  docker compose exec -T -u postgres db pg_dump -Fc "$name" > "$backup/$name.dump" || exit 1
+  docker compose exec -T -u postgres db pg_restore -l < "$backup/$name.dump" > /dev/null || exit 1
+done
+```
+
+Retain encrypted copies independently. For an existing external v0.6.0 deployment perform these backups at the original database host. Keep using the original stores and credentials when upgrading. The sample volumes are for a fresh installation.
+
+Practice restore only in an isolated project with the same roles, no writers and no provider access. The following creates fresh database names on a separately provisioned recovery stack. Set `RECOVERY_PROJECT` to that stack's name.
+
+```sh
+for name in crm edits; do
+  docker compose -p "${RECOVERY_PROJECT:?}" exec -T -u postgres db createdb -O "$(test "$name" = edits && echo writer || echo postgres)" "check_$name" || exit 1
+  docker compose -p "$RECOVERY_PROJECT" exec -T -u postgres db pg_restore --exit-on-error -d "check_$name" < "$backup/$name.dump" || exit 1
+done
+```
+
+Verify row counts and approval IDs against the original ledger. Never replace a ledger with a stale backup over unresolved operations. For the kit, build from the upgraded checkout, preserving the project name, volumes, credentials and exact policy bytes.
+
+```sh
+docker compose build onto
+docker compose up --wait --force-recreate --no-deps onto
+docker compose up --wait --force-recreate --no-deps proxy
+docker compose ps
+```
+
+Verify the original IDs with `onto approvals list` and `onto approvals unsettled` before admitting traffic. Stop on discrepancies. Never run old writers concurrently or remove production volumes. Use `docker compose down` to stop while retaining data.
+
+## Optional sandbox
+
+Use an independent project directory, Compose project name and fresh volumes. Stop the sample first to free port 8443. Replace the sample ontology with the [refund configuration](../EXECUTION-SPEC.md#configure-a-sandbox), preserving the correct local audience and identity settings. Provision the [charge mirror](../README.md#refund-a-stripe-test-charge) in crm as postgres and grant SELECT on charges to reader. Mount a test key using an operator-only override outside the repository.
+
+```yaml
+services:
+  onto:
+    secrets: [stripe]
+secrets:
+  stripe: {file: ./private/stripe}
+```
+
+Use `docker compose -f deploy/compose.yaml -f "$OVERRIDE" up --build --wait` with the same private file permissions. Keep this project bound to its original sandbox through recovery. Follow the [release checklist](../VALIDATION.md).

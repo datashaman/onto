@@ -483,18 +483,26 @@ pub async fn run() -> Result<()> {
     let mut reload = signal(SignalKind::hangup())?;
     eprintln!("listening on {}", listener.local_addr()?);
     let mut jobs = JoinSet::new();
+    let mut reloads = JoinSet::new();
     loop {
         tokio::select! {
             biased;
-            _ = reload.recv() => {
-                // Finish writes and response delivery before acknowledging revocation.
-                while jobs.join_next().await.is_some() {}
-                active = match Service::load_revision().await {
-                    Ok(s) => {
+            _ = reload.recv(), if reloads.is_empty() => {
+                active = None;
+                let mut jobs = std::mem::take(&mut jobs);
+                reloads.spawn(async move {
+                    // Keep probes responsive while draining the previous revision.
+                    while jobs.join_next().await.is_some() {}
+                    Service::load_revision().await
+                });
+            }
+            Some(result) = reloads.join_next() => {
+                active = match result {
+                    Ok(Ok(s)) => {
                         eprintln!("policy activated");
                         Some(Arc::new(s))
                     }
-                    Err(_) => {
+                    _ => {
                         eprintln!("reload failed; service blocked");
                         None
                     }
@@ -505,9 +513,23 @@ pub async fn run() -> Result<()> {
                 let (stream, _) = connection?;
                 let service = active.clone();
                 jobs.spawn(async move {
-                    let handler = service_fn(move |req| {
+                    let handler = service_fn(move |req: HttpRequest<Incoming>| {
                         let service = service.clone();
                         async move {
+                            if req.method() == "GET" {
+                                let ready = match req.uri().path() {
+                                    "/livez" => Some(true),
+                                    "/readyz" => Some(match &service {
+                                        Some(s) => matches!(tokio::time::timeout(Duration::from_secs(2),
+                                            sqlx::query("SELECT 1").execute(&s.db)).await, Ok(Ok(_))),
+                                        None => false,
+                                    }),
+                                    _ => None,
+                                };
+                                if let Some(ok) = ready {
+                                    return Ok::<_, Infallible>(reply(if ok { Status::OK } else { Status::SERVICE_UNAVAILABLE }, Value::Null));
+                                }
+                            }
                             Ok::<_, Infallible>(match service {
                                 Some(s) => s.handle(req).await,
                                 None => {

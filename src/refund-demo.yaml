@@ -1,0 +1,33 @@
+security:
+  dataset: refunds
+  resource: https://onto.example.com/mcp
+  issuer: https://identity.example.com
+  introspection_endpoint: https://identity.example.com/introspect
+  assignments:
+    - { subject: alice, client_id: sales-bot, tenant: north, purpose: support }
+    - { subject: priya, client_id: review-cli, tenant: north, purpose: finance }
+
+objects:
+  Charge:
+    source: postgres://crm/public/charges
+    key: id
+    tenant_key: tenant_id
+    properties: { id: {}, amount: {}, currency: {}, refunded: {}, customer: {} }
+
+purposes:
+  support:
+    reads: [Charge.id, Charge.amount, Charge.refunded, Charge.currency]
+  finance:
+    reads: [Charge.id, Charge.amount, Charge.refunded, Charge.currency]
+
+actions:
+  Refund:
+    on: Charge
+    execute: stripe_test_refund
+    set: [amount, currency]
+    rules: ["amount > 0"]
+    purposes: [support]
+    approval:
+      when: "amount > 50000"
+      purpose: finance
+      expires_in_seconds: 86400

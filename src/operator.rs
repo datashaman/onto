@@ -1,7 +1,7 @@
 use super::*;
 use datafusion::arrow::json::reader::{ReaderBuilder, infer_json_schema_from_iterator};
 
-fn decision(o: &Ontology, purpose: &str, field: &str) -> Result<&'static str> {
+pub fn decision(o: &Ontology, purpose: &str, field: &str) -> Result<&'static str> {
     let (object, property) = field.split_once('.').ok_or("expected Object.property")?;
     if !o.purposes.contains_key(purpose) || !o.objects.get(object).is_some_and(|ob| ob.properties.contains_key(property)) {
         return Err(format!("unknown purpose or property: {purpose} {field}").into());
@@ -16,11 +16,15 @@ fn decision(o: &Ontology, purpose: &str, field: &str) -> Result<&'static str> {
     })
 }
 
+pub fn grant<'a>(o: &'a Ontology, purpose: &str, field: &str) -> Option<&'a String> {
+    let wildcard = format!("{}.*", field.split_once('.')?.0);
+    o.purposes[purpose].reads.iter().find(|g| *g == "*" || *g == field || **g == wildcard)
+}
+
 pub fn explain(o: &Ontology, purpose: &str, field: &str) -> Result<()> {
     let result = decision(o, purpose, field)?;
     let (obj, prop) = field.split_once('.').ok_or("expected Object.property")?;
-    let wildcard = format!("{obj}.*");
-    let grant = o.purposes[purpose].reads.iter().find(|g| *g == "*" || *g == field || **g == wildcard);
+    let grant = grant(o, purpose, field);
     println!(
         "{purpose} {field}: {}\ngrant: {}\ntags: {:?}",
         result.replace('_', " "),
