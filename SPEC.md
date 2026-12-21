@@ -165,12 +165,16 @@ Prove the design with a sandbox payment provider. A support agent investigates d
 
 The demo has seven eligible refunds. Five execute immediately and two await review. Reject one and approve one. A retry after a simulated lost response must leave exactly six provider refunds, one rejection and a traceable decision for each request.
 
+## Release 4 — Try, inspect and deploy
+
+The [v0.7.0 adoption specification](ADOPTION-SPEC.md) proposes a five-minute offline refund walkthrough, a read-only HTML inspector, a Docker Compose deployment and a real Stripe sandbox validation checklist. A developer should be able to explain the approval decision and trace the outcome before configuring a shared service.
+
 ## Scope and decisions to revisit
 
-Keep YAML in Git, SQL for queries and rules, and MCP as the agent interface. No embedded model, hosted account or graph database is required. Defer a visual inspector until operators can inspect permissions, activity and pending approvals through stable commands.
+Keep YAML in Git, SQL for queries and rules, and MCP as the agent interface. No embedded model, hosted account or graph database is required. Keep decisions in the authenticated reviewer CLI. The proposed inspector is read-only.
 
 Three decisions should follow evidence from early users.
 
 - If most pilots need live PostgreSQL before they can try Onto, move the read-only connector into the first release.
 - If downstream applications must see corrections immediately, prioritize a narrowly scoped write-through action for one system before adding more read connectors.
-- If reviewers cannot confidently evaluate YAML and CLI output, prototype a read-only permissions and history inspector before building a full administration UI.
+- Evaluate the read-only inspector with reviewers before considering a full administration UI.
