@@ -1,0 +1,50 @@
+name: Build
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - runner: macos-15
+            platform: macos-arm64
+          - runner: ubuntu-24.04
+            platform: linux-x86_64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: release-${{ matrix.platform }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: cargo build --release --locked
+      - name: Verify packaged CLI
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then
+            PATH="$(pg_config --bindir):$PATH"
+            export PATH
+            python3 tests/release.py target/release/onto --postgres
+            python3 tests/shared.py target/release/onto
+          else
+            test "$(uname -m)" = arm64
+            python3 tests/release.py target/release/onto
+          fi
+      - name: Package with checksum
+        run: |
+          tar -czf onto-${{ matrix.platform }}.tar.gz -C target/release onto
+          shasum -a 256 onto-${{ matrix.platform }}.tar.gz > onto-${{ matrix.platform }}.tar.gz.sha256
+      - uses: actions/upload-artifact@v7
+        with:
+          name: onto-${{ matrix.platform }}
+          path: onto-*.tar.gz*
+          if-no-files-found: error
+          compression-level: 0

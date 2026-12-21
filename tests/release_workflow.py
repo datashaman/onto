@@ -16,8 +16,12 @@ class ReleaseTests(unittest.TestCase):
             id=42, head_branch="main", event="push", head_sha="abc", status="completed", conclusion="success"
         )
         artifacts = [dict(name=f"onto-{p}", expired=False) for p in release.PLATFORMS]
-        responses = {"actions/runs/42/artifacts": dict(artifacts=artifacts)}
-        api.side_effect = lambda path: responses.get(path, dict(workflow_runs=[run]))
+        responses = {
+            "actions/workflows/build.yml/runs?branch=main&event=push&head_sha=abc": dict(workflow_runs=[run]),
+            "actions/workflows/build.yml/runs?branch=main&event=push&head_sha=def": dict(workflow_runs=[run]),
+            "actions/runs/42/artifacts": dict(artifacts=artifacts),
+        }
+        api.side_effect = responses.__getitem__
         self.assertEqual(release.lookup("abc"), "42")
         self.assertEqual(release.lookup("def"), "")
         for key, invalid in (("head_branch", "other"), ("event", "pull_request"), ("conclusion", "failure")):
