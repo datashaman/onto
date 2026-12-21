@@ -177,6 +177,10 @@ The [v0.8.0 policy change safety specification](POLICY-SAFETY-SPEC.md) proposes 
 
 The [v0.9.0 production readiness specification](PRODUCTION-SPEC.md) proposes request tracing, private metrics, bounded execution and graceful shutdown. Verify safe recovery, exercise real HTTP clients and publish reproducible performance evidence before claiming production readiness.
 
+## Release 7 — Serve a local ontology
+
+The [v0.10.0 local serving specification](LOCAL-SERVING-SPEC.md) proposes a synthetic starter, purpose-bound HTTP on loopback and a read-only browser explorer. A developer should fetch the first linked record within two minutes, then connect an MCP client without configuring a shared service.
+
 ## Scope and decisions to revisit
 
 Keep YAML in Git, SQL for queries and rules, and MCP as the agent interface. No embedded model, hosted account or graph database is required. Keep decisions in the authenticated reviewer CLI. The proposed inspector is read-only.
