@@ -17,8 +17,8 @@ class ReleaseTests(unittest.TestCase):
         )
         artifacts = [dict(name=f"onto-{p}", expired=False) for p in release.PLATFORMS]
         responses = {
-            "actions/workflows/build.yml/runs?branch=main&event=push&head_sha=abc": dict(workflow_runs=[run]),
-            "actions/workflows/build.yml/runs?branch=main&event=push&head_sha=def": dict(workflow_runs=[run]),
+            "actions/workflows/ci.yml/runs?branch=main&event=push&head_sha=abc": dict(workflow_runs=[run]),
+            "actions/workflows/ci.yml/runs?branch=main&event=push&head_sha=def": dict(workflow_runs=[run]),
             "actions/runs/42/artifacts": dict(artifacts=artifacts),
         }
         api.side_effect = responses.__getitem__

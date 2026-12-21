@@ -29,7 +29,7 @@ def version(tag):
 
 
 def lookup(sha):
-    runs = api(f"actions/workflows/build.yml/runs?branch=main&event=push&head_sha={sha}")["workflow_runs"]
+    runs = api(f"actions/workflows/ci.yml/runs?branch=main&event=push&head_sha={sha}")["workflow_runs"]
     for run in runs:
         if (run["head_branch"], run["event"], run["head_sha"]) != ("main", "push", sha):
             continue

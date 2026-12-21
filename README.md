@@ -478,12 +478,12 @@ GitHub Actions runs three workflows. Only Release can publish.
 
 | Workflow | Trigger | What it does |
 |---|---|---|
-| [CI](.github/workflows/ci.yml) | Branch pushes and pull requests | Runs Clippy, Rust and policy tests, CLI and MCP integration suites, and release automation tests on Linux. |
-| [Build](.github/workflows/build.yml) | Pushes to `main` or manual dispatch | Builds and tests Linux x86-64 and macOS arm64 archives with separate dependency caches and SHA-256 checksums. |
+| [CI](.github/workflows/ci.yml) | Branch pushes, pull requests, manual dispatch and release fallback | Runs Clippy, Rust and policy tests, CLI and MCP integration suites, and release automation tests on Linux. |
+| [Build](.github/workflows/build.yml) | After CI tests pass on `main`, manual dispatch or release fallback | Builds and tests Linux x86-64 and macOS arm64 archives with separate dependency caches and SHA-256 checksums. |
 | [Release](.github/workflows/release.yml) | Version tags | Reuses verified Build artifacts, publishes GitHub assets and updates Homebrew. |
 
 1. Merge the version change in `Cargo.toml` and `Cargo.lock` into `main`.
-2. Wait for green **CI** and **Build** runs for that commit. Push an
+2. Wait for a green **CI** run including both **Build** jobs for that commit. Push an
    annotated stable tag matching the package version, for example
    `git tag -a v0.5.0 <commit> -m "Onto v0.5.0"` followed by `git push origin v0.5.0`.
    **Pushing the tag publishes publicly and updates Homebrew.**
@@ -495,7 +495,7 @@ GitHub Actions runs three workflows. Only Release can publish.
 
 Tags must point to a commit on `main`. A tag waits for an active push build of
 the same commit. If the build failed or artifacts are missing or expired,
-Release calls Build to compile and test the tag. Only a successful exact-commit match can skip compilation.
+Release runs CI on the tag before rebuilding both platforms. Only a successful exact-commit match can skip compilation.
 
 The `homebrew` GitHub environment allows `v*` tags only. Its
 `HOMEBREW_DEPLOY_KEY` secret holds the private half of a write deploy key

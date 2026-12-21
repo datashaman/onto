@@ -33,7 +33,7 @@ jobs:
   build:
     needs: plan
     if: needs.plan.outputs.reuse == ''
-    uses: ./.github/workflows/build.yml
+    uses: ./.github/workflows/ci.yml
 
   publish:
     needs: [plan, build]
