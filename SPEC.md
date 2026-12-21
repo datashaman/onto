@@ -138,7 +138,7 @@ Keep current YAML, CLI commands and MCP tool names working. Preserve the distinc
 
 ## Release 2 — Deploy a shared service
 
-The [v0.3.0 security specification](SECURITY-SPEC.md) defines the first identity and isolation milestone. The full release gate below also requires reliable edits and centralised auditing.
+The [v0.3.0 security specification](SECURITY-SPEC.md) defines the first identity and isolation milestone. The [v0.4.0 shared edit specification](EDITS-SPEC.md) proposes the remaining concurrency, retry and central audit guarantees.
 
 The first shared deployment targets a team connecting an operations agent to PostgreSQL. Keep source credentials separate from the edit database. Use a read-only source role, explicit schema and table selection, and declared primary and foreign keys for discovery. Keep the edit overlay semantics. Add S3 discovery after local discovery is reliable.
 
