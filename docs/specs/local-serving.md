@@ -65,7 +65,7 @@ Print the actual tools and backend. Highlight write access before clients connec
 
 Local mode is for one trusted OS user. Other processes running as that user can already access the project. A session ID, loopback address or random port alone grants no access. Do not expose the listener through a proxy, tunnel or published container port.
 
-Generate a fresh random bearer credential with at least 128 bits of entropy per launch. Put it in a user-only file inside a new private temporary directory outside the project. On Unix require directory mode 0700 and file mode 0600, exclusive creation and no symlink following. Print its location and a shell-safe command for loading it in a second terminal. Keep the value out of command arguments, URLs, logs, diagnostics, browser storage, clipboard automation, generated configuration and shell history. Remove temporary credentials on orderly exit. A crash may leave a file, but the next process must reject its contents.
+Generate a fresh random bearer credential with at least 128 bits of entropy per launch. Put it in a user-only file inside a new private temporary directory outside the project. On Unix require directory mode 0700 and file mode 0600, exclusive creation and no symlink following. Print its location and a shell-safe command for loading it in a second terminal. Keep the value out of command arguments, URLs, logs, diagnostics, localStorage, clipboard automation, generated configuration and shell history. Remove temporary credentials on orderly exit. A crash may leave a file, but the next process must reject its contents.
 
 Print ready-to-copy Codex and Claude Code instructions using the bound URL. Include the exact command for loading `ONTO_LOCAL_TOKEN` from the generated file. For example, the Codex configuration should have this shape.
 
@@ -87,14 +87,14 @@ Show how to start the client from the environment holding the token, verify conn
 
 ## 4. Explore exactly one purpose
 
-Serve a small, read-only page at `/`. Before authentication return only a generic connection screen. Let the user enter the local credential in a masked field using the printed file instructions. Keep it in page memory only, clear the input after connecting and discard the credential and results on disconnect or page reload. Use the same authenticated MCP path as a native client. No additional query API.
+Serve a small, read-only page at `/`. Before authentication return only a generic connection screen. Let the user enter the local credential in a masked field using the printed file instructions. Clear the input on submission. Save only a verified token in tab-scoped sessionStorage. On refresh clear results and start a new authenticated session. Clear the token on disconnect or failed authentication. Fall back to memory when tab storage is unavailable. Use the same authenticated MCP path as a native client. No additional query API.
 
 1. Show the active purpose, endpoint, connection state and whether the agent can edit. List visible objects, table names, keys, fields, justification requirements and navigable links from `describe`. Never infer hidden fields by reading the original YAML or source schema.
 2. Let the user select a visible object and enter a key. Offer a bounded example query using only visible fields. Run reads on explicit submission. Show a justification input where applicable. Display masked NULLs, omitted values, empty results and failures distinctly without explaining whether a hidden record exists.
 3. Show allowed action names and their required inputs as information only. No submit button, editable policy, raw configuration, audit ledger or alternate purpose picker. The browser must never issue a mutation. Explain that a connected agent with the same credential can use the advertised actions.
 4. Show a short recovery instruction for expired sessions, refused access, limits and a stopped listener. Clear stale results on failure. Provide keyboard navigation, visible focus, labeled controls, accessible status announcements and readable narrow layouts.
 
-Bundle assets locally. Render values, schema labels and errors as text. Disable caching, framing, referrer leakage and external resource loads. Restrict scripts and connections to the bundled application and its own origin. No analytics, service workers, third-party scripts or persistence of inputs. Keep the existing operator-only `onto inspect` report separate. It can reveal multiple purposes and history.
+Bundle assets locally. Render values, schema labels and errors as text. Disable caching, framing, referrer leakage and external resource loads. Restrict scripts and connections to the bundled application and its own origin. No analytics, service workers, third-party scripts or storage of queries, justifications or results. Keep the existing operator-only `onto inspect` report separate. It can reveal multiple purposes and history.
 
 ## 5. Move to a shared deployment
 

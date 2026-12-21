@@ -93,7 +93,10 @@ identity. Each launch inherits the environment, including `DATABASE_URL` if set
 for PostgreSQL edits. Otherwise edits persist in `.onto/edits.sqlite`. If a reply
 is lost, inspect `onto history <Object> <key>` before repeating an edit.
 
-Disconnect or reload to clear browser data. Ctrl-C stops the server and removes
+Refreshing clears results and reconnects using the token in this tab’s
+`sessionStorage`. If storage is blocked, enter the token again after refreshing.
+Use **Disconnect** to clear it explicitly. Browsers may restore closed tabs
+or copy their storage when duplicating them. Ctrl-C stops the server and removes
 the token file on normal exit. Restart for policy or purpose changes. SIGHUP
 does nothing locally. Load the new token and update client URLs on restart.
 Set `ONTO_LISTEN=127.0.0.1:8787` to keep the port fixed.

@@ -9,7 +9,7 @@ Record candidate commit, date, platform and pass, fail or skipped for each check
 ## Local serving
 
 - [ ] On clean macOS ARM64 and Linux x86-64 installations, time the [quick start](../README.md#explore-a-local-project) from `onto init` through the first linked browser result. Record version, commit, platform and elapsed time. Target under two minutes. Repeat offline.
-- [ ] Navigate by keyboard at desktop and narrow widths. Verify the hidden phone stays out of results, logs, source and catalog. Check hostile text, empty results, unavailable keys, zero grants, justified reads and disconnect. Inspect network and storage for external requests, mutations or saved credentials.
+- [ ] Navigate by keyboard at desktop and narrow widths. Verify the hidden phone stays out of results, logs, source and catalog. Check hostile text, empty results, unavailable keys, zero grants, justified reads and disconnect. Check for external requests and mutations. Refresh to reconnect with cleared results. Verify only the token is in sessionStorage and Disconnect removes it. Check a separate fresh tab and a browser blocking storage both prompt for a token.
 - [ ] Restart on a fixed port. Check the old token and session fail and the new token works. Follow the printed setup and removal instructions for both [native clients](compatibility.md). Record each operation separately against the [release gates](specs/local-serving.md#release-gates).
 
 ## Operator-only Stripe test

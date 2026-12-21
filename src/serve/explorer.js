@@ -179,7 +179,12 @@ function show(description, tools) {
   }
 }
 
-function reset() {
+const tokenKey = "onto.local.token";
+
+function reset(forget = true) {
+  if (forget) {
+    try { sessionStorage.removeItem(tokenKey); } catch { /* Storage blocked. */ }
+  }
   clearRead();
   token = session = catalog = null;
   for (const id of ["fields","table","object","links","actions","purpose","access","keylabel","result"]) text(id, "");
@@ -196,9 +201,8 @@ function failure(error) {
   text("status", message);
 }
 
-el("login").onsubmit = async event => {
-  event.preventDefault();
-  token = el("token").value.trim();
+async function connect(credential) {
+  token = credential;
   el("token").value = "";
   const button = el("login").querySelector("button");
   button.disabled = true;
@@ -207,9 +211,22 @@ el("login").onsubmit = async event => {
     await rpc("notifications/initialized");
     const description = JSON.parse(await call("describe", {}));
     show(description, (await rpc("tools/list")).tools);
+    try { sessionStorage.setItem(tokenKey, token); }
+    catch { text("status", "Tab storage unavailable. Refreshing will require your token again."); }
   } catch (error) { reset(); failure(error); }
   finally { button.disabled = false; }
+}
+
+el("login").onsubmit = event => {
+  event.preventDefault();
+  connect(el("token").value.trim());
 };
+
+window.addEventListener("pageshow", () => {
+  let saved;
+  try { saved = sessionStorage.getItem(tokenKey); } catch { return; }
+  if (saved && !token) connect(saved);
+});
 
 object.onchange = selectObject;
 mode.onchange = chooseMode;
@@ -231,9 +248,10 @@ el("read").onsubmit = async event => {
   } finally { if (current === attempt) el("run").disabled = false; }
 };
 
-el("disconnect").onclick = () => {
-  fetch("/mcp", {method:"DELETE", redirect:"error",
+function disconnect(forget) {
+  if (session) fetch("/mcp", {method:"DELETE", redirect:"error", keepalive:true,
     headers:{Authorization:"Bearer " + token, "Mcp-Session-Id":session}}).catch(() => {});
-  reset();
-};
-window.addEventListener("pagehide", reset);
+  reset(forget);
+}
+el("disconnect").onclick = () => disconnect(true);
+window.addEventListener("pagehide", () => disconnect(false));
