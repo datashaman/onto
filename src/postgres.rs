@@ -182,7 +182,7 @@ pub async fn discover(alias: &str, args: &[&str]) -> Result<BTreeMap<String, Dat
     Ok(datasets)
 }
 
-pub async fn batch(path: &str, ob: &Object, schema_only: bool, predicates: &[(&str, &str)]) -> Result<RecordBatch> {
+pub async fn batch(path: &str, ob: &Object, schema_only: bool, predicates: &[(&str, &str)], private: &[String]) -> Result<RecordBatch> {
     let (alias, schema, table) = source(path)?;
     let mut conn = connection(alias, !predicates.is_empty()).await?;
     let mut tx = read_only(&mut conn).await?;
@@ -190,7 +190,7 @@ pub async fn batch(path: &str, ob: &Object, schema_only: bool, predicates: &[(&s
     let data = tables.remove(table).ok_or("missing table")?;
     let mut fields = vec![];
     let mut select = vec![];
-    for name in ob.properties.keys() {
+    for name in ob.properties.keys().chain(private) {
         let ty = data.fields.get(name).ok_or(format!("missing or unreadable column {table}.{name}"))?;
         fields.push(Field::new(name, ty.clone(), true));
         select.push(format!(r#""{name}"::text"#));

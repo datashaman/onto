@@ -22,11 +22,32 @@ pub struct Assignment {
     pub tenant: String,
 }
 
-pub fn required_if_present<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Option<Security>, D::Error> {
-    Security::deserialize(d).map(Some)
+pub fn required_if_present<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
+    d: D,
+) -> std::result::Result<Option<T>, D::Error> {
+    T::deserialize(d).map(Some)
 }
 
 pub fn validate(o: &Ontology) -> Result<()> {
+    for a in o.actions.values() {
+        let Some(policy) = &a.approval else { continue };
+        if o.security.is_none() || !o.purposes.contains_key(&policy.purpose) {
+            return Err("approval requires shared mode and a known review purpose".into());
+        }
+        let ob = &o.objects[&a.on];
+        for field in a.set.iter().chain([&ob.key]) {
+            for purpose in a.purposes.iter().chain([&policy.purpose]) {
+                if ob.properties[field].tags.iter().any(|t| t == "identifier")
+                    || !allowed(o, None, "operator", "read", uid("Field", &format!("{}.{field}", a.on))?, purpose, "")?
+                {
+                    return Err("approval requires readable non-identifier keys and fields".into());
+                }
+            }
+        }
+        if o.actions.values().any(|b| a.on == b.on && a.approval != b.approval && b.set.iter().any(|f| a.set.contains(f))) {
+            return Err("overlapping actions require identical approval rules".into());
+        }
+    }
     let Some(s) = &o.security else {
         if o.objects.values().any(|ob| ob.tenant_key.is_some()) || o.purposes.values().any(|p| !p.filters.is_empty()) {
             return Err("row scope requires security".into());
@@ -98,6 +119,7 @@ type Edits = Vec<(String, String, String)>;
 
 #[derive(Clone)]
 pub struct Scope {
+    pub generation: String,
     pub snapshot: Option<BTreeMap<String, Edits>>,
     pub db: PgPool,
     pub context: Value,
@@ -122,7 +144,7 @@ impl Scope {
         self.edits(&mut *self.db.acquire().await?, name, None).await
     }
 
-    async fn edits(&self, conn: &mut PgConnection, name: &str, key: Option<&str>) -> Result<Edits> {
+    pub(crate) async fn edits(&self, conn: &mut PgConnection, name: &str, key: Option<&str>) -> Result<Edits> {
         Ok(sqlx::query_as(
             "SELECT DISTINCT ON (e.key,f.key) e.key,f.key,f.value #>> '{}'
             FROM onto_edits e CROSS JOIN LATERAL jsonb_each(e.after) f
@@ -185,105 +207,6 @@ impl Scope {
         tx.commit().await?;
         Ok(version)
     }
-
-    pub async fn change(&self, o: &Ontology, action: &str, args: &Map<String, Value>) -> Result<Value> {
-        let a = &o.actions[action];
-        let ob = &o.objects[&a.on];
-        let key = args["key"].as_str().unwrap();
-        let ctx = new_ctx();
-        ob.register(&ctx, false, &self.predicates(&a.on, ob)?).await?;
-        if unique_row(ctx.table("src").await?, ob, key).await?.is_none() {
-            audit(&mut *self.db.acquire().await?, &self.context, action, "unavailable", &[]).await?;
-            return Ok(json!({"status":"unavailable"}));
-        }
-
-        let who = &self.identity;
-        let retry = json!([
-            self.dataset,
-            who.tenant,
-            self.context["issuer"],
-            who.subject,
-            who.client_id,
-            who.purpose,
-            args["idempotency_key"]
-        ])
-        .to_string();
-        let mut request = json!([action, a.on, args]);
-        request.sort_all_objects();
-        let payload = request.to_string();
-        let mut tx = self.db.begin().await?;
-        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))").bind(&retry).execute(&mut *tx).await?;
-        let version: Option<String> = sqlx::query_scalar(
-            "SELECT version FROM onto_versions
-            WHERE dataset=$1 AND tenant=$2 AND object=$3 AND key=$4 FOR UPDATE",
-        )
-        .bind(&self.dataset)
-        .bind(&who.tenant)
-        .bind(&a.on)
-        .bind(key)
-        .fetch_optional(&mut *tx)
-        .await?;
-        let previous: Option<(String, String)> =
-            sqlx::query_as("SELECT payload,context->>'receipt' FROM onto_edits WHERE retry=$1")
-                .bind(&retry)
-                .fetch_optional(&mut *tx)
-                .await?;
-        let mut context = self.context.clone();
-        let outcome = if let Some((original, receipt)) = previous {
-            if original == payload {
-                context["receipt"] = json!(receipt);
-                "replayed"
-            } else {
-                "idempotency_mismatch"
-            }
-        } else if version.as_deref() != args["expected_version"].as_str() {
-            "conflict"
-        } else {
-            let rows = self.edits(&mut tx, &a.on, Some(key)).await?;
-            let source = overlay(&a.on, ob, ctx, rows).await?;
-            let batch = unique_row(source, ob, key).await?.ok_or("missing scoped row")?;
-            let params = a.set.iter().map(|k| (k.clone(), args[k].clone())).collect();
-            if let Ok(Validation::Accepted(before, after)) = validate_row(a, batch, &params).await {
-                context["receipt"] = json!(Uuid::new_v4().to_string());
-                sqlx::query_scalar::<_, i32>(
-                    "INSERT INTO onto_edits(dataset,tenant,object,key,context,action,reason,before,after,retry,payload)
-                    VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING 1",
-                )
-                .bind(&self.dataset)
-                .bind(&who.tenant)
-                .bind(&a.on)
-                .bind(key)
-                .bind(Json(&context))
-                .bind(action)
-                .bind(args["reason"].as_str().unwrap())
-                .bind(Json(before))
-                .bind(Json(after))
-                .bind(&retry)
-                .bind(&payload)
-                .fetch_one(&mut *tx)
-                .await?;
-                sqlx::query_scalar::<_, i32>(
-                    "UPDATE onto_versions SET version=$5 WHERE dataset=$1 AND tenant=$2 AND object=$3 AND key=$4 RETURNING 1",
-                )
-                .bind(&self.dataset)
-                .bind(&who.tenant)
-                .bind(&a.on)
-                .bind(key)
-                .bind(Uuid::new_v4().to_string())
-                .fetch_one(&mut *tx)
-                .await?;
-                "recorded"
-            } else {
-                "unavailable"
-            }
-        };
-        audit(&mut tx, &context, action, outcome, &[]).await?;
-        tx.commit().await?;
-        Ok(match context.get("receipt") {
-            Some(receipt) => json!({"status":"recorded","receipt":receipt}),
-            None => json!({"status":outcome}),
-        })
-    }
 }
 
 pub async fn audit(
@@ -294,7 +217,14 @@ pub async fn audit(
     fields: &[String],
 ) -> Result<()> {
     let mut context = context.clone();
-    context["decision"] = json!(if matches!(outcome, "allowed" | "recorded" | "replayed") { "allowed" } else { "denied" });
+    context["decision"] = json!(if matches!(
+        outcome,
+        "allowed" | "recorded" | "replayed" | "pending" | "preview" | "rejected" | "expired" | "stale"
+    ) {
+        "allowed"
+    } else {
+        "denied"
+    });
     // Transaction start time can precede the edit a waiting retry finally observes.
     sqlx::query_scalar::<_, i32>(
         "INSERT INTO onto_audit(ts,context,operation,outcome,identifiers)
@@ -314,7 +244,7 @@ pub fn edit_options() -> Result<sqlx::postgres::PgConnectOptions> {
     postgres::secure_options(&url)
 }
 
-pub async fn database() -> Result<PgPool> {
+pub async fn database(config: &str, revision: &str) -> Result<(PgPool, String)> {
     let db = PgPool::connect_with(edit_options()?).await?;
     let mut tx = db.begin().await?;
     sqlx::raw_sql(
@@ -325,8 +255,11 @@ pub async fn database() -> Result<PgPool> {
         before jsonb NOT NULL, after jsonb NOT NULL);
         CREATE INDEX IF NOT EXISTS onto_edits_scope ON onto_edits(dataset,tenant,object,key,id);
         ALTER TABLE onto_edits ADD COLUMN IF NOT EXISTS retry text COLLATE \"C\",
-            ADD COLUMN IF NOT EXISTS payload text;
+            ADD COLUMN IF NOT EXISTS payload text, ADD COLUMN IF NOT EXISTS writer_version integer;
         DO $$ BEGIN
+            IF NOT EXISTS (SELECT FROM pg_constraint WHERE conrelid='onto_edits'::regclass AND conname='onto_review_writer') THEN
+                ALTER TABLE onto_edits ADD CONSTRAINT onto_review_writer CHECK (writer_version IS NOT DISTINCT FROM 5) NOT VALID;
+            END IF;
             IF NOT EXISTS (SELECT FROM pg_constraint WHERE conrelid='onto_edits'::regclass AND conname='onto_versioned_write') THEN
                 ALTER TABLE onto_edits ADD CONSTRAINT onto_versioned_write CHECK
                     (retry IS NOT NULL AND payload IS NOT NULL AND context->>'receipt' IS NOT NULL) NOT VALID;
@@ -350,8 +283,9 @@ pub async fn database() -> Result<PgPool> {
     )
     .execute(&mut *tx)
     .await?;
+    let generation = approvals::activate(&mut tx, config, revision).await?;
     tx.commit().await?;
-    Ok(db)
+    Ok((db, generation))
 }
 
 async fn operator_db(s: &Security, dataset: &str, tenant: &str) -> Result<PgPool> {
@@ -375,6 +309,7 @@ fn public_context(context: &mut Value) {
                     | "tenant"
                     | "purpose"
                     | "decision"
+                    | "approval_id"
                     | "receipt"
             )
         });
@@ -386,7 +321,7 @@ pub async fn decisions(s: &Security, dataset: &str, tenant: &str, id: &str) -> R
     let mut rows: Vec<Json<Value>> = sqlx::query_scalar(
         "SELECT jsonb_build_object('ts',ts,'context',context,'operation',operation,'outcome',outcome,'identifiers',identifiers)
         FROM onto_audit WHERE context->>'dataset'=$1 AND context->>'tenant'=$2
-        AND (context->>'request_id'=$3 OR context->>'receipt'=$3) ORDER BY ts",
+        AND (context->>'request_id'=$3 OR context->>'receipt'=$3 OR context->>'approval_id'=$3) ORDER BY ts",
     )
     .bind(dataset)
     .bind(tenant)

@@ -31,6 +31,21 @@ class Issuer(BaseHTTPRequestHandler):
         pass
 
     def do_POST(self):
+        if self.path == "/approvals":
+            conn = http.client.HTTPConnection("127.0.0.1", listen, timeout=15)
+            conn.request(
+                "POST",
+                self.path,
+                self.rfile.read(int(self.headers["Content-Length"])),
+                {"Authorization": self.headers["Authorization"], "Content-Type": "application/json"},
+            )
+            response = conn.getresponse()
+            body = response.read()
+            self.send_response(response.status)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
         assert self.headers["Authorization"] == "Basic YXBwOnNlY3JldA=="
         token = parse_qs(self.rfile.read(int(self.headers["Content-Length"])).decode())["token"][0]
         if token == "offline":
@@ -50,6 +65,12 @@ class Issuer(BaseHTTPRequestHandler):
         )
         if token == "paused":
             data["sub"] = "alice"
+        if token in ("priya", "sam", "alice-review", "lee", "priya-use"):
+            data.update(
+                sub=token.split("-")[0],
+                client_id="review-cli",
+                scope="onto:use" if token == "priya-use" else "onto:use onto:review",
+            )
         if token == "expired":
             data["exp"] = 0
         if token == "wrong":
@@ -209,7 +230,7 @@ def send(user, sid, args, name="act_CorrectAmount", status=200):
     result, request_id = reply
     data = result["structuredContent"]
     assert json.loads(result["content"][0]["text"]) == data
-    assert result["isError"] == (data["status"] != "recorded")
+    assert result["isError"] == (data["status"] in ("conflict", "unavailable", "idempotency_mismatch"))
     if result["isError"]:
         assert list(data) == ["status"]
     return data, request_id
@@ -492,7 +513,10 @@ def reliable_edits():
             send("alice", alice, retry, status="drop")
         assert paused.result() == (row, updated)
     stop()
+    # Restore the populated v0.4 schema, then run the upgrade twice before replay.
+    sql("DROP TABLE onto_policy, onto_approvals; ALTER TABLE onto_edits DROP COLUMN writer_version", "log")
     start()
+    reload_policy(policy)
     alice, eve, bob = request("alice"), request("eve"), request("bob")
     row, latest = read("alice", alice)
     assert row["amount"] == 100 and latest not in (v, updated)
@@ -558,6 +582,316 @@ def reliable_edits():
     reload_policy(policy.replace("    reads:", "    filters: {Order: {owner_id: subject}}\n    reads:"))
     sql("UPDATE orders SET owner_id='eve' WHERE tenant_id='north' AND id=42")
     assert send("alice", request("alice"), retry)[0] == {"status": "unavailable"}
+
+
+def review(user, operation, approval_id=None, status=200, **extra):
+    body = dict(operation=operation, **extra)
+    if approval_id is not None:
+        body["approval_id"] = approval_id
+    c = http.client.HTTPConnection("127.0.0.1", listen, timeout=15)
+    c.request(
+        "POST",
+        "/approvals",
+        json.dumps(body),
+        {"Content-Type": "application/json", "Authorization": "Bearer " + user},
+    )
+    r = c.getresponse()
+    UUID(r.headers["Onto-Request-Id"])
+    if status == "drop":
+        assert r.status == 200
+        r.close()
+        c.close()
+        return
+    data = r.read()
+    assert r.status == status, (operation, r.status, data)
+    if status == 200:
+        return json.loads(data)
+    assert not data
+
+
+def reviewer_cli(op, aid, confirm):
+    import pty
+    import select
+
+    # The token arrives on a pipe. Give the CLI a separate controlling terminal.
+    setup = """import fcntl, os, sys, termios
+os.setsid()
+fcntl.ioctl(1, termios.TIOCSCTTY, 0)
+os.execv(sys.argv[1], sys.argv[1:])"""
+    master, slave = pty.openpty()
+    try:
+        with subprocess.Popen(
+            [sys.executable, "-c", setup, BIN, "approvals", op, aid],
+            stdin=subprocess.PIPE,
+            stdout=slave,
+            stderr=slave,
+            env=dict(ONTO_SERVER=issuer, ONTO_SERVER_CA=env["ONTO_OAUTH_CA"], ONTO_DIR="/missing"),
+        ) as proc:
+            os.close(slave)
+            slave = None
+            try:
+                proc.stdin.write(b"priya\n")
+                proc.stdin.close()
+                output = b""
+                while b"to confirm: " not in output:
+                    assert select.select([master], [], [], 10)[0], output
+                    chunk = os.read(master, 4096)
+                    assert chunk, output
+                    output += chunk
+                assert b"reason" in output and b"\x1b" not in output and aid.encode() in output
+                os.write(master, (f"{op} {aid}\n" if confirm else "no\n").encode())
+                # Drain the terminal so the session leader can close it on macOS.
+                while select.select([master], [], [], 10)[0]:
+                    try:
+                        if not os.read(master, 4096):
+                            break
+                    except OSError:
+                        break
+                assert (proc.wait(timeout=10) == 0) == confirm
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+    finally:
+        if slave is not None:
+            os.close(slave)
+        os.close(master)
+
+
+def approvals():
+    policy = (
+        yaml.replace("sales-prod", "review")
+        .replace(
+            "objects:",
+            """    - { subject: priya, client_id: review-cli, tenant: north, purpose: finance }
+    - { subject: sam, client_id: review-cli, tenant: north, purpose: finance }
+    - { subject: alice, client_id: review-cli, tenant: north, purpose: finance }
+    - { subject: lee, client_id: review-cli, tenant: south, purpose: finance }
+objects:""",
+        )
+        .replace(
+            "purposes:",
+            """purposes:
+  finance:
+    reads: [Order.id, Order.amount]
+  restricted:
+    reads: [Order.id]
+    filters: {Order: {owner_id: subject}}""",
+            1,
+        )
+    )
+    policy += """    approval:
+      when: "amount > 50000"
+      purpose: finance
+      expires_in_seconds: 86400
+"""
+    for bad in ("amount", "absent > 0", "NULL", "random() > 0.5", "now() IS NOT NULL", "(SELECT true)"):
+        reload_policy(policy.replace("amount > 50000", bad), False)
+    for bad in ("-1", "0", "1.5"):
+        reload_policy(policy.replace("86400", bad), False)
+    reload_policy(policy.replace("purpose: finance\n", "purpose: absent\n"), False)
+    reload_policy(policy.replace("amount: {}", "amount: {tags: [identifier]}"), False)
+    reload_policy(policy.replace("Order.id, Order.amount", "Order.id"), False)
+    reload_policy(policy + "  Bypass: {on: Order, set: [amount], purposes: [sales]}\n", False)
+    reload_policy(policy.replace("amount > 50000", "NULLIF(amount, 60000) > 50000"))
+    alice = request("alice")
+    assert send("alice", alice, intent(read("alice", alice)[1], 60000))[0]["status"] == "unavailable"
+    sql("UPDATE orders SET amount=10000,owner_id='alice' WHERE tenant_id='north' AND id=42")
+    reload_policy(policy)
+    alice = request("alice")
+    tools = {t["name"]: t for t in request("alice", alice, "tools/list")}
+    assert tools["preview_CorrectAmount"]["annotations"]["readOnlyHint"]
+    assert "approval_status" in tools and "50000" not in str(tools) and "approve" not in tools
+    initial, v = read("alice", alice)
+    for amount in [0, 50000, 50001]:
+        args = intent(v, amount)
+        del args["idempotency_key"]
+        data = send("alice", alice, args, "preview_CorrectAmount")[0]
+        if amount == 0:
+            assert data == {"status": "unavailable"}
+        else:
+            assert data["before"] == {"amount": 10000} and data["after"] == {"amount": amount}
+            assert data["requires_approval"] == (amount > 50000)
+            assert data.get("expires_in_seconds") == (86400 if amount > 50000 else None)
+    assert sql("SELECT count(*) FROM onto_approvals", "log") == "0"
+    args = intent(v, 60000) | dict(reason="invoice\x1b[31m")
+    sql("ALTER TABLE onto_audit RENAME TO unavailable", "log")
+    send("alice", alice, args, status=503)
+    sql("ALTER TABLE unavailable RENAME TO onto_audit", "log")
+    assert sql("SELECT count(*) FROM onto_approvals", "log") == "0"
+    a, b = race(lambda: send("alice", alice, args), lambda: send("alice", alice, args))
+    pending = a[0]
+    assert pending == b[0] and pending["status"] == "pending"
+    aid = pending["approval_id"]
+    assert read("alice", alice) == (initial, v)
+    assert send("alice", alice, args | dict(amount=100))[0]["status"] == "idempotency_mismatch"
+    stop()
+    start()
+    alice = request("alice")
+
+    def status(i):
+        return send("alice", alice, dict(approval_id=i), "approval_status")[0]
+
+    assert send("alice", alice, args)[0] == pending == status(aid)
+    assert send("eve", request("eve"), dict(approval_id=aid), "approval_status")[0] == {"status": "unavailable"}
+    for user in ("alice-review", "lee"):
+        assert review(user, "list") == []
+        for op in ("show", "approve", "reject"):
+            review(user, op, aid, 404)
+    review("alice", "list", status=403)
+    review("priya-use", "list", status=403)
+    review("expired", "list", status=401)
+    review("priya", "approve", aid, 400, amount=42)
+    review("priya", "approve", str(uuid4()), 404)
+    assert review("priya", "list") == [
+        dict(approval_id=aid, action="CorrectAmount", object="Order", key="42", expires_at=pending["expires_at"])
+    ]
+    info = review("priya", "show", aid)
+    assert (
+        info["requester"]["subject"] == "alice"
+        and info["reason"] == args["reason"]
+        and info["before"] == {"amount": 10000}
+    )
+    assert "owner_id" not in str(info) and "customer_id" not in str(info)
+    cli_env = dict(ONTO_SERVER=issuer, ONTO_SERVER_CA=env["ONTO_OAUTH_CA"], ONTO_DIR="/missing")
+    assert json.loads(
+        subprocess.check_output([BIN, "approvals", "list"], env=cli_env, input=b"priya\n")
+    ) == review("priya", "list")
+    assert (
+        json.loads(subprocess.check_output([BIN, "approvals", "show", aid], env=cli_env, input=b"priya\n")) == info
+    )
+    assert (
+        subprocess.run(
+            [BIN, "approvals", "approve", aid],
+            env=cli_env,
+            input=b"priya\n",
+            start_new_session=True,
+            capture_output=True,
+        ).returncode
+        != 0
+    )
+    reviewer_cli("approve", aid, False)
+    assert status(aid) == pending
+    sql("ALTER TABLE onto_audit RENAME TO unavailable", "log")
+    review("priya", "approve", aid, 503)
+    sql("ALTER TABLE unavailable RENAME TO onto_audit", "log")
+    assert status(aid) == pending and read("alice", alice) == (initial, v)
+    review("priya", "approve", aid, "drop")
+    result = review("priya", "approve", aid)
+    assert result["status"] == "recorded" and status(aid) == result | dict(expires_at=pending["expires_at"])
+    assert send("alice", alice, args)[0] == pending
+    for user, op in [("sam", "approve"), ("priya", "reject")]:
+        assert review(user, op, aid) == dict(approval_id=aid, status="already_decided")
+    row, updated = read("alice", alice)
+    assert row["amount"] == 60000 and updated != v
+    assert sql("SELECT amount FROM orders WHERE tenant_id='north' AND id=42") == "10000"
+    audit = json.loads(subprocess.check_output([BIN, "audit", "review", "north", aid], env=env))
+    assert {e["context"]["subject"] for e in audit} == {"alice", "priya", "sam"}
+    assert all(s not in str(audit) for s in ("invoice", args["idempotency_key"], "owner_id", "60000"))
+    assert (
+        len(json.loads(subprocess.check_output([BIN, "history", "review", "north", "Order", "42"], env=env))) == 1
+    )
+
+    def queue():
+        return send("alice", alice, intent(read("alice", alice)[1], 70000))[0]["approval_id"]
+
+    i = queue()
+    sql("UPDATE orders SET owner_id='eve' WHERE tenant_id='north' AND id=42")
+    assert review("priya", "approve", i)["status"] == "stale"
+    sql("UPDATE orders SET owner_id='alice' WHERE tenant_id='north' AND id=42")
+    assert status(i)["status"] == "stale"
+    i = queue()
+    sql("UPDATE orders SET id=142 WHERE tenant_id='north' AND id=42")
+    review("priya", "approve", i, 404)
+    assert status(i) == {"status": "unavailable"}
+    sql("UPDATE orders SET id=42 WHERE tenant_id='north' AND id=142")
+    assert status(i)["status"] == "stale"
+    i = queue()
+    sql(f"UPDATE onto_approvals SET expires_at=clock_timestamp()+interval '1 second' WHERE id='{i}'", "log")
+    with ThreadPoolExecutor() as pool:
+        with hold("log", "SELECT FROM onto_versions WHERE dataset='review' FOR UPDATE"):
+            waiting = pool.submit(review, "priya", "approve", i)
+            wait_for_lock("log")
+            sql("SELECT pg_sleep(1.05)", "log")
+        assert waiting.result()["status"] == "expired"
+    assert review("priya", "list") == []
+    i = queue()
+    reload_policy(policy.replace("subject: alice, client_id: sales-bot", "subject: ann, client_id: sales-bot"))
+    review("priya", "show", i, 404)
+    reload_policy(policy)
+    alice = request("alice")
+    assert status(i)["status"] == "stale"
+    # Routing changes cannot turn a retry into an immediate edit.
+    old = intent(read("alice", alice)[1], 60000)
+    queued = send("alice", alice, old)[0]
+    reload_policy(policy.replace("amount > 50000", "false"))
+    alice = request("alice")
+    assert send("alice", alice, old)[0] == queued
+    assert status(queued["approval_id"])["status"] == "stale"
+    reload_policy(policy)
+    alice = request("alice")
+    for decision in ("approve", "reject"):
+        i = queue()
+        a, b = race(lambda: review("priya", "approve", i), lambda: review("sam", decision, i))
+        assert "already_decided" in (a["status"], b["status"])
+        assert status(i)["status"] in ("recorded", "rejected")
+    i, j = queue(), queue()
+    a, b = race(lambda: review("priya", "approve", i), lambda: review("sam", "approve", j))
+    assert sorted([a["status"], b["status"]]) == ["recorded", "stale"]
+    i = queue()
+    direct = intent(read("alice", alice)[1], 50000)
+    a, b = race(lambda: review("priya", "approve", i), lambda: send("alice", alice, direct)[0])
+    assert (a["status"], b["status"]) in [("recorded", "conflict"), ("stale", "recorded")]
+
+    filtered = policy.replace("  finance:", "  finance:\n    filters: {Order: {owner_id: subject}}")
+    reload_policy(filtered)
+    alice = request("alice")
+    sql("UPDATE orders SET owner_id='priya' WHERE tenant_id='north' AND id=42")
+    i = queue()
+    assert review("sam", "list") == []
+    review("sam", "approve", i, 404)
+    assert review("priya", "reject", i)["status"] == "rejected"
+
+    # Seven distinct intents, including a lost approval reply.
+    reload_policy(policy.replace("dataset: review", "dataset: demo"))
+    sql("INSERT INTO orders SELECT 'north',n,7,10000,'alice' FROM generate_series(51,57) n")
+    alice = request("alice")
+
+    def total():
+        return json.loads(call("alice", alice, "get", object="Totals", key="7"))["total"]
+
+    base = total()
+    for n in range(51, 58):
+        key = str(n)
+        args = intent(read("alice", alice, key)[1], 50000 if n <= 55 else 60000, key)
+        if n == 56:
+            send("alice", alice, args, status="drop")
+        data = send("alice", alice, args)[0]
+        if n <= 55:
+            assert data["status"] == "recorded"
+            continue
+        assert total() == base + 200000
+        aid = data["approval_id"]
+        if n == 56:
+            reviewer_cli("reject", aid, False)
+            assert status(aid) == data
+            reviewer_cli("reject", aid, True)
+            assert send("alice", alice, args)[0] == data
+            assert status(aid)["status"] == "rejected"
+        else:
+            review("priya", "approve", aid, "drop")
+            reviewer_cli("approve", aid, True)
+            assert status(aid)["status"] == "recorded"
+    assert total() == base + 250000
+    assert sql("SELECT count(*) FROM onto_edits WHERE dataset='demo'", "log") == "6"
+    assert sql("SELECT count(*) FROM onto_approvals WHERE dataset='demo' AND status='rejected'", "log") == "1"
+    assert (
+        sql(
+            "SELECT count(*) FROM onto_audit WHERE context->>'dataset'='demo' AND operation='CorrectAmount' AND (outcome='pending' OR (outcome='recorded' AND NOT context ? 'approval_id'))",
+            "log",
+        )
+        == "7"
+    )
+    print("approvals passed")
 
 
 with tempfile.TemporaryDirectory() as tmp:
@@ -677,6 +1011,7 @@ objects:
             start()
             exercise()
             reliable_edits()
+            approvals()
             assert sql("SELECT * FROM edits", "log") == "1"
         finally:
             stop()

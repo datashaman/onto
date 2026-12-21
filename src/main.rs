@@ -45,6 +45,7 @@ mod postgres;
 mod storage;
 mod security;
 mod serve;
+mod approvals;
 
 // Send + Sync so futures can run on the MCP server's multi-threaded runtime.
 type Result<T> = std::result::Result<T, Box<dyn Error + Send + Sync>>;
@@ -113,9 +114,13 @@ fn uncompressed_name(name: &str) -> &str {
 
 impl Object {
     async fn register(&self, ctx: &SessionContext, schema_only: bool, predicates: &[(&str, &str)]) -> Result<()> {
+        self.register_columns(ctx, schema_only, predicates, &[]).await
+    }
+
+    async fn register_columns(&self, ctx: &SessionContext, schema_only: bool, predicates: &[(&str, &str)], private: &[String]) -> Result<()> {
         let path = self.source.as_deref().ok_or("derived object has no source")?;
         if path.starts_with("postgres://") {
-            ctx.register_batch("src", postgres::batch(path, self, schema_only, predicates).await?)?;
+            ctx.register_batch("src", postgres::batch(path, self, schema_only, predicates, private).await?)?;
             return Ok(());
         }
         if predicates.is_empty() {
@@ -130,7 +135,7 @@ impl Object {
             }
             df = df.filter(Expr::Column(Column::from_name(key)).eq(lit(value)))?;
         }
-        let df = df.select(self.properties.keys().map(|k| Expr::Column(Column::from_name(k))))?;
+        let df = df.select(self.properties.keys().chain(private).map(|k| Expr::Column(Column::from_name(k))))?;
         // Materialise the boundary before the optimizer can combine it with client expressions.
         let scoped = if schema_only { df.limit(0, Some(0))? } else { df.cache().await? };
         ctx.register_table("src", scoped.into_view())?;
@@ -166,6 +171,16 @@ struct Action {
     #[serde(default)]
     rules: Vec<String>,
     purposes: Vec<String>,
+    #[serde(default, deserialize_with = "security::required_if_present")]
+    approval: Option<Approval>,
+}
+
+#[derive(Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+struct Approval {
+    when: String,
+    purpose: String,
+    expires_in_seconds: std::num::NonZeroU32,
 }
 
 fn plain(s: &str) -> bool {
@@ -721,7 +736,7 @@ async fn act(
     let (before, after) = match validate(o, Input::Store(pool), user, purpose, action, key, params, reason).await? {
         Validation::Denied => return Err(format!("{action} is not permitted for purpose {purpose:?}").into()),
         Validation::Rejected(rule) => return Err(format!("rule failed: {rule}").into()),
-        Validation::Accepted(before, after) => (before, after),
+        Validation::Accepted(before, after, _) => (before, after),
     };
     let a = &o.actions[action];
     const INSERT: &str = "INSERT INTO edits (actor, purpose, reason, action, object, key, before, after)
@@ -739,7 +754,7 @@ async fn act(
 }
 
 enum Input<'a> { Store(&'a Store), Fixture(DataFrame) }
-enum Validation { Denied, Rejected(String), Accepted(Map<String, Value>, Map<String, Value>) }
+enum Validation { Denied, Rejected(String), Accepted(Map<String, Value>, Map<String, Value>, bool) }
 
 #[allow(clippy::too_many_arguments)]
 async fn validate(
@@ -793,16 +808,22 @@ async fn validate_row(a: &Action, batch: RecordBatch, params: &Map<String, Value
         match params.get(name) {
             Some(v) => {
                 let old = ScalarValue::try_from_array(batch.column(i), 0)?;
-                before.insert(name.clone(), if old.is_null() { Value::Null } else { json!(old.to_string()) });
                 let text = match v {
                     Value::String(s) => s.clone(),
                     Value::Number(n) => n.to_string(),
                     Value::Bool(b) => b.to_string(),
                     _ => return Err(format!("{name}: unsupported value {v}").into()),
                 };
-                // JSONB rewrites floating-point notation. Replay the exact text that passed the cast.
-                after.insert(name.clone(), if v.is_f64() { Value::String(text.clone()) } else { v.clone() });
-                let typed = ScalarValue::Utf8(Some(text)).cast_to(f.data_type()).map_err(|e| format!("{name}: {e}"))?;
+                let typed = ScalarValue::Utf8(Some(text.clone())).cast_to(f.data_type()).map_err(|e| format!("{name}: {e}"))?;
+                if a.approval.is_some() {
+                    before.insert(name.clone(), approvals::typed(&old)?);
+                    if typed.is_null() { return Err("invalid approval value".into()); }
+                    after.insert(name.clone(), approvals::typed(&typed)?);
+                } else {
+                    before.insert(name.clone(), if old.is_null() { Value::Null } else { json!(old.to_string()) });
+                    // JSONB rewrites floating-point notation. Replay the exact text that passed the cast.
+                    after.insert(name.clone(), if v.is_f64() { Value::String(text) } else { v.clone() });
+                }
                 proposed.push(lit(typed).alias(name));
             }
             None => proposed.push(Expr::Column(Column::from_name(name))),
@@ -811,17 +832,25 @@ async fn validate_row(a: &Action, batch: RecordBatch, params: &Map<String, Value
     let ctx = new_ctx();
     ctx.register_table("proposed", ctx.read_batch(batch)?.select(proposed)?.into_view())?;
     for rule in &a.rules {
-        let out = plan_rule(&ctx, rule).await?.collect().await?;
-        let mut rows = out.iter().filter(|b| b.num_rows() > 0);
-        let ok = rows.next().filter(|b| b.num_rows() == 1 && rows.next().is_none())
-            .and_then(|b| b.column(0).as_boolean_opt())
-            .ok_or_else(|| format!("rule must return one boolean: {rule}"))?;
-        if ok.is_null(0) || !ok.value(0) {
+        if evaluate_rule(plan_rule(&ctx, rule).await?, rule).await? != Some(true) {
             return Ok(Validation::Rejected(rule.clone()));
         }
     }
 
-    Ok(Validation::Accepted(before, after))
+    let review = match &a.approval {
+        Some(policy) => evaluate_rule(approvals::plan_condition(&ctx, &policy.when).await?, &policy.when).await?.ok_or("NULL approval condition")?,
+        None => false,
+    };
+    Ok(Validation::Accepted(before, after, review))
+}
+
+async fn evaluate_rule(plan: DataFrame, rule: &str) -> Result<Option<bool>> {
+    let out = plan.collect().await?;
+    let mut rows = out.iter().filter(|b| b.num_rows() > 0);
+    let ok = rows.next().filter(|b| b.num_rows() == 1 && rows.next().is_none())
+        .and_then(|b| b.column(0).as_boolean_opt())
+        .ok_or_else(|| format!("rule must return one boolean: {rule}"))?;
+    Ok((!ok.is_null(0)).then(|| ok.value(0)))
 }
 
 async fn plan_rule(ctx: &SessionContext, rule: &str) -> Result<DataFrame> {
@@ -832,7 +861,7 @@ async fn plan_rule(ctx: &SessionContext, rule: &str) -> Result<DataFrame> {
     Ok(df)
 }
 
-const USAGE: &str = "usage: onto serve\n       onto audit <dataset> <tenant> <request-id-or-receipt>\n       onto history <dataset> <tenant> <Object> <key>\n       onto demo\n       onto init <directory> [Object=key ...]\n       onto init postgres://alias --schema NAME [--table NAME ...]\n       onto test\n       onto explain <purpose> <Object.field>\n       onto history <Object> <key>\n       onto policies\n       onto query <purpose> <sql> [justification]\n       onto get <purpose> <Object> <key> [justification]\n       onto act <purpose> <Action> <key> <params-json> <reason>\n       onto mcp <purpose>";
+const USAGE: &str = "usage: onto serve\n       onto approvals list\n       onto approvals <show|approve|reject> <approval-id>\n       onto audit <dataset> <tenant> <request-id-or-receipt-or-approval-id>\n       onto history <dataset> <tenant> <Object> <key>\n       onto demo\n       onto init <directory> [Object=key ...]\n       onto init postgres://alias --schema NAME [--table NAME ...]\n       onto test\n       onto explain <purpose> <Object.field>\n       onto history <Object> <key>\n       onto policies\n       onto query <purpose> <sql> [justification]\n       onto get <purpose> <Object> <key> [justification]\n       onto act <purpose> <Action> <key> <params-json> <reason>\n       onto mcp <purpose>";
 
 #[tokio::main]
 async fn main() -> Result<()> {
@@ -842,6 +871,7 @@ async fn main() -> Result<()> {
         println!("{USAGE}");
         return Ok(());
     }
+    if let ["approvals", args @ ..] = argv.as_slice() { return approvals::cli(args).await; }
     if argv == ["demo"] { return operator::demo().await; }
     // MCP clients launch servers from arbitrary directories; ONTO_DIR points at the ontology.
     if let Ok(dir) = std::env::var("ONTO_DIR") {
@@ -1231,6 +1261,14 @@ mod tests {
         let err = register_source(&SessionContext::new(), "t", &path, false).await.unwrap_err();
         std::fs::remove_dir_all(&dir).unwrap();
         assert!(err.to_string().contains("no part files"), "{err}");
+    }
+
+    #[test]
+    fn local_actions_cannot_request_review() {
+        let yaml = include_str!("../ontology.yaml");
+        let reviewed = yaml.replacen("    set:", "    approval: {when: 'true', purpose: owner, expires_in_seconds: 60}\n    set:", 1);
+        assert!(load(&reviewed).err().unwrap().to_string().contains("approval requires shared mode"));
+        assert!(load(&yaml.replacen("    set:", "    approval: null\n    set:", 1)).is_err());
     }
 
     #[test]

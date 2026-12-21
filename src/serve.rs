@@ -97,6 +97,9 @@ pub async fn validate_source(o: &Ontology, name: &str, ob: &Object) -> Result<Da
     let rules = new_ctx();
     rules.register_table("proposed", df.clone().into_view())?;
     for action in o.actions.values().filter(|a| a.on == name) {
+        if let Some(policy) = &action.approval {
+            approvals::plan_condition(&rules, &policy.when).await?;
+        }
         for rule in &action.rules {
             plan_rule(&rules, rule).await?;
         }
@@ -111,12 +114,14 @@ struct Service {
     client_id: String,
     secret: String,
     revision: String,
+    generation: String,
     sessions: Mutex<BTreeMap<String, (Assignment, Instant)>>,
 }
 
 impl Service {
     async fn load_revision() -> Result<Self> {
-        let o = load(&std::fs::read_to_string("ontology.yaml")?)?;
+        let config = std::fs::read_to_string("ontology.yaml")?;
+        let o = load(&config)?;
         o.security.as_ref().ok_or("serve requires security")?;
         let mut builder = reqwest::Client::builder()
             .https_only(true)
@@ -131,18 +136,22 @@ impl Service {
             return Err("missing introspection credentials".into());
         }
         build_objects(&o, None, &mut BTreeMap::new()).await?;
+        let client = builder.build()?;
+        let revision = Uuid::new_v4().to_string();
+        let (db, generation) = security::database(&config, &revision).await?;
         Ok(Self {
             ontology: Arc::new(o),
-            db: security::database().await?,
-            client: builder.build()?,
+            db,
+            generation,
+            client,
             client_id,
             secret,
-            revision: Uuid::new_v4().to_string(),
+            revision,
             sessions: Mutex::new(BTreeMap::new()),
         })
     }
 
-    async fn authenticate(&self, req: &HttpRequest<Incoming>) -> std::result::Result<Assignment, Status> {
+    async fn authenticate(&self, req: &HttpRequest<Incoming>) -> std::result::Result<(Assignment, bool), Status> {
         let sec = self.ontology.security.as_ref().unwrap();
         let headers = req.headers();
         if headers.get_all("authorization").iter().count() != 1 {
@@ -178,13 +187,15 @@ impl Service {
         {
             return Err(Status::UNAUTHORIZED);
         }
-        if !claims["scope"].as_str().is_some_and(|s| s.split_ascii_whitespace().any(|part| part == "onto:use")) {
+        let scopes = claims["scope"].as_str().ok_or(Status::FORBIDDEN)?;
+        if !scopes.split_ascii_whitespace().any(|part| part == "onto:use") {
             return Err(Status::FORBIDDEN);
         }
         sec.assignments
             .iter()
             .find(|a| claims["sub"] == a.subject && claims["client_id"] == a.client_id)
             .cloned()
+            .map(|identity| (identity, scopes.split_ascii_whitespace().any(|s| s == "onto:review")))
             .ok_or(Status::FORBIDDEN)
     }
 
@@ -199,7 +210,8 @@ impl Service {
                 json!({"resource":sec.resource,"authorization_servers":[sec.issuer],"scopes_supported":["onto:use"]}),
             );
         }
-        if path != "/mcp" {
+        let reviewing = path == "/approvals";
+        if !reviewing && path != "/mcp" {
             return reply(Status::NOT_FOUND, Value::Null);
         }
         let mut context = json!({"request_id":Uuid::new_v4().to_string(),"revision":self.revision});
@@ -207,7 +219,7 @@ impl Service {
         let mut recorded = false;
         let mut tool_error = false;
         let result: std::result::Result<Reply, Status> = async {
-            let identity = self.authenticate(&req).await?;
+            let (identity, review_scope) = self.authenticate(&req).await?;
             context["issuer"] = json!(sec.issuer);
             context["dataset"] = json!(sec.dataset);
             context.as_object_mut().unwrap().extend(json!(identity).as_object().unwrap().clone());
@@ -222,6 +234,13 @@ impl Service {
             let sid = h.get("mcp-session-id").and_then(|v| v.to_str().ok()).map(String::from);
             if h.get_all("mcp-session-id").iter().count() != usize::from(sid.is_some()) {
                 return Err(Status::FORBIDDEN);
+            }
+            if reviewing {
+                let eligible = self.ontology.actions.values()
+                    .any(|a| a.approval.as_ref().is_some_and(|r| r.purpose == identity.purpose));
+                if sid.is_some() || !review_scope || !eligible {
+                    return Err(Status::FORBIDDEN);
+                }
             }
             if let Some(id) = &sid {
                 let mut sessions = self.sessions.lock().unwrap();
@@ -251,6 +270,28 @@ impl Service {
                 .map_err(|_| Status::PAYLOAD_TOO_LARGE)?
                 .to_bytes();
             let Unique(rpc) = serde_json::from_slice(&body).map_err(|_| Status::BAD_REQUEST)?;
+            let scope = Arc::new(Scope {
+                snapshot: None,
+                generation: self.generation.clone(),
+                db: self.db.clone(),
+                context: context.clone(),
+                dataset: sec.dataset.clone(),
+                filters: self.ontology.purposes[&identity.purpose].filters.clone(),
+                identity: identity.clone(),
+            });
+            if reviewing {
+                let body = rpc.as_object().ok_or(Status::BAD_REQUEST)?;
+                let op = rpc["operation"].as_str().ok_or(Status::BAD_REQUEST)?;
+                let id = match op {
+                    "list" if body.len() == 1 => "",
+                    "show" | "approve" | "reject" if body.len() == 2 => rpc["approval_id"].as_str().ok_or(Status::BAD_REQUEST)?,
+                    _ => return Err(Status::BAD_REQUEST),
+                };
+                operation = op.to_owned();
+                let data = scope.review(&self.ontology, op, id).await.map_err(|_| Status::SERVICE_UNAVAILABLE)?;
+                recorded = true;
+                return Ok(reply(Status::OK, data.ok_or(Status::NOT_FOUND)?));
+            }
             let method = rpc["method"].as_str().ok_or(Status::BAD_REQUEST)?;
             let id = &rpc["id"];
             if rpc["jsonrpc"] != "2.0" || (!method.starts_with("notifications/") && !id.is_string() && !id.is_i64()) {
@@ -268,14 +309,6 @@ impl Service {
             if method != "initialize" && sid.is_none() {
                 return Err(Status::FORBIDDEN);
             }
-            let scope = Arc::new(Scope {
-                snapshot: None,
-                db: self.db.clone(),
-                context: context.clone(),
-                dataset: sec.dataset.clone(),
-                filters: self.ontology.purposes[&identity.purpose].filters.clone(),
-                identity: identity.clone(),
-            });
             let server = mcp::OntoMcp::shared(self.ontology.clone(), scope.clone());
             let success = |result: Value| reply(Status::OK, json!({"jsonrpc":"2.0","id":id,"result":result}));
             match method {
@@ -335,8 +368,22 @@ impl Service {
                     {
                         return Err(Status::BAD_REQUEST);
                     }
-                    if let Some(action) = name.strip_prefix("act_") {
+                    let structured = |data: Value| {
+                        let error = matches!(data["status"].as_str(), Some("unavailable" | "conflict" | "idempotency_mismatch"));
+                        success(json!({"isError":error,"structuredContent":data,"content":[{"type":"text","text":data.to_string()}]}))
+                    };
+                    if name == "approval_status" {
+                        let approval_id = args["approval_id"].as_str().ok_or(Status::BAD_REQUEST)?;
+                        let data = scope.review(&self.ontology, name, approval_id).await.map_err(|_| Status::SERVICE_UNAVAILABLE)?;
+                        recorded = true;
+                        return Ok(structured(data.unwrap_or_else(|| json!({"status":"unavailable"}))));
+                    }
+                    let preview = name.starts_with("preview_");
+                    if let Some(action) = name.strip_prefix("act_").or_else(|| name.strip_prefix("preview_")) {
                         for field in ["expected_version", "idempotency_key"] {
+                            if preview && field == "idempotency_key" {
+                                continue;
+                            }
                             let value = args[field].as_str().ok_or(Status::BAD_REQUEST)?;
                             let uuid = Uuid::parse_str(value).map_err(|_| Status::BAD_REQUEST)?;
                             if uuid.to_string() != value {
@@ -346,11 +393,9 @@ impl Service {
                         if args["reason"].as_str().is_none_or(|s| s.trim().is_empty()) {
                             return Err(Status::BAD_REQUEST);
                         }
-                        // The transaction owns this decision, including any uncertain commit.
+                        let data = scope.change(&self.ontology, action, args, preview).await.map_err(|_| Status::SERVICE_UNAVAILABLE)?;
                         recorded = true;
-                        let data = scope.change(&self.ontology, action, args).await.map_err(|_| Status::SERVICE_UNAVAILABLE)?;
-                        return Ok(success(json!({"isError":data["status"]!="recorded","structuredContent":data,
-                            "content":[{"type":"text","text":data.to_string()}]})));
+                        return Ok(structured(data));
                     }
                     let mut version = None;
                     let mut reader = server;

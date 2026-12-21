@@ -101,9 +101,15 @@ impl OntoMcp {
                     "required": ["object", "key"]
                 })),
             )
-            .annotate(read_only),
+            .annotate(read_only.clone()),
         ];
-        for (name, a) in self.allowed_actions()? {
+        let actions = self.allowed_actions()?;
+        if actions.iter().any(|(_, a)| a.approval.is_some()) {
+            tools.push(Tool::new("approval_status", "Check a pending submission. Only recorded means the edit committed.",
+                schema(json!({"type":"object","properties":{"approval_id":{"type":"string","format":"uuid"}},"required":["approval_id"]})))
+                .annotate(read_only.clone()));
+        }
+        for (name, a) in actions {
             let mut props = Map::new();
             props.insert("key".into(), json!({ "type": "string", "description": format!("{} key", a.on) }));
             props.insert("reason".into(), json!({ "type": "string", "description": "Why this change is made; stored in the edit log." }));
@@ -116,10 +122,17 @@ impl OntoMcp {
             }
             if self.o.security.is_some() {
                 props.insert("expected_version".into(), json!({"type":"string","format":"uuid","description":"Use onto/recordVersion from get. On conflict reread and reconsider."}));
+                if a.approval.is_some() {
+                    tools.push(Tool::new(format!("preview_{name}"), "Check the proposed change and whether it needs human review.",
+                        schema(json!({"type":"object","properties":props,"required":props.keys().collect::<Vec<_>>()})))
+                        .annotate(read_only.clone()));
+                }
                 props.insert("idempotency_key".into(), json!({"type":"string","format":"uuid","description":"Generate a UUID per intent. Retry unchanged with the same UUID."}));
             }
             let required: Vec<_> = props.keys().cloned().collect();
-            let rules = if self.o.security.is_some() || a.rules.is_empty() { String::new() } else { format!(" Rules: {}.", a.rules.join("; ")) };
+            let rules = if a.approval.is_some() {
+                " Pending means awaiting review. Check approval_status. Only recorded means committed.".into()
+            } else if self.o.security.is_some() || a.rules.is_empty() { String::new() } else { format!(" Rules: {}.", a.rules.join("; ")) };
             tools.push(Tool::new(
                 format!("act_{name}"),
                 format!("Change {} on one {} (recorded in the append-only edit log).{rules}", a.set.join(", "), a.on),
@@ -177,6 +190,7 @@ impl OntoMcp {
             .into_iter()
             .map(|(name, a)| {
                 let mut info = json!({ "on": a.on, "set": a.set });
+                if a.approval.is_some() { info["may_return_pending"] = json!(true); }
                 if self.o.security.is_none() { info["rules"] = json!(a.rules); }
                 (format!("act_{name}"), info)
             })

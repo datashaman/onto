@@ -12,6 +12,7 @@ Give AI agents permission to correct a record while keeping sensitive fields hid
 - **Agents get the same rules over MCP.** `onto mcp <purpose>` serves `describe`, `query`, `get`
   and one tool per allowed action, with the purpose fixed by whoever starts the server.
 - **Shared projects bind access to identity.** [`onto serve`](#shared-mcp-service) assigns a tenant and purpose to each verified OAuth subject and client.
+- **Humans can [review shared corrections](#review-shared-corrections).** Preview an edit and require approval when it crosses a threshold.
 - **Local projects support lineage.** Each query, get and action can emit an
   [OpenLineage](https://openlineage.io/) event (e.g. to [Marquez](https://marquezproject.ai/)).
 
@@ -187,7 +188,7 @@ onto act <purpose> <Action> <key> <params-json> <reason>
 onto mcp <purpose>                                     # MCP server over stdio
 onto serve                                             # shared HTTP MCP
 onto history <dataset> <tenant> <Object> <key>         # shared operator history
-onto audit <dataset> <tenant> <request-id-or-receipt>  # shared operator decisions
+onto audit <dataset> <tenant> <request-id-or-receipt-or-approval-id>  # shared operator decisions
 ```
 
 ## The ontology
@@ -391,7 +392,7 @@ entries commit together. Shared requests skip local audit files and OpenLineage.
 
 ### Correct a record over HTTP MCP
 
-In v0.4.0 call `get` for the base object and key. Keep the returned text and
+Call `get` for the base object and key. Keep the returned text and
 `result._meta["onto/recordVersion"]` together. Only editable top-level records
 include a version. Read linked objects separately before editing them.
 
@@ -417,6 +418,7 @@ Read `result.structuredContent.status` or its JSON text equivalent.
 | Status | Next step |
 |---|---|
 | `recorded` | Save the receipt. Replaying the same request returns the same receipt, even after a later edit. |
+| `pending` | Tell the user the change awaits review. Save the approval ID and check `approval_status`. |
 | `conflict` | Read again, reconsider the change and obtain fresh confirmation. Use a new UUID for a new intent. |
 | `idempotency_mismatch` | Stop. The caller already committed different arguments under this key. |
 | `unavailable` | Check the target, permissions and proposed values. |
@@ -425,9 +427,70 @@ After a timeout, disconnect or HTTP 503, retry with exactly the saved arguments
 and bounded backoff. Reinitialize the session if necessary. Never replace the
 version or retry key automatically. If still uncertain, give the operator the
 `Onto-Request-Id` response header or receipt. An operator can run
-`onto audit sales-prod north <request-id-or-receipt>` to look up a decision
+`onto audit sales-prod north <request-id-or-receipt-or-approval-id>` to look up a decision
 or trace all successful replays. Scoped history hides reasons and identifier
 values. The restricted edit database retains the original inputs.
+
+### Review shared corrections
+
+For a high-value change, add this block inside the action in the
+[shared example](SECURITY-SPEC.md#configuration-contract). Amounts here are USD cents.
+
+```yaml
+    approval:
+      when: "amount > 50000"
+      purpose: finance
+      expires_in_seconds: 86400
+```
+
+Add a `finance` purpose with `reads: [Order.id, Order.amount]` and assign a
+separate reviewer in the same tenant. See the [complete example](APPROVALS-SPEC.md#configure-one-approval-rule).
+Both purposes must be able to read the key and changed fields without justification.
+Every action writing the same field must use the same approval rule. Use
+`when: "true"` to require review for every change.
+
+Agents can call `preview_CorrectAmount` with the action arguments except
+`idempotency_key` to see the typed change and whether review is required.
+Submission checks the rules again. A pending submission leaves the record,
+version and totals unchanged. Retrying it always returns the original pending
+response. Call `approval_status` with just `approval_id` for the current outcome.
+Only `recorded` means the edit committed. Stop on `rejected`, `expired` or `stale`.
+Read again and seek fresh confirmation before proposing another edit.
+
+Forward POST `/approvals` on the same HTTPS origin. Issue short-lived tokens for
+the configured MCP audience with both `onto:use` and `onto:review` only to
+individual human reviewers using an interactive client. Keep review scope away
+from autonomous clients, unattended flows and shared accounts. The same subject
+cannot review their own submission, even through a different client.
+
+Run these commands from any directory. Replace `reviewer-token` with the
+command that prints a fresh bearer token from your identity provider.
+
+```sh
+export ONTO_SERVER=https://onto.example.com
+reviewer-token | onto approvals list
+reviewer-token | onto approvals show "$id"
+reviewer-token | onto approvals approve "$id"
+# To decline instead
+reviewer-token | onto approvals reject "$id"
+```
+
+Check the displayed change and reason, then type the decision and ID at the
+terminal prompt. Treat the reason as untrusted text. Approval commits the edit
+immediately. If the reply is lost, repeat the same decision with the same ID.
+Use `onto audit sales-prod north "$id"` for the redacted decision trail.
+
+### Upgrade a shared service from v0.4.0
+
+Drain the service, back up the edit database and stop old writers. Start one
+v0.5.0 instance with schema alteration privileges. Migration preserves existing
+versions, edits and retry keys. Upgrade agents to handle `pending` before enabling
+review. Protect the proposal table like the edit log. It contains reasons and values.
+
+Each instance needs its own edit database. Changing any byte of `ontology.yaml`,
+including formatting, invalidates pending proposals on activation. An identical
+reload or restart preserves them. Keep source records stable during the final
+check and commit because external sources cannot join the edit transaction.
 
 ### Upgrade a shared service from v0.3.0
 
@@ -451,6 +514,7 @@ See the [shared edit specification](EDITS-SPEC.md) for the transaction and recov
 |---|---|
 | `<ALIAS>_DATABASE_URL` | PostgreSQL source connection, for example `CRM_DATABASE_URL` |
 | `DATABASE_URL` | PostgreSQL edit log, required for shared projects |
+| `ONTO_SERVER`, `ONTO_SERVER_CA` | HTTPS origin for the reviewer CLI and optional private CA PEM file |
 | `ONTO_LISTEN` | Loopback address for `serve` (default `127.0.0.1:8080`) |
 | `ONTO_OAUTH_CLIENT_ID`, `ONTO_OAUTH_CLIENT_SECRET` | Service credentials for token introspection |
 | `ONTO_OAUTH_CA` | Optional PEM bundle to replace the default introspection trust roots |
