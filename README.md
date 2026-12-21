@@ -65,7 +65,9 @@ onto serve --local
 
 Open the printed **Explorer** URL. Open the private file named in the
 printed `cat` command and paste its contents into **Access token**.
-Connect, select **Listing**, enter **1** and choose **Get record**.
+Connect, select **Listing**, choose **Browse records** and open key **1**.
+The index shows ten records per page with up to three preview fields.
+You can also enter a known key and choose **Get record**.
 Look for price `120000` and agent **Ana Pop**. The phone is hidden even
 with a justification. Switch to **SQL query** to run the suggested read or try
 

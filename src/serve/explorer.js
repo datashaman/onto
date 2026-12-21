@@ -38,7 +38,81 @@ async function call(name, args) {
   return result.content[0].text;
 }
 
+function clearRecords() {
+  el("records").hidden = true;
+  text("rows", "");
+  text("range", "");
+  el("browse").disabled = false;
+}
+
+async function browse(offset) {
+  clearRead();
+  const current = attempt;
+  const {key, table, fields} = catalog[object.value];
+  const reason = el("reason").value.trim();
+  if (key && fields[key] === "needs justification" && !reason) {
+    text("status", "Enter a justification to browse these keys.");
+    el("reason").focus();
+    return;
+  }
+  const columns = Object.keys(fields).filter(name => name !== key && fields[name] === "readable").slice(0, 3);
+  if (key) columns.unshift(key);
+  if (!columns.length) {
+    text("status", "Use SQL with a justification to read these fields.");
+    return;
+  }
+  const quote = name => '"' + name.replaceAll('"', '""') + '"';
+  const projection = columns.map((name, i) => 'CAST(' + quote(name) + ' AS VARCHAR) AS c' + i);
+  const sql = 'SELECT ' + projection.join(", ") + ' FROM ' + quote(table) + ' ORDER BY ' +
+    columns.map(name => quote(table) + "." + quote(name)).join(", ") + ' LIMIT 11 OFFSET ' + offset;
+  el("browse").disabled = true;
+  text("result", "Loading records…");
+  try {
+    const rows = JSON.parse(await call("query", {sql, format:"json", justification:reason}));
+    if (current !== attempt) return;
+    text("result", rows.length ? (key ? "Choose a key to open a record." : "No visible key for this object.") : "No rows returned.");
+    if (!rows.length && !offset) return;
+    const grid = add("rows", "table", "");
+    const header = grid.createTHead().insertRow();
+    for (const name of columns) {
+      const th = document.createElement("th");
+      th.textContent = name;
+      header.append(th);
+    }
+    const body = grid.createTBody();
+    for (const row of rows.slice(0, 10)) {
+      const tr = body.insertRow();
+      for (const [i, name] of columns.entries()) {
+        const cell = tr.insertCell();
+        const value = row["c" + i];
+        if (name !== key || !value) { cell.textContent = value ?? "NULL"; continue; }
+        const button = document.createElement("button");
+        button.textContent = value;
+        button.onclick = () => {
+          el("key").value = value;
+          el("read").requestSubmit();
+          el("result").focus();
+        };
+        cell.append(button);
+      }
+    }
+    el("records").hidden = false;
+    text("range", rows.length ? (offset + 1) + "–" + (offset + Math.min(rows.length, 10)) : "No rows");
+    el("prev").disabled = !offset;
+    el("next").disabled = rows.length <= 10;
+    el("prev").onclick = () => browse(offset - 10);
+    el("next").onclick = () => browse(offset + 10);
+    grid.querySelector("button")?.focus();
+  } catch (error) {
+    if (current === attempt) { clearRecords(); text("result", "No result."); failure(error); }
+  } finally { if (current === attempt) el("browse").disabled = false; }
+}
+
+el("browse").onclick = () => browse(0);
+el("reason").oninput = clearRead;
+
 function clearRead() {
+  clearRecords();
   attempt++;
   text("status", "");
   text("result", "Run a read to see the result.");
@@ -48,6 +122,7 @@ function clearRead() {
 function chooseMode() {
   clearRead();
   const lookup = mode.value === "get";
+  el("browse").hidden = !lookup && !!catalog[object.value].key;
   el("lookup").hidden = el("sql").required = !lookup;
   el("editor").hidden = el("key").required = lookup;
   text("run", lookup ? "Get record" : "Run query");
@@ -140,6 +215,7 @@ object.onchange = selectObject;
 mode.onchange = chooseMode;
 el("read").onsubmit = async event => {
   event.preventDefault();
+  el("browse").disabled = false;
   const current = ++attempt;
   const lookup = mode.value === "get";
   const args = lookup ? {object:object.value, key:el("key").value} : {sql:el("sql").value};
@@ -151,7 +227,7 @@ el("read").onsubmit = async event => {
     const value = await call(lookup ? "get" : "query", args);
     if (current === attempt) text("result", value.trim() ? value : "No rows returned.");
   } catch (error) {
-    if (current === attempt) { text("result", "No result."); failure(error); }
+    if (current === attempt) { clearRecords(); text("result", "No result."); failure(error); }
   } finally { if (current === attempt) el("run").disabled = false; }
 };
 

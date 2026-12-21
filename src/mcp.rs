@@ -81,6 +81,7 @@ impl OntoMcp {
                     "type": "object",
                     "properties": {
                         "sql": { "type": "string" },
+                        "format": { "type": "string", "enum": ["table", "json"], "description": "Default table. JSON returns an array of rows with null fields omitted." },
                         "justification": { "type": "string", "description": "Why identifier fields are needed. Leave out unless required." }
                     },
                     "required": ["sql"]
@@ -219,6 +220,9 @@ impl OntoMcp {
             }
             "query" => {
                 let out = query(&self.o, &self.pool, &self.user, &self.purpose, text("justification"), text("sql")).await?;
+                if text("format") == "json" {
+                    return Ok(String::from_utf8(json_rows(&out)?)?);
+                }
                 if self.o.security.is_none() && serve::limits::active() && out.iter().all(|batch| batch.num_rows() == 0) {
                     return Ok("No rows returned.".into());
                 }

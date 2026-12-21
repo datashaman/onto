@@ -174,6 +174,10 @@ def exercise(binary, project):
         assert json.loads(row["content"][0]["text"])["agent"]["name"] == "Ana Pop"
         assert call("query", sql="SELECT * FROM listing")["_meta"]["onto/limit"] == "result_rows"
         assert call("query", sql="SELECT price FROM listing LIMIT 0")["content"][0]["text"] == "No rows returned."
+        page = 'SELECT CAST("listing_id" AS VARCHAR) AS c0 FROM "listing" ORDER BY "listing"."listing_id" LIMIT 11'
+        assert json.loads(call("query", sql=page + " OFFSET 1", format="json")["content"][0]["text"]) == [{"c0": "2"}]
+        assert json.loads(call("query", sql=page + " OFFSET 2", format="json")["content"][0]["text"]) == []
+        assert call("query", sql=page, format="json")["_meta"]["onto/limit"] == "result_rows"
         assert call("query", sql="EXPLAIN SELECT * FROM listing")["isError"]
         call("act_CorrectPrice", 403)
         proc.send_signal(signal.SIGHUP)

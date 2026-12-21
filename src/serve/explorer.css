@@ -42,3 +42,12 @@ dd {font-size:13px;margin:0 0 9px}
 #actions h2 {margin-top:0}
 pre {overflow:auto;color:#dcf6e3;background:#16372f;border-radius:10px;padding:20px;min-height:110px;max-height:55vh}
 @media(max-width:680px){#layout {grid-template-columns:1fr}#endpoint {margin:0}#login {margin-top:2vh}header span {font-size:14px}}
+#browse {margin:16px 6px 0 0}
+#rows {overflow:auto;margin-bottom:12px}
+table {width:100%;border-collapse:collapse;text-align:left;font-size:14px}
+th,td {border-bottom:1px solid #d8dfda;padding:8px;overflow-wrap:anywhere}
+th {background:#f5f6f1}
+td button {padding:4px 10px;color:#176149;overflow-wrap:anywhere}
+#records .bar {justify-content:space-between;font-size:14px}
+#records button {margin:0}
+#records button:disabled {cursor:default}

@@ -41,8 +41,14 @@
 <label id="lookup"><span id="keylabel">Record key</span><input id="key" placeholder="Enter a key" required></label>
 <label id="editor" hidden>Read-only SQL<textarea id="sql" rows="5" spellcheck="false"></textarea></label>
 <label id="why" hidden>Justification for identifier access (optional)<input id="reason"></label>
+<button type="button" id="browse">Browse records</button>
 <button id="run" class="primary">Get record</button>
 </form>
+<section id="records" hidden>
+<h2>Records</h2>
+<div id="rows"></div>
+<div class="bar"><button id="prev">Previous</button><span id="range" role="status"></span><button id="next">Next</button></div>
+</section>
 <h2>Result</h2>
 <pre id="result" tabindex="0" aria-live="polite"></pre>
 <p>Record lookups omit hidden fields. SQL shows masked values and NULL as blank cells.</p>

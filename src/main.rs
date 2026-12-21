@@ -703,11 +703,15 @@ async fn row(ctx: &SessionContext, table: &str, field: &str, value: &str) -> Res
         1 => {}
         n => return Err(format!("{n} {table} rows have {field} = {value:?}").into()),
     }
+    let rows: Vec<Map<String, Value>> = serde_json::from_slice(&json_rows(&batches)?)?;
+    Ok(rows.into_iter().next())
+}
+
+fn json_rows(batches: &[RecordBatch]) -> Result<Vec<u8>> {
     let mut w = datafusion::arrow::json::ArrayWriter::new(Vec::new());
     w.write_batches(&batches.iter().collect::<Vec<_>>())?;
     w.finish()?;
-    let rows: Vec<Map<String, Value>> = serde_json::from_slice(&w.into_inner())?;
-    Ok(rows.into_iter().next())
+    Ok(w.into_inner())
 }
 
 /// One object by key, with each link followed one step (nested under the link's name). A link
