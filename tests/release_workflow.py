@@ -24,13 +24,19 @@ class ReleaseTests(unittest.TestCase):
         api.side_effect = responses.__getitem__
         self.assertEqual(release.lookup("abc"), "42")
         self.assertEqual(release.lookup("def"), "")
-        for key, invalid in (("head_branch", "other"), ("event", "pull_request"), ("conclusion", "failure")):
+        for key, invalid in (("head_branch", "other"), ("event", "pull_request")):
             with patch.dict(run, {key: invalid}):
                 self.assertEqual(release.lookup("abc"), "")
+        for conclusion in ("failure", "cancelled", "timed_out"):
+            with patch.dict(run, conclusion=conclusion), self.assertRaisesRegex(RuntimeError, f"42.*{conclusion}"):
+                release.lookup("abc")
         with patch.dict(run, status="in_progress"), patch("subprocess.run") as wait:
             responses["actions/runs/42"] = dict(conclusion="success")
             self.assertEqual(release.lookup("abc"), "42")
             wait.assert_called_once()
+            responses["actions/runs/42"] = dict(conclusion="failure")
+            with self.assertRaisesRegex(RuntimeError, "42.*failure"):
+                release.lookup("abc")
         artifacts[0]["expired"] = True
         self.assertEqual(release.lookup("abc"), "")
         artifacts.pop(0)

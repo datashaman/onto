@@ -38,7 +38,7 @@ def lookup(sha):
             subprocess.run(["gh", "run", "watch", run_id, "--interval", "30", "--compact"], check=True)
             run = api(f"actions/runs/{run_id}")
         if run["conclusion"] != "success":
-            continue
+            raise RuntimeError(f"Main CI run {run_id} ended with {run['conclusion']}. Resolve it before retrying Release.")
         artifacts = api(f"actions/runs/{run_id}/artifacts")["artifacts"]
         available = {a["name"] for a in artifacts if not a["expired"]}
         if all(f"onto-{p}" in available for p in PLATFORMS):

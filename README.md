@@ -557,9 +557,11 @@ GitHub Actions runs three workflows. Only Release can publish.
    published digests. Rerun failed jobs to resume an interrupted upload or tap
    update. Investigate any digest mismatch before retrying.
 
-Tags must point to a commit on `main`. A tag waits for an active push build of
-the same commit. If the build failed or artifacts are missing or expired,
-Release runs CI on the tag before rebuilding both platforms. Only a successful exact-commit match can skip compilation.
+Tags must point to a commit on `main`. Release waits for the matching push CI
+run, including both platform builds. If that run fails, times out or is
+cancelled, Release stops. Resolve the failure and rerun CI successfully before
+retrying Release. If no matching run exists or its artifacts are missing or
+expired, Release runs CI on the tag before rebuilding both platforms.
 
 The `homebrew` GitHub environment allows `v*` tags only. Its
 `HOMEBREW_DEPLOY_KEY` secret holds the private half of a write deploy key
