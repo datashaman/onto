@@ -29,13 +29,22 @@ pub fn required_if_present<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>
 }
 
 pub fn validate(o: &Ontology) -> Result<()> {
-    for a in o.actions.values() {
+    for (name, a) in &o.actions {
+        if a.execute.is_some()
+            && (a.approval.as_ref().is_none_or(|p| p.purpose != "finance")
+                || a.set != ["amount", "currency"]
+                || !o.objects[&a.on].properties.contains_key("refunded")
+                || o.actions.iter().any(|(other, b)| b.on == a.on && other != name))
+        {
+            return Err("sandbox refunds require finance approval, amount, currency, refunded and a dedicated object".into());
+        }
         let Some(policy) = &a.approval else { continue };
         if o.security.is_none() || !o.purposes.contains_key(&policy.purpose) {
             return Err("approval requires shared mode and a known review purpose".into());
         }
         let ob = &o.objects[&a.on];
-        for field in a.set.iter().chain([&ob.key]) {
+        let extra = a.execute.as_ref().map(|_| "refunded");
+        for field in a.set.iter().map(String::as_str).chain([ob.key.as_str()]).chain(extra) {
             for purpose in a.purposes.iter().chain([&policy.purpose]) {
                 if ob.properties[field].tags.iter().any(|t| t == "identifier")
                     || !allowed(o, None, "operator", "read", uid("Field", &format!("{}.{field}", a.on))?, purpose, "")?
@@ -119,6 +128,7 @@ type Edits = Vec<(String, String, String)>;
 
 #[derive(Clone)]
 pub struct Scope {
+    pub stripe: Option<Arc<refunds::Stripe>>,
     pub generation: String,
     pub snapshot: Option<BTreeMap<String, Edits>>,
     pub db: PgPool,
@@ -219,7 +229,19 @@ pub async fn audit(
     let mut context = context.clone();
     context["decision"] = json!(if matches!(
         outcome,
-        "allowed" | "recorded" | "replayed" | "pending" | "preview" | "rejected" | "expired" | "stale"
+        "authorized"
+            | "refunded"
+            | "pending_reconciliation"
+            | "requires_action"
+            | "canceled"
+            | "allowed"
+            | "recorded"
+            | "replayed"
+            | "pending"
+            | "preview"
+            | "rejected"
+            | "expired"
+            | "stale"
     ) {
         "allowed"
     } else {
@@ -310,6 +332,7 @@ fn public_context(context: &mut Value) {
                     | "purpose"
                     | "decision"
                     | "approval_id"
+                    | "provider_ref"
                     | "receipt"
             )
         });

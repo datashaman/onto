@@ -46,6 +46,7 @@ mod storage;
 mod security;
 mod serve;
 mod approvals;
+mod refunds;
 
 // Send + Sync so futures can run on the MCP server's multi-threaded runtime.
 type Result<T> = std::result::Result<T, Box<dyn Error + Send + Sync>>;
@@ -173,6 +174,14 @@ struct Action {
     purposes: Vec<String>,
     #[serde(default, deserialize_with = "security::required_if_present")]
     approval: Option<Approval>,
+    #[serde(default, deserialize_with = "security::required_if_present")]
+    execute: Option<Execution>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Execution {
+    StripeTestRefund,
 }
 
 #[derive(Deserialize, PartialEq)]
@@ -799,6 +808,10 @@ async fn unique_row(source: DataFrame, ob: &Object, key: &str) -> Result<Option<
 }
 
 async fn validate_row(a: &Action, batch: RecordBatch, params: &Map<String, Value>) -> Result<Validation> {
+    let refund = a.execute.is_some();
+    if refund && !refunds::valid_amount(&batch, params)? {
+        return Ok(Validation::Rejected("invalid sandbox refund".into()));
+    }
     // The proposed object: current row with the parameters swapped in, typed like the source.
     let mut before = Map::new();
     let mut after = Map::new();
@@ -829,6 +842,9 @@ async fn validate_row(a: &Action, batch: RecordBatch, params: &Map<String, Value
             None => proposed.push(Expr::Column(Column::from_name(name))),
         }
     }
+    if refund {
+        before.insert("refunded".into(), refunds::value(&batch, "refunded")?);
+    }
     let ctx = new_ctx();
     ctx.register_table("proposed", ctx.read_batch(batch)?.select(proposed)?.into_view())?;
     for rule in &a.rules {
@@ -841,7 +857,8 @@ async fn validate_row(a: &Action, batch: RecordBatch, params: &Map<String, Value
         Some(policy) => evaluate_rule(approvals::plan_condition(&ctx, &policy.when).await?, &policy.when).await?.ok_or("NULL approval condition")?,
         None => false,
     };
-    Ok(Validation::Accepted(before, after, review))
+    let mandatory = refund && params["amount"].as_i64().is_some_and(|n| n > 50000);
+    Ok(Validation::Accepted(before, after, review || mandatory))
 }
 
 async fn evaluate_rule(plan: DataFrame, rule: &str) -> Result<Option<bool>> {
@@ -861,7 +878,7 @@ async fn plan_rule(ctx: &SessionContext, rule: &str) -> Result<DataFrame> {
     Ok(df)
 }
 
-const USAGE: &str = "usage: onto serve\n       onto approvals list\n       onto approvals <show|approve|reject> <approval-id>\n       onto audit <dataset> <tenant> <request-id-or-receipt-or-approval-id>\n       onto history <dataset> <tenant> <Object> <key>\n       onto demo\n       onto init <directory> [Object=key ...]\n       onto init postgres://alias --schema NAME [--table NAME ...]\n       onto test\n       onto explain <purpose> <Object.field>\n       onto history <Object> <key>\n       onto policies\n       onto query <purpose> <sql> [justification]\n       onto get <purpose> <Object> <key> [justification]\n       onto act <purpose> <Action> <key> <params-json> <reason>\n       onto mcp <purpose>";
+const USAGE: &str = "usage: onto serve\n       onto approvals <list|unsettled>\n       onto approvals <show|approve|reject|reconcile|cancel> <approval-id>\n       onto audit <dataset> <tenant> <request-id-or-receipt-or-approval-id>\n       onto history <dataset> <tenant> <Object> <key>\n       onto demo\n       onto init <directory> [Object=key ...]\n       onto init postgres://alias --schema NAME [--table NAME ...]\n       onto test\n       onto explain <purpose> <Object.field>\n       onto history <Object> <key>\n       onto policies\n       onto query <purpose> <sql> [justification]\n       onto get <purpose> <Object> <key> [justification]\n       onto act <purpose> <Action> <key> <params-json> <reason>\n       onto mcp <purpose>";
 
 #[tokio::main]
 async fn main() -> Result<()> {

@@ -97,6 +97,13 @@ pub async fn validate_source(o: &Ontology, name: &str, ob: &Object) -> Result<Da
     let rules = new_ctx();
     rules.register_table("proposed", df.clone().into_view())?;
     for action in o.actions.values().filter(|a| a.on == name) {
+        if action.execute.is_some() {
+            let ty = |name: &str| df.schema().field_with_unqualified_name(name).map(|f|f.data_type());
+            if !ty(&ob.key)?.is_string() || !ty("currency")?.is_string()
+                || !ty("amount")?.is_signed_integer() || !ty("refunded")?.is_signed_integer() {
+                return Err("invalid sandbox charge schema".into());
+            }
+        }
         if let Some(policy) = &action.approval {
             approvals::plan_condition(&rules, &policy.when).await?;
         }
@@ -115,6 +122,7 @@ struct Service {
     secret: String,
     revision: String,
     generation: String,
+    stripe: Option<Arc<refunds::Stripe>>,
     sessions: Mutex<BTreeMap<String, (Assignment, Instant)>>,
 }
 
@@ -138,11 +146,13 @@ impl Service {
         build_objects(&o, None, &mut BTreeMap::new()).await?;
         let client = builder.build()?;
         let revision = Uuid::new_v4().to_string();
+        let stripe = o.actions.values().any(|a|a.execute.is_some()).then(refunds::Stripe::load).transpose()?.map(Arc::new);
         let (db, generation) = security::database(&config, &revision).await?;
         Ok(Self {
             ontology: Arc::new(o),
             db,
             generation,
+            stripe,
             client,
             client_id,
             secret,
@@ -273,6 +283,7 @@ impl Service {
             let scope = Arc::new(Scope {
                 snapshot: None,
                 generation: self.generation.clone(),
+                stripe: self.stripe.clone(),
                 db: self.db.clone(),
                 context: context.clone(),
                 dataset: sec.dataset.clone(),
@@ -283,8 +294,8 @@ impl Service {
                 let body = rpc.as_object().ok_or(Status::BAD_REQUEST)?;
                 let op = rpc["operation"].as_str().ok_or(Status::BAD_REQUEST)?;
                 let id = match op {
-                    "list" if body.len() == 1 => "",
-                    "show" | "approve" | "reject" if body.len() == 2 => rpc["approval_id"].as_str().ok_or(Status::BAD_REQUEST)?,
+                    "list" | "unsettled" if body.len() == 1 => "",
+                    "show" | "approve" | "reject" | "reconcile" | "cancel" if body.len() == 2 => rpc["approval_id"].as_str().ok_or(Status::BAD_REQUEST)?,
                     _ => return Err(Status::BAD_REQUEST),
                 };
                 operation = op.to_owned();

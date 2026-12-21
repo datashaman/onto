@@ -13,6 +13,7 @@ Give AI agents permission to correct a record while keeping sensitive fields hid
   and one tool per allowed action, with the purpose fixed by whoever starts the server.
 - **Shared projects bind access to identity.** [`onto serve`](#shared-mcp-service) assigns a tenant and purpose to each verified OAuth subject and client.
 - **Humans can [review shared corrections](#review-shared-corrections).** Preview an edit and require approval when it crosses a threshold.
+- **Agents can [request sandbox refunds](#refund-a-stripe-test-charge).** Finance reviews high-value requests and reconciles uncertain results.
 - **Local projects support lineage.** Each query, get and action can emit an
   [OpenLineage](https://openlineage.io/) event (e.g. to [Marquez](https://marquezproject.ai/)).
 
@@ -187,6 +188,8 @@ onto get <purpose> <Object> <key> [justification]      # one object, links follo
 onto act <purpose> <Action> <key> <params-json> <reason>
 onto mcp <purpose>                                     # MCP server over stdio
 onto serve                                             # shared HTTP MCP
+onto approvals <list|unsettled>
+onto approvals <show|approve|reject|reconcile|cancel> <approval-id>
 onto history <dataset> <tenant> <Object> <key>         # shared operator history
 onto audit <dataset> <tenant> <request-id-or-receipt-or-approval-id>  # shared operator decisions
 ```
@@ -480,10 +483,66 @@ terminal prompt. Treat the reason as untrusted text. Approval commits the edit
 immediately. If the reply is lost, repeat the same decision with the same ID.
 Use `onto audit sales-prod north "$id"` for the redacted decision trail.
 
+### Refund a Stripe test charge
+
+In v0.6.0 a shared action can send a USD refund to a Stripe sandbox. Start
+with the [sandbox project and request example](EXECUTION-SPEC.md#configure-a-sandbox).
+Keep the source read-only. Onto records the provider decision separately from
+local edits.
+
+1. Drain old writers and back up the edit database. Start one upgraded instance
+   to migrate existing approvals. Projects without refund actions need no
+   provider credentials.
+2. Use one dedicated Stripe sandbox. Set `ONTO_STRIPE_TEST_KEY` on the server
+   with access to read charges and list, retrieve, create and cancel test
+   refunds. Keep credentials out of YAML and agent sessions.
+   Leave the account unchanged while a request is outstanding.
+3. Set trusted `onto_dataset` and `onto_tenant` metadata on each test charge.
+   Mirror the Stripe charge ID, captured cents, lowercase currency and refunded
+   cents into the source. The sample uses this PostgreSQL table.
+
+   ```sql
+   CREATE TABLE charges (
+     tenant_id text NOT NULL, id text PRIMARY KEY,
+     amount bigint NOT NULL, currency text NOT NULL, refunded bigint NOT NULL
+   );
+   ```
+
+4. Read the charge with `get`, preview with `preview_Refund`, then call
+   `act_Refund` with a fresh retry key. Specify the requested cents in `amount`
+   and use `currency: usd`. Above 50,000 cents, a separate finance reviewer
+   must approve. Finance can require review below that threshold too.
+5. Keep the returned `approval_id` and check `approval_status`. **Only
+   `refunded` confirms a refund.** Refresh the source from Stripe before
+   requesting another partial refund. Use `onto audit refunds north "$id"`
+   to trace the request and provider reference.
+
+If a reply is lost, retry the identical request. Never substitute a new key.
+Finance can inspect outstanding requests using the same reviewer credentials
+and terminal as for shared edits.
+
+```sh
+reviewer-token | onto approvals unsettled
+reviewer-token | onto approvals show "$id"
+reviewer-token | onto approvals reconcile "$id"
+```
+
+Reconciliation can send the original request again after a complete negative
+lookup, subject to current authorization, the original deadline and a 23-hour
+retry limit. An incomplete search, including a charge with more than 100
+refunds, requires operator investigation. There is no background polling.
+Leave uncertain requests reserved and investigate in the sandbox before
+taking further action.
+
+For a refund in `requires_action`, finance can run
+`reviewer-token | onto approvals cancel "$id"` and confirm the ID. A completed
+refund cannot be reversed by this command. Treat `failed`, `canceled`,
+`rejected`, `expired` and `stale` as stop conditions.
+
 ### Upgrade a shared service from v0.4.0
 
 Drain the service, back up the edit database and stop old writers. Start one
-v0.5.0 instance with schema alteration privileges. Migration preserves existing
+upgraded instance with schema alteration privileges. Migration preserves existing
 versions, edits and retry keys. Upgrade agents to handle `pending` before enabling
 review. Protect the proposal table like the edit log. It contains reasons and values.
 
@@ -505,7 +564,7 @@ the edit store transactionally. Existing edits keep their order and acquire
 versions on first authorized read. Pre-upgrade requests have no retry bindings.
 Keep old writers offline and reconcile new edits before restoring any backup.
 
-Versions cover Onto corrections only. Keep source records stable during edits.
+Versions track Onto corrections and confirmed sandbox refunds. Keep source records stable during execution.
 See the [shared edit specification](EDITS-SPEC.md) for the transaction and recovery rules.
 
 ## Configuration
@@ -514,6 +573,7 @@ See the [shared edit specification](EDITS-SPEC.md) for the transaction and recov
 |---|---|
 | `<ALIAS>_DATABASE_URL` | PostgreSQL source connection, for example `CRM_DATABASE_URL` |
 | `DATABASE_URL` | PostgreSQL edit log, required for shared projects |
+| `ONTO_STRIPE_TEST_KEY` | Server-only Stripe test key for sandbox refund actions |
 | `ONTO_SERVER`, `ONTO_SERVER_CA` | HTTPS origin for the reviewer CLI and optional private CA PEM file |
 | `ONTO_LISTEN` | Loopback address for `serve` (default `127.0.0.1:8080`) |
 | `ONTO_OAUTH_CLIENT_ID`, `ONTO_OAUTH_CLIENT_SECRET` | Service credentials for token introspection |
@@ -528,7 +588,8 @@ in the ontology folder, including identifiers used in filters and linked objects
 ## Release checks
 
 `python3 tests/shared.py target/debug/onto` runs the two-tenant HTTP suite
-with a temporary HTTPS issuer and PostgreSQL cluster. Put OpenSSL 3 and
+with a temporary HTTPS issuer, a local Stripe API fixture and a PostgreSQL cluster.
+It requires no Stripe account or network access outside loopback. Put OpenSSL 3 and
 PostgreSQL server tools on PATH and run as a non-root user.
 
 `python3 tests/release.py target/debug/onto` exercises the CLI and real stdio MCP
@@ -549,7 +610,7 @@ GitHub Actions runs three workflows. Only Release can publish.
 1. Merge the version change in `Cargo.toml` and `Cargo.lock` into `main`.
 2. Wait for a green **CI** run including both **Build** jobs for that commit. Push an
    annotated stable tag matching the package version, for example
-   `git tag -a v0.5.0 <commit> -m "Onto v0.5.0"` followed by `git push origin v0.5.0`.
+   `git tag -a v0.6.0 <commit> -m "Onto v0.6.0"` followed by `git push origin v0.6.0`.
    **Pushing the tag publishes publicly and updates Homebrew.**
 3. Check the GitHub release and the `homebrew` job. The workflow verifies both
    archive checksums and all four uploaded digests before publishing. It then

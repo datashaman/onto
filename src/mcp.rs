@@ -105,7 +105,7 @@ impl OntoMcp {
         ];
         let actions = self.allowed_actions()?;
         if actions.iter().any(|(_, a)| a.approval.is_some()) {
-            tools.push(Tool::new("approval_status", "Check a pending submission. Only recorded means the edit committed.",
+            tools.push(Tool::new("approval_status", "Check a submission. Only recorded confirms an edit. Only refunded confirms a sandbox refund.",
                 schema(json!({"type":"object","properties":{"approval_id":{"type":"string","format":"uuid"}},"required":["approval_id"]})))
                 .annotate(read_only.clone()));
         }
@@ -120,6 +120,10 @@ impl OntoMcp {
                 }
                 props.insert(field.clone(), p);
             }
+            if a.execute.is_some() {
+                props.insert("amount".into(), json!({"type":"integer","minimum":1,"description":"Refund amount in USD cents"}));
+                props.insert("currency".into(), json!({"type":"string","enum":["usd"]}));
+            }
             if self.o.security.is_some() {
                 props.insert("expected_version".into(), json!({"type":"string","format":"uuid","description":"Use onto/recordVersion from get. On conflict reread and reconsider."}));
                 if a.approval.is_some() {
@@ -133,14 +137,19 @@ impl OntoMcp {
             let rules = if a.approval.is_some() {
                 " Pending means awaiting review. Check approval_status. Only recorded means committed.".into()
             } else if self.o.security.is_some() || a.rules.is_empty() { String::new() } else { format!(" Rules: {}.", a.rules.join("; ")) };
+            let description = if a.execute.is_some() {
+                "Refund a Stripe test charge. Pending awaits finance. Check approval_status. Only refunded confirms success. Escalate pending_reconciliation or requires_action to finance. Never retry with a new key.".into()
+            } else {
+                format!("Change {} on one {} (recorded in the append-only edit log).{rules}", a.set.join(", "), a.on)
+            };
             tools.push(Tool::new(
                 format!("act_{name}"),
-                format!("Change {} on one {} (recorded in the append-only edit log).{rules}", a.set.join(", "), a.on),
+                description,
                 schema(json!({ "type": "object", "properties": props, "required": required })),
             )
             // Destructive: the current value is replaced. The old one stays in the edit log, but
             // clients should still ask before an agent changes live data.
-            .annotate(ToolAnnotations::new().read_only(false).destructive(true).idempotent(false).open_world(false)));
+            .annotate(ToolAnnotations::new().read_only(false).destructive(true).idempotent(false).open_world(a.execute.is_some())));
         }
         Ok(tools)
     }
@@ -190,6 +199,7 @@ impl OntoMcp {
             .into_iter()
             .map(|(name, a)| {
                 let mut info = json!({ "on": a.on, "set": a.set });
+                if a.execute.is_some() { info["execute"] = json!("stripe_test_refund"); }
                 if a.approval.is_some() { info["may_return_pending"] = json!(true); }
                 if self.o.security.is_none() { info["rules"] = json!(a.rules); }
                 (format!("act_{name}"), info)

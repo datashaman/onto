@@ -725,7 +725,16 @@ objects:""",
     assert read("alice", alice) == (initial, v)
     assert send("alice", alice, args | dict(amount=100))[0]["status"] == "idempotency_mismatch"
     stop()
+    # Restore v0.5's populated approval table, then migrate twice without losing a pending decision.
+    sql(
+        """DROP INDEX onto_outstanding_charge;
+        ALTER TABLE onto_approvals DROP CONSTRAINT onto_execution_status,
+        DROP COLUMN provider_key, DROP COLUMN provider_ref, DROP COLUMN requires_review,
+        ADD CHECK(status IN ('pending','recorded','rejected','expired','stale'))""",
+        "log",
+    )
     start()
+    reload_policy(policy)
     alice = request("alice")
 
     def status(i):
@@ -894,6 +903,338 @@ objects:""",
     print("approvals passed")
 
 
+class Stripe(BaseHTTPRequestHandler):
+    charges = {}
+    refunds = {}
+    attempts = []
+    modes = {}
+    gets = []
+
+    def log_message(self, *args):
+        pass
+
+    def reply(self, data, status=200):
+        raw = json.dumps(data).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def auth(self):
+        assert self.headers["Authorization"] == "Bearer sk_test_ontoFixture"
+        assert "Mcp-Session-Id" not in self.headers
+
+    def do_GET(self):
+        self.auth()
+        self.gets.append(self.path)
+        assert "Idempotency-Key" not in self.headers
+        if self.path.startswith("/v1/charges/"):
+            self.reply(self.charges[self.path.split("/")[-1]])
+        elif self.path.startswith("/v1/refunds?"):
+            q = parse_qs(self.path.split("?")[1])
+            assert set(q) == {"charge", "limit"}
+            charge = q["charge"][0]
+            if self.modes.get(charge) == "offline":
+                return self.reply({}, 503)
+            self.reply(
+                dict(
+                    object="list",
+                    has_more=self.modes.get(charge) == "partial",
+                    data=[v for v in self.refunds.values() if v["charge"] == charge],
+                )
+            )
+        else:
+            assert self.path.startswith("/v1/refunds/re_")
+            self.reply(next(v for v in self.refunds.values() if v["id"] == self.path.split("/")[-1]))
+
+    def do_POST(self):
+        self.auth()
+        key = self.headers["Idempotency-Key"]
+        if self.path.endswith("/cancel"):
+            assert self.path == f"/v1/refunds/{self.refunds[key.removeprefix('cancel-')]['id']}/cancel"
+            assert key.startswith("cancel-")
+            item = self.refunds[key[7:]]
+            assert item["status"] == "requires_action"
+            item["status"] = "canceled"
+            return self.reply(item)
+        assert self.path == "/v1/refunds"
+        UUID(key)
+        form = parse_qs(self.rfile.read(int(self.headers["Content-Length"])).decode())
+        assert set(form) == {"charge", "amount", "metadata[onto_id]"}
+        charge = form["charge"][0]
+        aid = form["metadata[onto_id]"][0]
+        amount = int(form["amount"][0])
+        UUID(aid)
+        self.attempts.append((key, charge, aid, amount))
+        mode = self.modes.pop(charge, "succeeded")
+        if mode == "before":
+            return self.reply({"error": "sensitive error"}, 503)
+        if key not in self.refunds:
+            state = mode if mode in ("failed", "requires_action", "pending") else "succeeded"
+            self.refunds[key] = dict(
+                object="refund",
+                id=f"re_{len(self.refunds) + 1}",
+                amount=amount,
+                currency="usd",
+                charge=charge,
+                status=state,
+                metadata=dict(onto_id=aid),
+            )
+            if state == "succeeded":
+                self.charges[charge]["amount_refunded"] += amount
+        item = self.refunds[key]
+        assert (item["charge"], item["amount"], item["metadata"]["onto_id"]) == (charge, amount, aid)
+        if mode == "lost":
+            self.close_connection = True
+            return
+        if mode == "mismatch":
+            return self.reply(item | dict(amount=1))
+        if mode == "audit":
+            sql("ALTER TABLE onto_audit RENAME TO unavailable", "log")
+        self.reply(item)
+
+
+def sandbox():
+    policy = (
+        (ROOT / "EXECUTION-SPEC.md")
+        .read_text()
+        .split("```yaml\n")[1]
+        .split("```")[0]
+        .replace("https://identity.example.com", issuer)
+    )
+    policy = policy.replace(
+        "objects:",
+        """    - { subject: bob, client_id: sales-bot, tenant: south, purpose: support }
+    - { subject: sam, client_id: review-cli, tenant: north, purpose: finance }
+    - { subject: lee, client_id: review-cli, tenant: south, purpose: finance }
+objects:""",
+    )
+    sql("""CREATE TABLE charges(tenant_id text, id text, amount bigint, currency text, refunded bigint, PRIMARY KEY(tenant_id,id));
+           INSERT INTO charges SELECT 'north','ch_'||n,100000,'usd',0 FROM generate_series(1,30) n;
+           INSERT INTO charges VALUES ('south','ch_31',100000,'usd',0);
+           GRANT SELECT ON charges TO reader""")
+    for n in range(1, 32):
+        key = f"ch_{n}"
+        Stripe.charges[key] = dict(
+            object="charge",
+            id=key,
+            livemode=False,
+            amount_captured=100000,
+            amount_refunded=0,
+            currency="usd",
+            paid=True,
+            captured=True,
+            status="succeeded",
+            metadata=dict(onto_dataset="refunds", onto_tenant="north" if n <= 30 else "south"),
+        )
+    reload_policy(policy, False)
+    stop()
+    config.write_text(policy)
+    rejected(env | dict(ONTO_STRIPE_TEST_KEY="sk_live_invalid"))
+    stripe = ThreadingHTTPServer(("127.0.0.1", 0), Stripe)
+    stripe.socket = tls.wrap_socket(stripe.socket, server_side=True)
+    threading.Thread(target=stripe.serve_forever, daemon=True).start()
+    env.update(
+        ONTO_STRIPE_TEST_KEY="sk_test_ontoFixture",
+        ONTO_FIXTURE_CA=env["ONTO_OAUTH_CA"],
+        ONTO_FIXTURE_PORT=str(stripe.server_port),
+    )
+    start()
+    try:
+        for bad in (
+            policy.replace("stripe_test_refund", "http"),
+            policy.replace("amount, currency", "amount"),
+            policy.replace("purpose: finance\n", "purpose: support\n"),
+            policy.replace("    approval:", "    invalid:"),
+        ):
+            reload_policy(bad, False)
+        reload_policy(policy)
+        alice = request("alice")
+
+        def version(n):
+            return request(
+                "alice",
+                alice,
+                "tools/call",
+                dict(name="get", arguments=dict(object="Charge", key=f"ch_{n}")),
+                full=True,
+            )[0]["_meta"]["onto/recordVersion"]
+
+        def plan(n, amount=25000):
+            return intent(version(n), amount, f"ch_{n}") | dict(currency="usd")
+
+        def submit(args, code=200):
+            out = send("alice", alice, args, "act_Refund", code)
+            return out[0] if out else None
+
+        def status(aid):
+            return send("alice", alice, dict(approval_id=aid), "approval_status")[0]
+
+        def reconcile(aid):
+            return review("priya", "reconcile", aid)
+
+        tools = {t["name"]: t for t in request("alice", alice, "tools/list")}
+        assert tools["act_Refund"]["annotations"]["openWorldHint"] and "reconcile" not in tools
+        args = plan(1)
+        for value in (0, -1, 100001, "22", 1.5, True):
+            assert submit(args | dict(amount=value)) == dict(status="unavailable")
+        assert submit(args | dict(currency="eur")) == dict(status="unavailable")
+        submit(args | dict(destination="http://invalid"), 403)
+        assert send("bob", request("bob"), args, "act_Refund")[0] == dict(status="unavailable")
+        for amount in (50000, 50001):
+            preview = args | dict(amount=amount)
+            del preview["idempotency_key"]
+            result = send("alice", alice, preview, "preview_Refund")[0]
+            assert result["requires_approval"] == (amount > 50000) and result["before"] == dict(
+                amount=100000, currency="usd", refunded=0
+            )
+        assert not Stripe.attempts and not Stripe.gets
+        ids = []
+        for n in range(1, 8):
+            args = plan(n, 50000 if n <= 5 else 60000)
+            data = submit(args)
+            ids.append(data["approval_id"])
+            assert data["status"] == ("refunded" if n <= 5 else "pending"), data
+            assert submit(args) == data
+            assert submit(args | dict(amount=123)) == dict(status="idempotency_mismatch")
+            assert (version(n) == args["expected_version"]) == (n > 5)
+        assert len(Stripe.attempts) == 5
+        review("lee", "approve", ids[6], 404)
+        assert review("priya", "reject", ids[5])["status"] == "rejected"
+        Stripe.modes["ch_7"] = "lost"
+        assert review("priya", "approve", ids[6])["status"] == "pending_reconciliation"
+        assert status(ids[6])["status"] == "pending_reconciliation"
+        assert submit(args) == data
+        assert submit(plan(7)) == dict(status="conflict")
+        stop()
+        start()
+        alice = request("alice")
+        assert [r["approval_id"] for r in review("priya", "unsettled")] == [ids[6]]
+        assert review("lee", "unsettled") == []
+        assert review("sam", "approve", ids[6])["status"] == "already_decided"
+        result = reconcile(ids[6])
+        assert result["status"] == "refunded" and result["provider_ref"] == "re_6"
+        assert status(ids[6])["receipt"] == result["receipt"]
+        assert review("priya", "approve", ids[6])["receipt"] == result["receipt"]
+        assert len(Stripe.attempts) == len(Stripe.refunds) == 6
+        assert sql("SELECT count(*) FROM onto_edits WHERE dataset='refunds'", "log") == "0"
+        assert (
+            sql("SELECT count(*) FROM onto_approvals WHERE dataset='refunds' AND status='refunded'", "log") == "6"
+        )
+        assert (
+            sql("SELECT count(*) FROM onto_approvals WHERE dataset='refunds' AND status='rejected'", "log") == "1"
+        )
+        assert (
+            sql(
+                "SELECT count(distinct context->>'approval_id') FROM onto_audit WHERE context->>'dataset'='refunds'",
+                "log",
+            )
+            == "7"
+        )
+        audit = subprocess.check_output([BIN, "audit", "refunds", "north", ids[6]], env=env, text=True)
+        assert all(s in audit for s in ("alice", "priya", "re_6", result["receipt"]))
+        assert all(
+            s not in audit for s in (args["idempotency_key"], Stripe.attempts[-1][0], "verified", "sk_test_")
+        )
+        print("sandbox demo passed: seven intents, six refunds, one rejection")
+        Stripe.modes["ch_8"] = "before"
+        aid = submit(plan(8))["approval_id"]
+        for mode in ("offline", "partial"):
+            Stripe.modes["ch_8"] = mode
+            assert reconcile(aid)["status"] == "pending_reconciliation"
+        assert len(Stripe.attempts) == 7
+        Stripe.modes.pop("ch_8")
+        assert reconcile(aid)["status"] == "refunded"
+        assert Stripe.attempts[-1] == Stripe.attempts[-2]
+        Stripe.modes["ch_9"] = "before"
+        aid = submit(plan(9))["approval_id"]
+        sql(f"UPDATE onto_approvals SET decided_at=clock_timestamp()-interval '23 hours' WHERE id='{aid}'", "log")
+        assert reconcile(aid)["status"] == "pending_reconciliation" and len(Stripe.attempts) == 9
+        Stripe.modes["ch_10"] = "mismatch"
+        data = submit(plan(10))
+        assert data["status"] == "pending_reconciliation" and "provider_ref" not in data
+        assert reconcile(data["approval_id"])["status"] == "refunded"
+        Stripe.modes["ch_11"] = "requires_action"
+        data = submit(plan(11))
+        assert data["status"] == "requires_action"
+        reviewer_cli("cancel", data["approval_id"], True)
+        assert status(data["approval_id"])["status"] == "canceled"
+        review("priya", "cancel", ids[6], 404)
+        Stripe.modes["ch_12"] = "failed"
+        assert submit(plan(12))["status"] == "failed"
+        Stripe.modes["ch_13"] = "pending"
+        data = submit(plan(13))
+        assert data["status"] == "pending_reconciliation"
+        Stripe.refunds[Stripe.attempts[-1][0]]["status"] = "succeeded"
+        reviewer_cli("reconcile", data["approval_id"], True)
+        assert status(data["approval_id"])["status"] == "refunded"
+        a = plan(14)
+        first, second = race(lambda: submit(a), lambda: submit(a))
+        assert first["approval_id"] == second["approval_id"]
+        assert sum(t[1] == "ch_14" for t in Stripe.attempts) == 1
+        a = plan(15)
+        b = plan(15)
+        first, second = race(lambda: submit(a), lambda: submit(b))
+        assert sorted((first["status"], second["status"])) == ["conflict", "refunded"]
+        count = len(Stripe.attempts)
+        a = plan(16, 60000)
+        data = submit(a)
+        sql("UPDATE charges SET refunded=50000 WHERE id='ch_16'")
+        assert review("priya", "approve", data["approval_id"])["status"] == "stale"
+        assert submit(plan(16, 50001))["status"] == "unavailable"
+        Stripe.charges["ch_17"]["metadata"]["onto_tenant"] = "south"
+        assert submit(plan(17)) == dict(status="unavailable")
+        Stripe.charges["ch_18"]["amount_refunded"] = 90000
+        assert submit(plan(18)) == dict(status="unavailable")
+        assert len(Stripe.attempts) == count
+        a = plan(19)
+        sql("ALTER TABLE onto_audit RENAME TO unavailable", "log")
+        submit(a, 503)
+        sql("ALTER TABLE unavailable RENAME TO onto_audit", "log")
+        assert len(Stripe.attempts) == count
+        Stripe.modes["ch_19"] = "audit"
+        submit(a, 503)
+        sql("ALTER TABLE unavailable RENAME TO onto_audit", "log")
+        retry = submit(a)
+        assert retry["status"] == "pending_reconciliation"
+        assert reconcile(retry["approval_id"])["status"] == "refunded"
+        assert len(Stripe.attempts) == count + 1
+        Stripe.modes["ch_20"] = "before"
+        aid = submit(plan(20))["approval_id"]
+        reload_policy(policy.replace("amount > 50000", "false"))
+        alice = request("alice")
+        assert reconcile(aid)["status"] == "pending_reconciliation"
+        assert submit(plan(21, 50001))["status"] == "pending"
+        assert len(Stripe.attempts) == count + 2
+        # Neither an expired decision nor a changed provider balance can send a refund.
+        aid = submit(plan(22, 60000))["approval_id"]
+        sql(f"UPDATE onto_approvals SET expires_at=clock_timestamp() WHERE id='{aid}'", "log")
+        gets = len(Stripe.gets)
+        assert review("priya", "approve", aid)["status"] == "expired"
+        assert len(Stripe.gets) == gets
+        aid = submit(plan(23, 60000))["approval_id"]
+        Stripe.charges["ch_23"]["amount_refunded"] = 50000
+        assert review("priya", "approve", aid)["status"] == "stale"
+        assert len(Stripe.attempts) == count + 2
+        # A stale local mirror must be refreshed before a second partial refund.
+        assert submit(plan(1, 50000)) == dict(status="unavailable")
+        sql("UPDATE charges SET refunded=50000 WHERE id='ch_1'")
+        assert submit(plan(1, 50000))["status"] == "refunded"
+        assert Stripe.charges["ch_1"]["amount_refunded"] == 100000
+        # Multiple reviewers racing to reconcile can only retry one original provider key.
+        Stripe.modes["ch_24"] = "before"
+        aid = submit(plan(24))["approval_id"]
+        x, y = race(lambda: reconcile(aid), lambda: review("sam", "reconcile", aid))
+        assert x["receipt"] == y["receipt"] and x["status"] == y["status"] == "refunded"
+        assert len([t for t in Stripe.attempts if t[1] == "ch_24"]) == 2
+        assert Stripe.attempts[-1] == Stripe.attempts[-2]
+        print("sandbox recovery passed")
+    finally:
+        stripe.shutdown()
+        stripe.server_close()
+
+
 with tempfile.TemporaryDirectory() as tmp:
     os.chdir(tmp)
     certs()
@@ -1012,6 +1353,7 @@ objects:
             exercise()
             reliable_edits()
             approvals()
+            sandbox()
             assert sql("SELECT * FROM edits", "log") == "1"
         finally:
             stop()

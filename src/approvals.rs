@@ -52,8 +52,20 @@ pub async fn activate(conn: &mut PgConnection, config: &str, revision: &str) -> 
         id text PRIMARY KEY, dataset text NOT NULL, tenant text NOT NULL, generation text NOT NULL,
         retry text COLLATE \"C\" UNIQUE NOT NULL, proposal jsonb NOT NULL,
         created_at timestamptz NOT NULL DEFAULT clock_timestamp(), expires_at timestamptz NOT NULL,
-        status text NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','recorded','rejected','expired','stale')),
+        status text NOT NULL DEFAULT 'pending',
         reviewer jsonb, receipt text, cause text, decided_at timestamptz);
+        ALTER TABLE onto_approvals ADD COLUMN IF NOT EXISTS provider_key text,
+            ADD COLUMN IF NOT EXISTS provider_ref text, ADD COLUMN IF NOT EXISTS requires_review boolean NOT NULL DEFAULT true;
+        DO $$ BEGIN
+            IF NOT EXISTS (SELECT FROM pg_constraint WHERE conrelid='onto_approvals'::regclass AND conname='onto_execution_status') THEN
+                ALTER TABLE onto_approvals DROP CONSTRAINT IF EXISTS onto_approvals_status_check,
+                    ADD CONSTRAINT onto_execution_status CHECK(status IN ('pending','recorded','rejected','expired','stale',
+                    'pending_reconciliation','requires_action','refunded','failed','canceled'));
+            END IF;
+        END $$;
+        CREATE UNIQUE INDEX IF NOT EXISTS onto_outstanding_charge ON onto_approvals((proposal->>'key'))
+            WHERE status IN ('pending_reconciliation','requires_action');
+        CREATE UNIQUE INDEX IF NOT EXISTS onto_provider_reference ON onto_approvals(provider_ref) WHERE provider_ref IS NOT NULL;
         CREATE INDEX IF NOT EXISTS onto_pending ON onto_approvals(dataset,tenant) WHERE status='pending';",
     )
     .execute(&mut *conn)
@@ -125,11 +137,15 @@ impl Proposal {
         .bind(&self.payload)
         .fetch_one(&mut *conn)
         .await?;
+        self.rotate(conn).await
+    }
+
+    async fn rotate(&self, conn: &mut PgConnection) -> Result<()> {
         sqlx::query_scalar::<_, i32>(
             "UPDATE onto_versions SET version=$5 WHERE dataset=$1 AND tenant=$2 AND object=$3 AND key=$4 RETURNING 1",
         )
-        .bind(dataset)
-        .bind(tenant)
+        .bind(self.context["dataset"].as_str().ok_or("missing dataset")?)
+        .bind(self.context["tenant"].as_str().ok_or("missing tenant")?)
         .bind(&self.object)
         .bind(&self.key)
         .bind(Uuid::new_v4().to_string())
@@ -199,6 +215,9 @@ impl Scope {
         let ob = &o.objects[&a.on];
         let key = args["key"].as_str().ok_or("invalid key")?;
         let rows = self.edits(conn, &a.on, Some(key)).await?;
+        if a.execute.is_some() && (!rows.is_empty() || !refunds::charge_id(key)) {
+            return Ok(None);
+        }
         let source = overlay(&a.on, ob, target.ctx, rows).await?;
         let batch = unique_row(source, ob, key).await?.ok_or("missing scoped row")?;
         let params = a.set.iter().map(|k| (k.clone(), args[k].clone())).collect();
@@ -218,6 +237,10 @@ impl Scope {
         }
         audit(&mut tx, &context, &operation, if replay { "replayed" } else { result["status"].as_str().unwrap() }, &[]).await?;
         tx.commit().await?;
+        if !replay && result["status"] == "pending_reconciliation" {
+            let id = result["approval_id"].as_str().ok_or("missing refund ID")?;
+            return self.inspect(o, "dispatch", id).await?.ok_or_else(|| "refund unavailable".into());
+        }
         Ok(result)
     }
 
@@ -252,8 +275,9 @@ impl Scope {
         if !preview {
             sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))").bind(&retry).execute(&mut *tx).await?;
             let previous: Option<(String, Json<Value>)> = sqlx::query_as(
-                "SELECT proposal->>'payload',jsonb_build_object('status','pending','approval_id',id,
+                "SELECT proposal->>'payload', CASE WHEN requires_review THEN jsonb_build_object('status','pending','approval_id',id,
                         'expires_at',to_char(expires_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"'))
+                    ELSE jsonb_strip_nulls(jsonb_build_object('status',status,'approval_id',id,'receipt',receipt,'provider_ref',provider_ref)) END
                     FROM onto_approvals WHERE retry=$1
                     UNION ALL SELECT payload,jsonb_build_object('status','recorded','receipt',context->>'receipt')
                     FROM onto_edits WHERE retry=$1 AND NOT (context ? 'approval_id')",
@@ -278,6 +302,11 @@ impl Scope {
         };
         if preview {
             let mut result = json!({"status":"preview","before":before,"after":after,"requires_approval":review});
+            if a.execute.is_some() {
+                result["execute"] = json!("stripe_test_refund");
+                result["remaining"] = json!(before["amount"].as_i64().unwrap() - before["refunded"].as_i64().unwrap());
+                result["rules_passed"] = json!(true);
+            }
             if review {
                 result["expires_in_seconds"] = json!(a.approval.as_ref().unwrap().expires_in_seconds);
             }
@@ -294,12 +323,22 @@ impl Scope {
             before,
             after,
         };
-        if review {
+        if review || a.execute.is_some() {
+            if !review {
+                if outstanding(tx, key).await? {
+                    return Ok(json!({"status":"conflict"}));
+                }
+                if !self.stripe.as_ref().ok_or("missing sandbox")?.matches_charge(key, &self.context, &proposal.before).await? {
+                    return Ok(json!({"status":"unavailable"}));
+                }
+            }
             let id = Uuid::new_v4().to_string();
             let lifetime = a.approval.as_ref().unwrap().expires_in_seconds.get();
+            let provider_key = a.execute.as_ref().map(|_| Uuid::new_v4().to_string());
             let deadline: String = sqlx::query_scalar(
-                "INSERT INTO onto_approvals(id,dataset,tenant,generation,retry,proposal,expires_at)
-                    VALUES($1,$2,$3,$4,$5,$6,clock_timestamp()+make_interval(secs=>$7))
+                "INSERT INTO onto_approvals(id,dataset,tenant,generation,retry,proposal,expires_at,provider_key,requires_review,status,decided_at)
+                    VALUES($1,$2,$3,$4,$5,$6,clock_timestamp()+make_interval(secs=>$7),$8,$9,
+                    CASE WHEN $9 THEN 'pending' ELSE 'pending_reconciliation' END, CASE WHEN NOT $9 THEN clock_timestamp() END)
                     RETURNING to_char(expires_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"')",
             )
             .bind(&id)
@@ -309,8 +348,13 @@ impl Scope {
             .bind(&retry)
             .bind(Json(proposal))
             .bind(f64::from(lifetime))
+            .bind(provider_key)
+            .bind(review)
             .fetch_one(&mut *tx)
             .await?;
+            if !review {
+                return Ok(json!({"status":"pending_reconciliation","approval_id":id}));
+            }
             return Ok(json!({"status":"pending","approval_id":id,"expires_at":deadline}));
         }
         proposal.record(tx, &retry).await?;
@@ -318,12 +362,14 @@ impl Scope {
     }
 
     pub async fn review(&self, o: &Ontology, op: &str, id: &str) -> Result<Option<Value>> {
-        if op == "list" {
+        if matches!(op, "list" | "unsettled") {
             let ids: Vec<String> = sqlx::query_scalar(
-                "SELECT id FROM onto_approvals WHERE dataset=$1 AND tenant=$2 AND status='pending' ORDER BY expires_at,id",
+                "SELECT id FROM onto_approvals WHERE dataset=$1 AND tenant=$2 AND
+                (($3 AND status IN ('pending_reconciliation','requires_action')) OR (NOT $3 AND status='pending')) ORDER BY expires_at,id",
             )
             .bind(&self.dataset)
             .bind(&self.identity.tenant)
+            .bind(op == "unsettled")
             .fetch_all(&self.db)
             .await?;
             let mut items = vec![];
@@ -335,7 +381,18 @@ impl Scope {
             audit(&mut *self.db.acquire().await?, &self.context, op, "allowed", &[]).await?;
             return Ok(Some(Value::Array(items)));
         }
-        let result = self.inspect(o, op, id).await?;
+        let mut result = self.inspect(o, op, id).await?;
+        if let Some(data) = &result {
+            let next = match (op, data["status"].as_str()) {
+                ("approve", Some("authorized")) => Some("dispatch"),
+                ("reconcile", Some("pending_reconciliation" | "requires_action")) => Some("recover"),
+                ("cancel", Some("requires_action")) => Some("send_cancel"),
+                _ => None,
+            };
+            if let Some(step) = next {
+                result = self.inspect(o, step, id).await?;
+            }
+        }
         if result.is_none() {
             audit(&mut *self.db.acquire().await?, &self.context, op, "denied", &[]).await?;
         }
@@ -346,7 +403,7 @@ impl Scope {
         use sqlx::Row;
         let mut tx = self.db.begin().await?;
         let Some(row) = sqlx::query(
-            "SELECT proposal,retry,status,reviewer,receipt,generation,
+            "SELECT proposal,retry,status,reviewer,receipt,generation,provider_key,provider_ref,requires_review,
             to_char(expires_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS deadline
             FROM onto_approvals WHERE dataset=$1 AND tenant=$2 AND id=$3 FOR UPDATE",
         )
@@ -362,7 +419,19 @@ impl Scope {
         let mut status: String = row.try_get("status")?;
         let mut receipt: Option<String> = row.try_get("receipt")?;
         let deadline: String = row.try_get("deadline")?;
-        let agent = op == "approval_status";
+        let provider_key: Option<String> = row.try_get("provider_key")?;
+        let mut reference: Option<String> = row.try_get("provider_ref")?;
+        let reviewed: bool = row.try_get("requires_review")?;
+        let agent = op == "approval_status" || (op == "dispatch" && !reviewed);
+        let executing = matches!(op, "dispatch" | "recover" | "send_cancel");
+        let listing = matches!(op, "list" | "unsettled");
+        let active = matches!(status.as_str(), "pending_reconciliation" | "requires_action");
+        if matches!(op, "reconcile" | "cancel" | "unsettled") && provider_key.is_none() {
+            return Ok(None);
+        }
+        if op == "cancel" && status != "requires_action" && status != "canceled" {
+            return Ok(None);
+        }
         let sec = o.security.as_ref().unwrap();
         let Some(requester) = sec.assignments.iter().find(|a| {
             p.context["subject"] == a.subject
@@ -373,7 +442,8 @@ impl Scope {
             return Ok(None);
         };
         let Some(a) = o.actions.get(&p.action) else { return Ok(None) };
-        if a.on != p.object
+        if a.execute.is_some() != provider_key.is_some()
+            || a.on != p.object
             || o.objects[&a.on].key != p.key_field
             || p.context["issuer"] != sec.issuer
             || !a.purposes.contains(&requester.purpose)
@@ -407,7 +477,7 @@ impl Scope {
             return Ok(None);
         }
         let pending = status == "pending";
-        let version = if pending { self.lock_version(&mut tx, &p.object, &p.key).await? } else { None };
+        let version = if pending || (active && executing) { self.lock_version(&mut tx, &p.object, &p.key).await? } else { None };
         let target = owner.target(o, &p.object, &p.key, true).await?;
         if !agent && let Some(owner_row) = &target {
             // A duplicated source key could resolve to different rows under the two filters.
@@ -421,7 +491,8 @@ impl Scope {
         context["approval_id"] = json!(id);
         let deciding = matches!(op, "approve" | "reject");
         let mut outcome = "allowed";
-        if pending {
+        let mut authorized = false;
+        if pending || (active && executing) {
             let cause = if row.try_get::<String, _>("generation")? != self.generation {
                 Some("policy")
             } else if version.as_deref() != args["expected_version"].as_str() {
@@ -431,53 +502,117 @@ impl Scope {
                     Some("source")
                 } else {
                     match owner.effect(&mut tx, o, a, &args, target).await? {
-                        Some(Validation::Accepted(before, after, true)) if before == p.before && after == p.after => None,
+                        Some(Validation::Accepted(before, after, needs_review))
+                            if before == p.before && after == p.after && needs_review == reviewed =>
+                        {
+                            None
+                        }
                         _ => Some("effect"),
                     }
                 }
             } else {
                 Some("source")
             };
-            let expired: bool = sqlx::query_scalar("SELECT expires_at<=clock_timestamp() FROM onto_approvals WHERE id=$1")
-                .bind(id)
-                .fetch_one(&mut *tx)
-                .await?;
-            status = match (expired, cause, op) {
-                (true, ..) => "expired",
-                (_, Some(_), _) => "stale",
-                (_, _, "approve") => "recorded",
-                (_, _, "reject") => "rejected",
-                _ => "pending",
-            }
-            .into();
-            if status != "pending" {
-                if status == "recorded" {
-                    p.context["approval_id"] = json!(id);
-                    p.record(&mut tx, row.try_get("retry")?).await?;
-                    receipt = Some(p.context["receipt"].as_str().unwrap().to_owned());
-                    audit(&mut tx, &p.context, &p.action, "recorded", &[]).await?;
+            if active && visible {
+                let stripe = self.stripe.as_ref().ok_or("missing sandbox")?;
+                let refund = refunds::Refund {
+                    id,
+                    charge: &p.key,
+                    context: &p.context,
+                    before: &p.before,
+                    after: &p.after,
+                    key: provider_key.as_deref().ok_or("missing provider key")?,
+                    reference: reference.as_deref(),
+                };
+                let result = stripe.settle(&mut tx, &refund, op, cause.is_none()).await;
+                outcome = "pending_reconciliation";
+                if op == "send_cancel" && result.is_err() {
+                    status = "pending_reconciliation".into();
+                    sqlx::query("UPDATE onto_approvals SET status=$2 WHERE id=$1")
+                        .bind(id)
+                        .bind(&status)
+                        .execute(&mut *tx)
+                        .await?;
                 }
-                let reviewer = matches!(status.as_str(), "recorded" | "rejected").then_some(Json(&self.identity));
-                sqlx::query_scalar::<_, i32>(
-                    "UPDATE onto_approvals SET status=$2,reviewer=$3,receipt=$4,cause=$5,decided_at=clock_timestamp()
+                if let Ok(Some(confirmed)) = result {
+                    status = confirmed.status.into();
+                    reference = Some(confirmed.reference);
+                    outcome = confirmed.status;
+                    if status == "refunded" {
+                        receipt = Some(Uuid::new_v4().to_string());
+                        p.rotate(&mut tx).await?;
+                    }
+                    sqlx::query_scalar::<_, i32>(
+                        "UPDATE onto_approvals SET status=$2,provider_ref=$3,receipt=$4 WHERE id=$1 RETURNING 1",
+                    )
+                    .bind(id)
+                    .bind(&status)
+                    .bind(&reference)
+                    .bind(&receipt)
+                    .fetch_one(&mut *tx)
+                    .await?;
+                }
+            } else if pending {
+                let mut cause = cause;
+                if op == "approve" && provider_key.is_some() && cause.is_none() {
+                    if outstanding(&mut tx, &p.key).await? {
+                        cause = Some("busy");
+                    } else if !sqlx::query_scalar::<_, bool>(
+                        "SELECT expires_at<=clock_timestamp() FROM onto_approvals WHERE id=$1",
+                    )
+                    .bind(id)
+                    .fetch_one(&mut *tx)
+                    .await?
+                        && !self.stripe.as_ref().ok_or("missing sandbox")?.matches_charge(&p.key, &p.context, &p.before).await?
+                    {
+                        cause = Some("charge");
+                    }
+                }
+                let expired: bool = sqlx::query_scalar("SELECT expires_at<=clock_timestamp() FROM onto_approvals WHERE id=$1")
+                    .bind(id)
+                    .fetch_one(&mut *tx)
+                    .await?;
+                status = match (expired, cause, op) {
+                    (true, ..) => "expired",
+                    (_, Some(_), _) => "stale",
+                    (_, _, "approve") if provider_key.is_some() => "pending_reconciliation",
+                    (_, _, "approve") => "recorded",
+                    (_, _, "reject") => "rejected",
+                    _ => "pending",
+                }
+                .into();
+                if status != "pending" {
+                    if status == "recorded" {
+                        p.context["approval_id"] = json!(id);
+                        p.record(&mut tx, row.try_get("retry")?).await?;
+                        receipt = Some(p.context["receipt"].as_str().unwrap().to_owned());
+                        audit(&mut tx, &p.context, &p.action, "recorded", &[]).await?;
+                    }
+                    authorized = status == "pending_reconciliation";
+                    let reviewer = matches!(status.as_str(), "recorded" | "rejected" | "pending_reconciliation")
+                        .then_some(Json(&self.identity));
+                    sqlx::query_scalar::<_, i32>(
+                        "UPDATE onto_approvals SET status=$2,reviewer=$3,receipt=$4,cause=$5,decided_at=clock_timestamp()
                     WHERE id=$1 AND status='pending' RETURNING 1",
-                )
-                .bind(id)
-                .bind(&status)
-                .bind(reviewer)
-                .bind(&receipt)
-                .bind(if expired { Some("deadline") } else { cause })
-                .fetch_one(&mut *tx)
-                .await?;
-                if matches!(status.as_str(), "expired" | "stale") {
-                    audit(&mut tx, &context, "invalidate", &status, &[]).await?;
-                } else {
-                    outcome = &status;
+                    )
+                    .bind(id)
+                    .bind(&status)
+                    .bind(reviewer)
+                    .bind(&receipt)
+                    .bind(if expired { Some("deadline") } else { cause })
+                    .fetch_one(&mut *tx)
+                    .await?;
+                    if matches!(status.as_str(), "expired" | "stale") {
+                        audit(&mut tx, &context, "invalidate", &status, &[]).await?;
+                    } else {
+                        outcome = if authorized { "authorized" } else { &status };
+                    }
                 }
             }
-        } else if deciding && matches!(status.as_str(), "recorded" | "rejected") {
-            let Json(winner): Json<Assignment> = row.try_get("reviewer")?;
-            if winner != self.identity || (op == "approve") != (status == "recorded") {
+        } else if deciding && !matches!(status.as_str(), "expired" | "stale") {
+            let winner: Option<Json<Assignment>> = row.try_get("reviewer")?;
+            if winner.is_none_or(|v| v.0 != self.identity) || (op == "reject") != (status == "rejected") {
+                reference = None;
                 status = "already_decided".into();
                 receipt = None;
                 outcome = "already_decided";
@@ -490,12 +625,18 @@ impl Scope {
             return Ok(None);
         }
         let mut data = json!({"approval_id":id});
-        if op == "list" || op == "show" {
+        if listing || op == "show" {
             data["action"] = json!(p.action);
             data["object"] = json!(p.object);
             data["key"] = json!(p.key);
+            if provider_key.is_some() {
+                data["execute"] = json!("stripe_test_refund");
+            }
+            if op == "unsettled" {
+                data["status"] = json!(status);
+            }
         }
-        if !deciding {
+        if !deciding && !executing && reviewed {
             data["expires_at"] = json!(deadline);
         }
         if op == "show" {
@@ -504,8 +645,12 @@ impl Scope {
             data["after"] = json!(p.after);
             data["reason"] = args["reason"].clone();
         }
-        if op != "list" {
-            data["status"] = json!(status);
+        if !listing {
+            data["status"] = if authorized { json!("authorized") } else { json!(status) };
+            if let Some(value) = reference {
+                data["provider_ref"] = json!(value);
+                context["provider_ref"] = json!(value);
+            }
             if let Some(value) = receipt {
                 data["receipt"] = json!(value);
                 context["receipt"] = json!(value);
@@ -513,15 +658,22 @@ impl Scope {
             audit(&mut tx, &context, op, outcome, &[]).await?;
         }
         tx.commit().await?;
-        Ok((op != "list" || status == "pending").then_some(data))
+        Ok((!listing || (op == "list" && status == "pending") || (op == "unsettled" && active)).then_some(data))
     }
+}
+
+async fn outstanding(conn: &mut PgConnection, key: &str) -> Result<bool> {
+    Ok(sqlx::query_scalar("SELECT EXISTS(SELECT FROM onto_approvals WHERE proposal->>'key'=$1 AND status IN ('pending_reconciliation','requires_action'))")
+        .bind(key).fetch_one(conn).await?)
 }
 
 pub async fn cli(args: &[&str]) -> Result<()> {
     use std::io::{BufRead, BufReader};
     let (op, id) = match args {
-        ["list"] => ("list", ""),
-        [op @ ("show" | "approve" | "reject"), id] if Uuid::parse_str(id)?.to_string() == *id => (*op, *id),
+        [op @ ("list" | "unsettled")] => (*op, ""),
+        [op @ ("show" | "approve" | "reject" | "reconcile" | "cancel"), id] if Uuid::parse_str(id)?.to_string() == *id => {
+            (*op, *id)
+        }
         _ => return Err(USAGE.into()),
     };
     let mut url = reqwest::Url::parse(&std::env::var("ONTO_SERVER")?)?;
@@ -568,7 +720,7 @@ pub async fn cli(args: &[&str]) -> Result<()> {
         println!("{safe}");
         Ok(())
     };
-    if matches!(op, "approve" | "reject") {
+    if matches!(op, "approve" | "reject" | "reconcile" | "cancel") {
         send("show").await?;
         let mut tty = OpenOptions::new().read(true).write(true).open("/dev/tty")?;
         let expected = format!("{op} {id}");
