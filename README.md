@@ -378,7 +378,7 @@ Run `onto doctor` for offline checks of configuration, file access, required env
 
 ### Check pull requests
 
-The [GitHub Action](action.yml) uses a verified v0.8.0 Linux x86-64 archive. Once the release is published, obtain the reviewed release commit and archive SHA-256 independently of the candidate branch. In a consumer repository, set `ONTO_ACTION_COMMIT` to that full 40-character commit and `ONTO_ARCHIVE_SHA256` to the 64 lowercase hex digits for `onto-linux-x86_64.tar.gz`. Set `ONTO_CHECKOUT` to your trusted Onto checkout at that commit and render the [workflow template](examples/policy-review.yml).
+The [GitHub Action](action.yml) uses a verified v0.9.0 Linux x86-64 archive. Once the release is published, obtain the reviewed release commit and archive SHA-256 independently of the candidate branch. In a consumer repository, set `ONTO_ACTION_COMMIT` to that full 40-character commit and `ONTO_ARCHIVE_SHA256` to the 64 lowercase hex digits for `onto-linux-x86_64.tar.gz`. Set `ONTO_CHECKOUT` to your trusted Onto checkout at that commit and render the [workflow template](examples/policy-review.yml).
 
 ```sh
 mkdir -p .github/workflows
