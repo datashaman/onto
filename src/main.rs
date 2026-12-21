@@ -984,9 +984,14 @@ fn check_test_database(db: &str, live: Option<&str>) -> Result<()> {
 mod tests {
     //! Needs Postgres: TEST_DATABASE_URL=postgres://onto@127.0.0.1:54329/onto_test cargo test
     use super::*;
+    use operator::LISTINGS;
+
+    pub(super) fn listings(yaml: &str) -> Ontology {
+        load(&yaml.replace("source: data/", "source: examples/listings/data/")).unwrap()
+    }
 
     async fn setup() -> (Ontology, Store) {
-        let o = load(&std::fs::read_to_string("ontology.yaml").unwrap()).unwrap();
+        let o = listings(LISTINGS);
         let url = test_database_url();
         (o, connect(&url).await.unwrap())
     }
@@ -1056,7 +1061,7 @@ mod tests {
 
     #[test]
     fn configuration_rejects_typos_and_reserved_action_arguments() {
-        let yaml = include_str!("../ontology.yaml");
+        let yaml = LISTINGS;
         for (from, to) in [("tags:", "tag:"), ("rules:", "rule:")] {
             assert!(load(&yaml.replace(from, to)).err().unwrap().to_string().contains("unknown field"));
         }
@@ -1091,7 +1096,7 @@ mod tests {
 
     #[tokio::test]
     async fn ddl_cannot_reach_raw_files() {
-        let sql = "CREATE EXTERNAL TABLE raw STORED AS JSON LOCATION 'data/agents.json'";
+        let sql = "CREATE EXTERNAL TABLE raw STORED AS JSON LOCATION 'examples/listings/data/agents.json'";
         let err = run("listing-maintenance", sql, "").await.err().unwrap().to_string();
         assert!(err.contains("DDL not supported"), "{err}");
     }
@@ -1116,9 +1121,9 @@ mod tests {
     }
 
     pub(super) async fn with_purpose(reads: &str) -> (Ontology, Store) {
-        let yaml = std::fs::read_to_string("ontology.yaml").unwrap();
+        let yaml = LISTINGS;
         let pool = connect(&test_database_url()).await.unwrap();
-        (load(&yaml.replacen("purposes:\n", &format!("purposes:\n  probe:\n    reads: {reads}\n"), 1)).unwrap(), pool)
+        (listings(&yaml.replacen("purposes:\n", &format!("purposes:\n  probe:\n    reads: {reads}\n"), 1)), pool)
     }
 
     async fn rows(o: &Ontology, pool: &Store, sql: &str) -> usize {
@@ -1143,7 +1148,7 @@ mod tests {
 
     #[test]
     fn derived_objects_cannot_be_edited_or_ambiguous() {
-        let yaml = std::fs::read_to_string("ontology.yaml").unwrap();
+        let yaml = LISTINGS;
         let on_derived = yaml.replace("    on: Listing\n    set: [price]", "    on: StreetStats\n    set: [name]");
         assert!(load(&on_derived).err().unwrap().to_string().contains("derived and cannot be edited"));
         let both = yaml.replace("  StreetStats:\n", "  StreetStats:\n    source: data/streets.json\n");
@@ -1152,15 +1157,15 @@ mod tests {
 
     #[tokio::test]
     async fn derived_object_must_return_every_declared_property() {
-        let yaml = std::fs::read_to_string("ontology.yaml").unwrap().replace("sum(l.price) AS total_price", "sum(l.price) AS total");
+        let yaml = LISTINGS.replace("sum(l.price) AS total_price", "sum(l.price) AS total");
         let (_, pool) = setup().await;
-        let err = query(&load(&yaml).unwrap(), &pool, "test", "listing-maintenance", "", "SELECT 1").await.unwrap_err();
+        let err = query(&listings(&yaml), &pool, "test", "listing-maintenance", "", "SELECT 1").await.unwrap_err();
         assert!(err.to_string().contains(r#"StreetStats: sql does not return property "total_price""#), "{err}");
     }
 
     #[test]
     fn unknown_source_format_fails_load() {
-        let yaml = std::fs::read_to_string("ontology.yaml").unwrap().replace("data/agents.json", "data/agents.txt");
+        let yaml = LISTINGS.replace("data/agents.json", "data/agents.txt");
         assert!(load(&yaml).err().unwrap().to_string().contains(r#"Agent: source "data/agents.txt" must be a .csv, .parquet, .json, .json.gz or .json.zst file, or a folder ending in /"#));
     }
 
@@ -1194,7 +1199,7 @@ mod tests {
         // ontology reads Listing from it through a full query: listing, reading, partitions, pruning.
         use object_store::{ObjectStoreExt, PutPayload, memory::InMemory, path::Path};
         let mem = Arc::new(InMemory::new());
-        let local = |f: &str| PutPayload::from(std::fs::read(format!("data/listings/{f}")).unwrap());
+        let local = |f: &str| PutPayload::from(std::fs::read(format!("examples/listings/data/listings/{f}")).unwrap());
         for (key, body) in [
             ("dt=2026-12-19/part-00000.snappy.parquet", local("dt=2026-12-19/part-00000.snappy.parquet")),
             ("dt=2026-12-20/20261220_103000_00012_x7k2q_0f3c9a1e", local("dt=2026-12-20/20261220_103000_00012_x7k2q_0f3c9a1e")),
@@ -1204,8 +1209,8 @@ mod tests {
             mem.put(&Path::from(format!("exports/listings/{key}")), body).await.unwrap();
         }
         new_ctx().register_object_store(ObjectStoreUrl::parse("s3://onto-test-bucket").unwrap().as_ref(), mem);
-        let yaml = std::fs::read_to_string("ontology.yaml").unwrap().replace("source: data/listings/", "source: s3://onto-test-bucket/exports/listings/");
-        let o = load(&yaml).unwrap();
+        let yaml = LISTINGS.replace("source: data/listings/", "source: s3://onto-test-bucket/exports/listings/");
+        let o = listings(&yaml);
         let (_, pool) = setup().await;
         let q = |sql| query(&o, &pool, "test", "owner", "", sql);
         let out = pretty_format_batches(&q("SELECT dt, count(*) AS n FROM listing GROUP BY dt ORDER BY dt").await.unwrap()).unwrap().to_string();
@@ -1260,7 +1265,7 @@ mod tests {
 
     #[test]
     fn format_must_be_known_and_match_the_source() {
-        let yaml = std::fs::read_to_string("ontology.yaml").unwrap();
+        let yaml = LISTINGS;
         let with = |src: &str, fmt: &str| yaml.replace("    source: data/agents.json\n", &format!("    source: {src}\n    format: {fmt}\n"));
         assert!(load(&with("data/agents/", "json")).is_ok());
         assert!(load(&with("data/agents/", "jsn")).err().unwrap().to_string().contains(r#"format "jsn" must be parquet or json"#));
@@ -1300,7 +1305,7 @@ mod tests {
 
     #[test]
     fn local_actions_cannot_request_review() {
-        let yaml = include_str!("../ontology.yaml");
+        let yaml = LISTINGS;
         let reviewed = yaml.replacen("    set:", "    approval: {when: 'true', purpose: owner, expires_in_seconds: 60}\n    set:", 1);
         assert!(load(&reviewed).err().unwrap().to_string().contains("approval requires shared mode"));
         assert!(load(&yaml.replacen("    set:", "    approval: null\n    set:", 1)).is_err());
@@ -1308,7 +1313,7 @@ mod tests {
 
     #[test]
     fn broken_links_fail_load() {
-        let yaml = std::fs::read_to_string("ontology.yaml").unwrap();
+        let yaml = LISTINGS;
         let to = yaml.replacen("agent: { to: Agent,", "agent: { to: Agnet,", 1);
         assert!(load(&to).err().unwrap().to_string().contains(r#"Listing.agent: unknown object "Agnet""#));
         let via = yaml.replacen("via: agent_id }", "via: agentid }", 1);
@@ -1317,13 +1322,13 @@ mod tests {
 
     #[test]
     fn typo_in_purpose_fails_load() {
-        let yaml = std::fs::read_to_string("ontology.yaml").unwrap().replace("Agent.name,", "Agent.nmae,");
+        let yaml = LISTINGS.replace("Agent.name,", "Agent.nmae,");
         assert!(load(&yaml).err().unwrap().to_string().contains("Agent.nmae"));
     }
 
     #[test]
     fn action_on_unknown_field_fails_load() {
-        let yaml = std::fs::read_to_string("ontology.yaml").unwrap().replace("set: [price]", "set: [prize]");
+        let yaml = LISTINGS.replace("set: [price]", "set: [prize]");
         assert!(load(&yaml).err().unwrap().to_string().contains("Listing.prize"));
     }
 

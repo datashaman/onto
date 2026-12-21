@@ -168,7 +168,7 @@ actions:
     async fn listed_folders_are_read_without_a_head_per_file() {
         let store = std::sync::Arc::new(CountingHeads::default());
         for f in ["dt=2026-12-19/part-00000.snappy.parquet", "dt=2026-12-20/20261220_103000_00012_x7k2q_0f3c9a1e"] {
-            let body = PutPayload::from(std::fs::read(format!("data/listings/{f}")).unwrap());
+            let body = PutPayload::from(std::fs::read(format!("examples/listings/data/listings/{f}")).unwrap());
             store.put(&Path::from(format!("x/{f}")), body).await.unwrap();
         }
         let ctx = new_ctx();
@@ -195,7 +195,7 @@ actions:
         assert_eq!(store.heads.load(Ordering::SeqCst), 1, "one HEAD for three requests");
 
         // JSON sources the same: one HEAD, then reused.
-        let agents = PutPayload::from(std::fs::read("data/agents.json").unwrap());
+        let agents = PutPayload::from(std::fs::read("examples/listings/data/agents.json").unwrap());
         store.put(&Path::from("y/agents.json"), agents).await.unwrap();
         for _ in 0..3 {
             let ctx = new_ctx();

@@ -33,9 +33,10 @@ Keep explicit discovery commands unchanged. In particular, `onto init ./data` an
 
 ## 2. Serve an existing project
 
-From the repository's listings example, skip initialization entirely.
+From the repository's [listings example](../../examples/listings/ontology.yaml), skip initialization entirely.
 
 ```sh
+cd examples/listings
 onto serve --local listing-maintenance
 ```
 
@@ -106,7 +107,7 @@ Close the quick start with a decision guide. Use stdio for a client-managed subp
 - Exercise a real browser with keyboard only. Test hostile cell contents, denied and justified reads, empty grants, stale results, disconnect and restart. Verify no outbound requests, credentials in history or persistent storage, executable data, or action calls from the page.
 - Check missing, wrong, repeated and previous-launch credentials, spoofed Host, cross-origin requests, session theft without a token and purpose overrides. Require zero source reads or edits on rejected requests. Verify file permissions and cleanup. Confirm shared mode never accepts the local credential or serves the explorer.
 - Compare stdio and HTTP for the same purpose on the bundled listings. Verify an allowed read, hidden phone, denied action, rejected price and one successful correction visible in CLI history after restart. Exercise row, byte, deadline, memory and admission limits plus drain during an edit.
-- Run the printed instructions verbatim against installed Codex and Claude Code versions. Record connection, discovery, read, denial, authorized edit, restart and cleanup separately in the [compatibility matrix](../../COMPATIBILITY.md). A connection alone does not establish tool compatibility. Publish limitations and a safe fallback. Any leaked credential, bypass or duplicate effect blocks release.
+- Run the printed instructions verbatim against installed Codex and Claude Code versions. Record connection, discovery, read, denial, authorized edit, restart and cleanup separately in the [compatibility matrix](../compatibility.md). A connection alone does not establish tool compatibility. Publish limitations and a safe fallback. Any leaked credential, bypass or duplicate effect blocks release.
 - Keep the existing Rust, policy, CLI, stdio, shared PostgreSQL, Compose, benchmark smoke and release checks green. Carry forward the outstanding [v0.9.0 performance and recovery evidence](production.md#release-gates).
 
 Implement the starter first, then the protected local transport, then the explorer and tested client instructions. Defer background daemons, LAN access, hosted deployment, automatic client installation, a policy editor and browser mutations.

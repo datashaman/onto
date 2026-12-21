@@ -262,7 +262,7 @@ mod tests {
     use super::*;
 
     async fn server(purpose: &str) -> OntoMcp {
-        let o = load(&std::fs::read_to_string("ontology.yaml").unwrap()).unwrap();
+        let o = crate::tests::listings(operator::LISTINGS);
         let pool = connect(&crate::test_database_url()).await.unwrap();
         OntoMcp::new(o, pool, "test", purpose)
     }

@@ -3,9 +3,9 @@ ARG BUILD=source
 FROM rust:slim-trixie AS source
 RUN apt-get update && apt-get install -y --no-install-recommends build-essential cmake
 WORKDIR /src
-COPY Cargo.toml Cargo.lock ontology.yaml ./
+COPY Cargo.toml Cargo.lock ./
 COPY src src
-COPY data data
+COPY examples examples
 RUN cargo build --locked --release && cp target/release/onto /onto
 
 FROM scratch AS tested

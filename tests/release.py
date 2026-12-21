@@ -12,6 +12,7 @@ import tempfile
 from urllib.parse import quote
 
 ROOT = Path(__file__).resolve().parents[1]
+LISTINGS = ROOT / "examples/listings"
 BINARY = Path(sys.argv[1]).resolve()
 ENV = {k: os.environ[k] for k in ("PATH", "HOME", "USER") if k in os.environ}
 
@@ -132,9 +133,9 @@ def mcp(purpose, **settings):
 
 
 def correction(**settings):
-    shutil.copytree(ROOT / "data", "data")
+    shutil.copytree(LISTINGS / "data", "data")
     for name in ("ontology.yaml", "onto.tests.yaml"):
-        shutil.copy(ROOT / name, name)
+        shutil.copy(LISTINGS / name, name)
 
     def hashes():
         return {f: hashlib.sha256(f.read_bytes()).digest()
@@ -170,7 +171,7 @@ def correction(**settings):
 
 
 def offline():
-    events = (ROOT / "demo.cast").read_text().splitlines()
+    events = (LISTINGS / "demo.cast").read_text().splitlines()
     recorded = "".join(json.loads(line)[2] for line in events[2:-1]).replace("\r\n", "\n")
     for _ in range(2):
         output = run("demo", ONTO_DIR="missing", DATABASE_URL="invalid", OPENLINEAGE_URL="invalid")
@@ -178,7 +179,7 @@ def offline():
         assert "1 edit" in output and "Hidden by policy" in output
         assert not list(Path.cwd().iterdir())
     for name in ("ontology.yaml", "onto.tests.yaml"):
-        shutil.copy(ROOT / name, name)
+        shutil.copy(LISTINGS / name, name)
     assert "requires justification" in run("explain", "agent-outreach", "Agent.phone")
     run("test", DATABASE_URL="invalid")
     suite = Path("onto.tests.yaml")

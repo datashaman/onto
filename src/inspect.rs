@@ -176,7 +176,7 @@ pub async fn demo(output: Option<&str>) -> Result<()> {
         return Err("interactive terminal required. Try onto demo".into());
     }
     println!("{SIM}\nYou play two roles. Shared deployments authenticate separate people.");
-    let cfg = include_str!("refund-demo.yaml");
+    let cfg = include_str!("../examples/refunds/ontology.yaml");
     let o = load(cfg)?;
     if operator::decision(&o, "support", "Charge.customer")? != "denied" {
         return Err("unexpected customer access".into());

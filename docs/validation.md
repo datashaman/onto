@@ -4,16 +4,16 @@ Record candidate commit, date, platform and pass, fail or skipped for each check
 
 - [ ] Hand an installed binary to a first-time user. Time from launching `onto demo --interactive` to confirmed refund without coaching. Record elapsed time, threshold, reviewer and outcome. Target under five minutes.
 - [ ] Open an approved and an interrupted demo report offline. Use only the keyboard to expand permissions and follow a queue link. Check narrow screens, focus visibility, empty states and UTC timestamps.
-- [ ] Rehearse the [deployment upgrade](deploy/README.md#reload-backup-and-upgrade) with pending and unsettled IDs. Verify the same IDs survive and no refund is dispatched on restart.
+- [ ] Rehearse the [deployment upgrade](../deploy/README.md#reload-backup-and-upgrade) with pending and unsettled IDs. Verify the same IDs survive and no refund is dispatched on restart.
 
 ## Operator-only Stripe test
 
 Run only with an explicitly provisioned dedicated sandbox and the candidate binary. Skip and record **unverified** if unavailable. Keep keys on the server. Do not use live charges or share secrets with agents.
 
-1. Follow [sandbox setup](docs/specs/execution.md#configure-a-sandbox). Provision two fresh, fully captured USD test charges of 80,000 cents each with no refunds. Match dataset and tenant metadata, mirror rows, account and test mode. Stop on any mismatch.
+1. Follow [sandbox setup](specs/execution.md#configure-a-sandbox). Provision two fresh, fully captured USD test charges of 80,000 cents each with no refunds. Match dataset and tenant metadata, mirror rows, account and test mode. Stop on any mismatch.
 2. Read the first charge. Preview and submit 50,000 cents under the example rule. Confirm immediate success. Replay identical arguments including version and retry key. Verify one provider refund and the same receipt.
 3. Read the second charge. Submit 60,000 cents. Verify pending and zero provider writes. Have finance reject it. Verify zero refunds again. Reread and submit a fresh intent with a new retry key. Have a separate authorized finance reviewer approve it.
-4. Require two successful provider refunds totaling 110,000 cents, one rejected intent and no duplicates. Match scoped audit history, receipts and provider records. Only `refunded` confirms success. Stop new submissions on uncertainty and follow [recovery](docs/specs/execution.md#operator-recovery). Simulate lost replies only in the automated fixture.
+4. Require two successful provider refunds totaling 110,000 cents, one rejected intent and no duplicates. Match scoped audit history, receipts and provider records. Only `refunded` confirms success. Stop new submissions on uncertainty and follow [recovery](specs/execution.md#operator-recovery). Simulate lost replies only in the automated fixture.
 5. Record counts and outcome. Refresh both source rows. Claim real sandbox validation only after a recorded pass.
 
 ## Shared-service benchmark
@@ -25,4 +25,4 @@ python3 -B tests/benchmark.py --binary target/debug/onto --smoke --output /tmp/o
 python3 -B tests/benchmark.py --binary target/release/onto --output /tmp/onto-candidate.json
 ```
 
-Repeat the second command with the v0.8.0 binary and a separate output path. Compare the binary hashes against the intended builds. The policy hash normalizes the ephemeral issuer port. The full run uses 10,000 orders per tenant and measures gets, ordered masked joins, derived totals and paired preview/submission operations. Each combination runs 20 warmups and three samples of 200 operations at concurrency 1 or 8. Results include raw milliseconds, percentiles, successful operations per second, error classes and Linux process peak RSS. The smoke run checks correctness and JSON structure only. Follow the [reference host and release gates](docs/specs/production.md#5-publish-reproducible-performance-evidence) before reporting release performance.
+Repeat the second command with the v0.8.0 binary and a separate output path. Compare the binary hashes against the intended builds. The policy hash normalizes the ephemeral issuer port. The full run uses 10,000 orders per tenant and measures gets, ordered masked joins, derived totals and paired preview/submission operations. Each combination runs 20 warmups and three samples of 200 operations at concurrency 1 or 8. Results include raw milliseconds, percentiles, successful operations per second, error classes and Linux process peak RSS. The smoke run checks correctness and JSON structure only. Follow the [reference host and release gates](specs/production.md#5-publish-reproducible-performance-evidence) before reporting release performance.

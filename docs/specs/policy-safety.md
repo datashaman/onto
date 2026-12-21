@@ -113,6 +113,6 @@ Maintain a small compatibility table for **Claude Code** and **Codex** with clie
 | Diagnosis | Exercise absent configuration, unreachable databases, excessive source privileges, missing edit schema, failed reload and recovery. Verify no tables, files or audit events are created. |
 | CI and clients | Test clean, reduced, expanded, uncertain and invalid comparisons through the action. Run packaged CLI fixtures on both supported platforms and publish the client evidence table with explicit gaps. |
 
-Keep existing Rust, policy, CLI, shared-service, Compose and release automation checks green. Carry forward the [v0.7.0 manual checklist](../../VALIDATION.md) for first-use timing, offline report accessibility, upgrade rehearsal and operator-provisioned Stripe sandbox validation. Record each independently as passed, failed or skipped.
+Keep existing Rust, policy, CLI, shared-service, Compose and release automation checks green. Carry forward the [v0.7.0 manual checklist](../validation.md) for first-use timing, offline report accessibility, upgrade rehearsal and operator-provisioned Stripe sandbox validation. Record each independently as passed, failed or skipped.
 
 Deliver diff first, then doctor, the action and client evidence. Defer automatic policy rewrites, arbitrary SQL equivalence proofs, hosted review, live payments and an administration UI.

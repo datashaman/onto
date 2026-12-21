@@ -42,7 +42,7 @@ jobs:
           PATH="$(pg_config --bindir):$PATH"
           export PATH
           cargo build --locked
-          target/debug/onto test
+          ONTO_DIR=examples/listings target/debug/onto test
           python3 -B tests/policy.py target/debug/onto
           python3 tests/release.py target/debug/onto --postgres
           python3 tests/shared.py target/debug/onto

@@ -36,7 +36,7 @@ Ship prebuilt binaries for macOS arm64 and Linux x86-64 with checksums. The cloc
 onto demo
 ```
 
-Use the [listing fixture](../../ontology.yaml) and the real authorization, query and action paths. Show the purpose and result of each step. A successful run should tell this story.
+Use the [listing fixture](../../examples/listings/ontology.yaml) and the real authorization, query and action paths. Show the purpose and result of each step. A successful run should tell this story.
 
 ```text
 listing-maintenance   Read listing 1 and its agent       Price 120000

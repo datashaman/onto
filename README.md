@@ -21,7 +21,7 @@ Queries are SQL ([DataFusion](https://datafusion.apache.org/) dialect) over loca
 Parquet and JSON files, local CSV files and PostgreSQL tables.
 
 See the [product and release specifications](docs/specs/readme.md) for the roadmap and acceptance criteria, including the [proposed local HTTP setup](docs/specs/local-serving.md).
-For the current release, see [policy review](#review-policy-changes), [MCP client results](COMPATIBILITY.md) and the [operator checklist](VALIDATION.md).
+For the current release, see [policy review](#review-policy-changes), [MCP client results](docs/compatibility.md) and the [operator checklist](docs/validation.md).
 
 ## Quick start
 
@@ -36,14 +36,15 @@ onto demo
 You can also [download a prebuilt binary and checksum](https://github.com/datashaman/onto/releases/latest).
 Run `onto demo` from any directory. It uses bundled
 files and a temporary SQLite database, ignores project and service settings, and
-checks each result. [Replay the terminal recording](demo.cast) with `asciinema play demo.cast`.
+checks each result. [Replay the terminal recording](examples/listings/demo.cast) with `asciinema play examples/listings/demo.cast`.
 
-To build from this checkout with Rust, run the following commands.
+To build from this checkout and try the [listings example](examples/README.md), run these commands from the repository root.
 
 ```sh
 cargo build --locked
 export PATH="$PWD/target/debug:$PATH"
 onto demo
+cd examples/listings
 onto explain listing-maintenance Agent.phone
 onto test
 onto query owner "SELECT * FROM streetstats"
@@ -100,7 +101,7 @@ before adding grants. Detection is incomplete. New columns stay unpublished.
 ### Verify and inspect
 
 `onto explain` checks Cedar without opening a dataset. `onto test` checks the
-[policy cases](onto.tests.yaml) without opening the edit log or contacting a
+[policy cases](examples/listings/onto.tests.yaml) without opening the edit log or contacting a
 service. Action cases use the types of your supplied fixture values, so quote
 CSV strings and include every field the rules need. Outcomes are `allowed`,
 `denied`, `requires_justification` and `rule_rejected`. Errors and mismatches
@@ -118,7 +119,7 @@ Imagine you run a property marketplace. A seller reports a pricing error. Your m
 team needs to check comparable listings and correct the price. Your outreach team needs
 the agent's phone number to confirm the change.
 
-The [demo ontology](ontology.yaml) points directly at local Parquet listings and streets
+The [demo ontology](examples/listings/ontology.yaml) points directly at local Parquet listings and streets
 and a JSON file of agents. It links each listing to its street and agent by ID. To use
 your own files, change the sources and map your columns in the ontology. The same
 [source formats](#sources) work on S3.
@@ -137,7 +138,7 @@ when starting the [MCP server](#agents-mcp). The demo grants these permissions:
 
 ### Check the listing
 
-Run these commands from the repository root after the quick start. The first follows the
+Run these commands from `examples/listings/` after the quick start. The first follows the
 listing's links and returns the street and agent alongside the listing. The second compares
 prices per square metre on the same street.
 
@@ -241,7 +242,7 @@ actions:
     purposes: [listing-maintenance]
 ```
 
-See [`ontology.yaml`](ontology.yaml) for the full demo.
+See [`ontology.yaml`](examples/listings/ontology.yaml) for the full demo.
 
 Unknown configuration fields are rejected. Actions reserve `key` and `reason` for their arguments,
 so neither can appear in `set`. Each rule must return one Boolean value and only true passes.
@@ -338,7 +339,7 @@ absolute path to this repository when configuring Claude Code.
 
 ```sh
 claude mcp add onto-listings \
-  -e ONTO_DIR=/path/to/onto \
+  -e ONTO_DIR=/path/to/onto/examples/listings \
   -- /path/to/onto/target/debug/onto mcp listing-maintenance
 ```
 
@@ -375,13 +376,13 @@ Run `onto doctor` for offline checks of configuration, file access, required env
 
 ### Check pull requests
 
-The [GitHub Action](action.yml) uses a verified v0.9.0 Linux x86-64 archive. Once the release is published, obtain the reviewed release commit and archive SHA-256 independently of the candidate branch. In a consumer repository, set `ONTO_ACTION_COMMIT` to that full 40-character commit and `ONTO_ARCHIVE_SHA256` to the 64 lowercase hex digits for `onto-linux-x86_64.tar.gz`. Set `ONTO_CHECKOUT` to your trusted Onto checkout at that commit and render the [workflow template](examples/policy-review.yml).
+The [GitHub Action](action.yml) uses a verified v0.9.0 Linux x86-64 archive. Once the release is published, obtain the reviewed release commit and archive SHA-256 independently of the candidate branch. In a consumer repository, set `ONTO_ACTION_COMMIT` to that full 40-character commit and `ONTO_ARCHIVE_SHA256` to the 64 lowercase hex digits for `onto-linux-x86_64.tar.gz`. Set `ONTO_CHECKOUT` to your trusted Onto checkout at that commit and render the [workflow template](examples/github/policy-review.yml).
 
 ```sh
 mkdir -p .github/workflows
 sed -e "s/ONTO_ACTION_COMMIT/${ONTO_ACTION_COMMIT:?}/" \
     -e "s/ONTO_ARCHIVE_SHA256/${ONTO_ARCHIVE_SHA256:?}/" \
-    "$ONTO_CHECKOUT/examples/policy-review.yml" > .github/workflows/onto-policy.yml
+    "$ONTO_CHECKOUT/examples/github/policy-review.yml" > .github/workflows/onto-policy.yml
 ```
 
 Review the pins before committing. Change `project` for a nested ontology. The action defaults to the pull request base and head commits. Both must exist locally. To compare other revisions supply full `base` and `candidate` SHAs. The job summary distinguishes review required from comparison unavailable. Completed comparisons export `expand`, `reduce` and `uncertain` counts.

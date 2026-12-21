@@ -105,13 +105,15 @@ pub async fn test(o: &Ontology, yaml: &str) -> Result<()> {
     Ok(())
 }
 
+pub(crate) const LISTINGS: &str = include_str!("../examples/listings/ontology.yaml");
+
 pub async fn demo() -> Result<()> {
     let dir = tempfile::tempdir()?;
     macro_rules! bundle {
         ($($file:literal),*) => {$({
             let path = dir.path().join($file);
             std::fs::create_dir_all(path.parent().unwrap())?;
-            std::fs::write(path, include_bytes!(concat!("../", $file)))?;
+            std::fs::write(path, include_bytes!(concat!("../examples/listings/", $file)))?;
         })*};
     }
     bundle!(
@@ -120,7 +122,7 @@ pub async fn demo() -> Result<()> {
         "data/listings/dt=2026-12-19/part-00000.snappy.parquet",
         "data/listings/dt=2026-12-20/20261220_103000_00012_x7k2q_0f3c9a1e"
     );
-    let mut o = load(include_str!("../ontology.yaml"))?;
+    let mut o = load(LISTINGS)?;
     for ob in o.objects.values_mut() {
         if let Some(path) = &mut ob.source {
             *path = dir.path().join(&*path).to_str().ok_or("invalid temporary path")?.into();

@@ -75,7 +75,7 @@ Extend the [deployment runbook](../../deploy/README.md#reload-backup-and-upgrade
 
 ## 4. Verify actual HTTP clients
 
-Extend the [compatibility table](../../COMPATIBILITY.md) with separate rows for Claude Code and Codex over authenticated Streamable HTTP. Test the release candidate against a disposable HTTPS deployment with synthetic records and separate support and finance identities. Use each client's native MCP path. A raw HTTP harness remains useful regression evidence.
+Extend the [compatibility table](../compatibility.md) with separate rows for Claude Code and Codex over authenticated Streamable HTTP. Test the release candidate against a disposable HTTPS deployment with synthetic records and separate support and finance identities. Use each client's native MCP path. A raw HTTP harness remains useful regression evidence.
 
 1. Discover permitted tools, read an allowed record and verify a hidden field and a cross-tenant record stay inaccessible.
 2. Verify the client can use the returned record version, preview and submit one correction requiring finance review, and retain the approval ID. Confirm the source is unchanged while pending.
@@ -105,6 +105,6 @@ Use the median of three runs for comparison. Investigate a p95 increase above 20
 - Seed sentinel values in credentials, identities, SQL, reason and source data. Parse log lines and scrape metrics across success, denial, errors and disconnects. Require zero sentinel leaks and bounded series counts under arbitrary request IDs and unknown tool names. Confirm the proxy returns 404 for all private endpoints.
 - Exercise every setting at both bounds and outside them. Test exact row and encoded byte limits, multibyte text, linked gets, high-cardinality joins, large overlays and a stalled database. With two permits held, the third request must receive 429 within one second on the reference host. Probes must remain responsive. After cancellation require capacity recovery and a successful read within five seconds.
 - Send termination signals during reads, reload, a locked edit, approval and a simulated refund with a dropped reply. Observe readiness 503 while draining. Verify clean exit or forced exit within the configured deadline plus two seconds. Restart and prove exactly one committed effect or a recoverable pending outcome. Test a hard process kill separately.
-- Retain Rust, policy, CLI, shared-service, Compose, Action and release automation checks. Publish benchmark results, recovery rehearsal and client matrix against the same candidate. Carry forward the [manual checks](../../VALIDATION.md), including operator-only Stripe sandbox validation before v1.0. No live payment test is required.
+- Retain Rust, policy, CLI, shared-service, Compose, Action and release automation checks. Publish benchmark results, recovery rehearsal and client matrix against the same candidate. Carry forward the [manual checks](../validation.md), including operator-only Stripe sandbox validation before v1.0. No live payment test is required.
 
 Deliver instrumentation and the baseline benchmark first, then limits, shutdown and recovery, then client and performance evidence. Defer multi-instance coordination, per-tenant quotas, automatic retries, hosted monitoring, new connectors and live payments.

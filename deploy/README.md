@@ -134,4 +134,4 @@ secrets:
   stripe: {file: ./private/stripe}
 ```
 
-Use `docker compose -f deploy/compose.yaml -f "$OVERRIDE" up --build --wait` with the same private file permissions. Keep this project bound to its original sandbox through recovery. Follow the [release checklist](../VALIDATION.md).
+Use `docker compose -f deploy/compose.yaml -f "$OVERRIDE" up --build --wait` with the same private file permissions. Keep this project bound to its original sandbox through recovery. Follow the [release checklist](../docs/validation.md).

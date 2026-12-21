@@ -25,7 +25,7 @@ purposes:
 """
 WIDER = BASE.replace("id: {}", "id: {}, email: {}")
 SHARED = (ROOT / "deploy/ontology.yaml").read_text()
-STRIPE = (ROOT / "src/refund-demo.yaml").read_text()
+STRIPE = (ROOT / "examples/refunds/ontology.yaml").read_text()
 
 
 def archive_check():

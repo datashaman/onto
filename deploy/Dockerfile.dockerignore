@@ -2,7 +2,8 @@
 !Cargo.toml
 !Cargo.lock
 !src/**
-!ontology.yaml
-!data/**
+!examples/listings/ontology.yaml
+!examples/listings/data/**
+!examples/refunds/ontology.yaml
 !deploy/start.sh
 !target/debug/onto
