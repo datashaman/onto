@@ -17,12 +17,20 @@ services:
       timeout: 3s
       retries: 30
   onto:
+    mem_limit: 1g
+    stop_grace_period: 35s
     build:
       context: ..
       dockerfile: deploy/Dockerfile
     depends_on:
       db: {condition: service_healthy}
     environment:
+      ONTO_MAX_IN_FLIGHT: "${ONTO_MAX_IN_FLIGHT-8}"
+      ONTO_QUERY_TIMEOUT_MS: "${ONTO_QUERY_TIMEOUT_MS-15000}"
+      ONTO_QUERY_MEMORY_MIB: "${ONTO_QUERY_MEMORY_MIB-256}"
+      ONTO_MAX_RESULT_ROWS: "${ONTO_MAX_RESULT_ROWS-1000}"
+      ONTO_MAX_RESULT_BYTES: "${ONTO_MAX_RESULT_BYTES-1048576}"
+      ONTO_SHUTDOWN_TIMEOUT_MS: "${ONTO_SHUTDOWN_TIMEOUT_MS-30000}"
       ONTO_DIR: /project
       CRM_DATABASE_URL: postgres://reader@localhost/crm?host=/var/run/postgresql
       DATABASE_URL: postgres://writer@localhost/edits?host=/var/run/postgresql

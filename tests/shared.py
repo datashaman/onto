@@ -19,7 +19,7 @@ import time
 from urllib.parse import parse_qs
 
 ROOT = Path(__file__).resolve().parents[1]
-BIN = Path(sys.argv[1]).resolve()
+BIN: Path
 RESOURCE = "https://onto.example.com/mcp"
 pause = threading.Barrier(3)
 resume = threading.Event()
@@ -31,21 +31,26 @@ class Issuer(BaseHTTPRequestHandler):
         pass
 
     def do_POST(self):
-        if self.path == "/approvals":
+        if self.path in ("/approvals", "/mcp"):
             conn = http.client.HTTPConnection("127.0.0.1", listen, timeout=15)
             conn.request(
-                "POST",
+                self.command,
                 self.path,
-                self.rfile.read(int(self.headers["Content-Length"])),
-                {"Authorization": self.headers["Authorization"], "Content-Type": "application/json"},
+                self.rfile.read(int(self.headers.get("Content-Length", 0))),
+                {k: self.headers[k] for k in ("Authorization", "Content-Type", "Mcp-Session-Id") if k in self.headers},
             )
             response = conn.getresponse()
             body = response.read()
             self.send_response(response.status)
+            for key in ("Onto-Request-Id", "Mcp-Session-Id", "Content-Type", "WWW-Authenticate"):
+                if key in response.headers:
+                    self.send_header(key, response.headers[key])
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
             return
+        if self.command != "POST":
+            return self.send_error(404)
         assert self.headers["Authorization"] == "Basic YXBwOnNlY3JldA=="
         token = parse_qs(self.rfile.read(int(self.headers["Content-Length"])).decode())["token"][0]
         if token == "offline":
@@ -83,6 +88,8 @@ class Issuer(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(json.dumps(data).encode())
 
+    do_GET = do_DELETE = do_POST
+
 
 def certs():
     def openssl(*args):
@@ -104,6 +111,8 @@ def certs():
         "ca.crt",
         "-addext",
         "basicConstraints=critical,CA:TRUE",
+        "-addext",
+        "keyUsage=critical,keyCertSign,cRLSign",
     )
     openssl(
         "req",
@@ -161,8 +170,14 @@ def sql(stmt, db="crm"):
     ).strip()
 
 
+proxy_tls = None
+
+
 def request(token, sid=None, method="initialize", params=None, status=200, *, full=False):
-    c = http.client.HTTPConnection("127.0.0.1", listen, timeout=15)
+    if proxy_tls:
+        c = http.client.HTTPSConnection(issuer.removeprefix("https://"), context=proxy_tls, timeout=30)
+    else:
+        c = http.client.HTTPConnection("127.0.0.1", listen, timeout=15)
     headers = {"Content-Type": "application/json"}
     if token:
         headers["Authorization"] = "Bearer " + token
@@ -192,12 +207,16 @@ def request(token, sid=None, method="initialize", params=None, status=200, *, fu
         assert r.status == 200 and json.loads(body)["result"]["isError"], body
         return
     assert r.status == status, (method, status, r.status, body)
+    if status == 429:
+        assert r.headers["Retry-After"] == "1"
     if status == 401:
         assert "resource_metadata" in r.headers["WWW-Authenticate"]
     if status != 200:
         return
     if method == "initialize":
         new_sid = r.headers["Mcp-Session-Id"]
+        if full:
+            return new_sid, json.loads(body)["result"]["serverInfo"]
         request(token, new_sid, "notifications/initialized", status=202)
         return new_sid
     result = json.loads(body)["result"]
@@ -298,31 +317,69 @@ def reload_policy(content, success=True):
 
 
 def wait_for(marker):
-    import select
-
     end = time.monotonic() + 12
-    lines = []
     while time.monotonic() < end:
-        if not select.select([process.stderr], [], [], 1)[0]:
-            continue
-        line = process.stderr.readline()
-        if not line:
-            break
-        lines.append(line)
+        line = logs.readline()
         if marker in line:
-            return line
-    raise AssertionError((marker, lines))
+            return json.loads(line)["message"] if line.startswith("{") else line
+        if not line:
+            if process.poll() is not None:
+                break
+            time.sleep(0.02)
+    raise AssertionError(marker)
 
 
 def start():
-    global process, listen
-    process = subprocess.Popen([BIN, "serve"], env=env, stderr=subprocess.PIPE, text=True)
+    global process, listen, logs
+    with open("service.log", "w") as out:
+        process = subprocess.Popen([BIN, "serve"], env=env, stderr=out)
+    logs = open("service.log")
     listen = int(wait_for("listening on").strip().split(":")[-1])
 
 
 def stop():
     process.terminate()
     process.wait(timeout=10)
+    logs.close()
+
+
+def metrics():
+    c = http.client.HTTPConnection("127.0.0.1", listen, timeout=5)
+    c.request("GET", "/metrics")
+    r = c.getresponse()
+    assert r.status == 200 and r.getheader("Cache-Control") == "no-store"
+    assert r.getheader("Content-Type").startswith("text/plain")
+    return r.read().decode()
+
+
+def telemetry():
+    assert metrics() == metrics()
+    assert "onto_ready 1" in metrics()
+    request("sentinel-token", status=403)
+    sid = request("alice")
+    for i in range(10):
+        call("alice", sid, f"sentinel-tool-{i}", 403)
+    result, rid = request("alice", sid, "tools/call", dict(name="query", arguments=dict(sql="SELECT 'sentinel-data'")), full=True)
+    assert "sentinel-data" in result["content"][0]["text"]
+    assert sql(f"SELECT count(*) FROM onto_audit WHERE context->>'request_id'='{rid}'", "log") == "1"
+    call("alice", sid, "query", "denied", sql="EXPLAIN SELECT 'sentinel-sql'")
+    reload_policy("invalid", False)
+    assert "onto_ready 0" in metrics()
+    request("alice", status=503)
+    reload_policy(yaml)
+    text = metrics()
+    raw = Path("service.log").read_text()
+    assert all(secret not in text + raw for secret in ("sentinel", "alice", "sales-prod", sid, "secret"))
+    events = [json.loads(line) for line in raw.splitlines()]
+    requests = [e for e in events if e["event"] == "request"]
+    assert len(requests) == 16 and len({e["request_id"] for e in requests}) == 16
+    event, = [e for e in requests if e["request_id"] == rid]
+    assert event["operation"] == "query" and event["outcome"] == "success" and event["delivery"] == "sent"
+    assert 'onto_requests_total{operation="query",outcome="error"} 1' in text
+    assert 'onto_requests_total{operation="unknown",outcome="denied"} 10' in text
+    assert 'onto_request_duration_seconds_bucket{operation="query",le="+Inf"} 2' in text
+    assert 'onto_reload_total{outcome="failure"} 1' in text and 'onto_reload_total{outcome="success"} 1' in text
+    assert "onto_requests_in_flight 0" in text
 
 
 def exercise():
@@ -507,6 +564,112 @@ def race(left, right):
     with ThreadPoolExecutor() as pool:
         a, b = pool.submit(run, left), pool.submit(run, right)
         return a.result(), b.result()
+
+
+def budgets():
+    original = env.copy()
+    config.write_text(yaml.replace("sales-prod", "budgets"))
+    env.update(ONTO_MAX_IN_FLIGHT="2", ONTO_QUERY_TIMEOUT_MS="2000", ONTO_QUERY_MEMORY_MIB="16",
+               ONTO_MAX_RESULT_ROWS="2", ONTO_MAX_RESULT_BYTES="1024", ONTO_SHUTDOWN_TIMEOUT_MS="1000")
+    start()
+    try:
+        sid = request("alice")
+
+        def query(statement, reason=None):
+            result, _ = request("alice", sid, "tools/call", dict(name="query", arguments=dict(sql=statement)), full=True)
+            assert result["isError"] == bool(reason), result
+            if reason:
+                assert result["_meta"]["onto/limit"] == reason and "structuredContent" not in result
+            return result
+
+        query("SELECT * FROM (VALUES (1),(2),(3)) ORDER BY 1 LIMIT 2")
+        query("SELECT * FROM (VALUES (1),(2),(3))", "result_rows")
+        def raw(method, params, rid=1):
+            conn = http.client.HTTPConnection("127.0.0.1", listen, timeout=5)
+            conn.request("POST", "/mcp", json.dumps(dict(jsonrpc="2.0", method=method, id=rid, params=params)),
+                         {"Authorization": "Bearer alice", "Mcp-Session-Id": sid, "Content-Type": "application/json"})
+            return conn
+
+        params = dict(name="query", arguments=dict(sql="SELECT 'é' AS txt"))
+        size = len(raw("tools/call", params, "").getresponse().read())
+        exact = raw("tools/call", params, "x" * (1024 - size)).getresponse().read()
+        assert len(exact) == 1024 and not json.loads(exact)["result"]["isError"]
+        over = raw("tools/call", params, "x" * (1025 - size)).getresponse().read()
+        assert len(over) <= 1024 and json.loads(over)["error"]["data"]["onto/limit"] == "result_bytes"
+        discovery = json.loads(raw("tools/list", {}).getresponse().read())
+        assert discovery["error"]["data"]["onto/limit"] == "result_bytes"
+        query("SELECT repeat('é', 600) AS txt", "result_bytes")
+        query("SELECT repeat('x', 18000000) AS txt", "memory")
+        with ThreadPoolExecutor() as pool:
+            with hold("crm", "LOCK orders IN ACCESS EXCLUSIVE MODE"):
+                conn = raw("tools/call", dict(name="query", arguments=dict(sql='SELECT * FROM "order"')))
+                wait_for_lock("crm")
+                conn.close()
+                end = time.monotonic() + 1.5
+                while "onto_requests_in_flight 0" not in metrics():
+                    assert time.monotonic() < end
+                    time.sleep(0.02)
+                reads = [pool.submit(query, 'SELECT * FROM "order"', "deadline") for _ in range(2)]
+                wait_for_lock("crm")
+                end = time.monotonic() + 1
+                while "onto_requests_in_flight 2" not in metrics():
+                    assert time.monotonic() < end
+                request("offline", status=429)
+                assert time.monotonic() < end
+                probe("/readyz", 200)
+                for future in reads:
+                    future.result(timeout=4)
+            query("SELECT 1")
+            assert 'onto_limit_rejections_total{reason="deadline"} 2' in metrics()
+            _, version = read("alice", sid)
+            args = intent(version)
+            with hold("log", "LOCK onto_versions IN ACCESS EXCLUSIVE MODE"):
+                pending = pool.submit(send, "alice", sid, args)
+                wait_for_lock("log")
+                process.terminate()
+                wait_for("draining")
+                probe("/readyz", 503)
+                probe("/livez", 200)
+                request("alice", status=503)
+                process.send_signal(signal.SIGHUP)
+            receipt = pending.result()[0]
+            assert receipt["status"] == "recorded" and process.wait(timeout=3) == 0
+            stop()
+            start()
+            request("alice", sid, "ping", status=403)
+            sid = request("alice")
+            assert send("alice", sid, args)[0] == receipt
+            args = intent(read("alice", sid)[1], 128)
+            with hold("log", "LOCK onto_versions IN ACCESS EXCLUSIVE MODE"):
+                pending = pool.submit(send, "alice", sid, args)
+                wait_for_lock("log")
+                process.send_signal(signal.SIGINT)
+                wait_for("draining")
+                process.terminate()
+                assert process.wait(timeout=3) != 0
+                wait_for("forced shutdown")
+                try:
+                    pending.result()
+                except ConnectionError:
+                    pass
+                else:
+                    raise AssertionError("unexpected write response")
+            stop()
+            start()
+            sid = request("alice")
+            recorded = send("alice", sid, args)[0]
+            assert recorded["status"] == "recorded"
+            process.kill()
+            process.wait(timeout=3)
+            stop()
+            start()
+            assert send("alice", request("alice"), args)[0] == recorded
+            assert sql("SELECT count(*) FROM onto_edits WHERE dataset='budgets'", "log") == "2"
+    finally:
+        stop()
+        config.write_text(yaml)
+        env.clear()
+        env.update(original)
 
 
 def reliable_edits():
@@ -712,7 +875,7 @@ os.execv(sys.argv[1], sys.argv[1:])"""
         os.close(master)
 
 
-def approvals():
+def approval_policy():
     policy = (
         yaml.replace("sales-prod", "review")
         .replace(
@@ -739,6 +902,11 @@ objects:""",
       purpose: finance
       expires_in_seconds: 86400
 """
+    return policy
+
+
+def approvals():
+    policy = approval_policy()
     for bad in ("amount", "absent > 0", "NULL", "random() > 0.5", "now() IS NOT NULL", "(SELECT true)"):
         reload_policy(policy.replace("amount > 50000", bad), False)
     for bad in ("-1", "0", "1.5"):
@@ -1291,10 +1459,18 @@ objects:""",
         stripe.server_close()
 
 
-with tempfile.TemporaryDirectory() as tmp:
+@contextmanager
+def fixture(binary, tmp):
+    global BIN, issuer, tls, port, yaml, config, env
+    BIN = Path(binary).resolve()
+    original = Path.cwd()
     os.chdir(tmp)
     certs()
-    httpd = ThreadingHTTPServer(("127.0.0.1", 0), Issuer)
+    # Eight proxy clients and their introspection requests share the test listener.
+    class TestServer(ThreadingHTTPServer):
+        request_queue_size = 32
+
+    httpd = TestServer(("127.0.0.1", 0), Issuer)
     issuer = f"https://localhost:{httpd.server_port}"
     tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     tls.load_cert_chain("server.crt", "server.key")
@@ -1355,6 +1531,15 @@ objects:
             CRM_DATABASE_URL=f"postgres://reader@localhost:{port}/crm" + suffix,
         )
 
+        yield opts
+    finally:
+        httpd.shutdown()
+        subprocess.run(["pg_ctl", "-D", "pg", "stop"], check=True)
+        os.chdir(original)
+
+
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory() as tmp, fixture(sys.argv[1], tmp) as opts:
         def rejected(settings):
             p = subprocess.run([BIN, "serve"], env=settings, capture_output=True, timeout=12)
             assert p.returncode != 0 and b"panicked" not in p.stderr, p.stderr
@@ -1365,6 +1550,13 @@ objects:
             assert p.returncode == expected and "secret" not in p.stdout + p.stderr, p
             return p.stdout
 
+        for key in ("ONTO_MAX_IN_FLIGHT", "ONTO_QUERY_TIMEOUT_MS", "ONTO_QUERY_MEMORY_MIB",
+                    "ONTO_MAX_RESULT_ROWS", "ONTO_MAX_RESULT_BYTES", "ONTO_SHUTDOWN_TIMEOUT_MS"):
+            for cmd in ("serve", "doctor"):
+                result = subprocess.run([BIN, cmd], env=env | {key: "sentinel-value"}, timeout=15,
+                                        text=True, capture_output=True)
+                assert result.returncode and key in result.stderr + result.stdout
+                assert "sentinel-value" not in result.stderr + result.stdout
         assert "FAIL edit database" in doctor(1, 0)
         assert "FAIL Order schema" in doctor(1, 0, CRM_DATABASE_URL=env["CRM_DATABASE_URL"].replace("reader@", "onto@"))
         assert sql("SELECT to_regclass('onto_policy')", "log") == ""
@@ -1409,10 +1601,11 @@ objects:
             env[var] = tcp[var].split("?")[0] + "?host=" + tmp
         try:
             start()
-            request("alice")
+            telemetry()
         finally:
             stop()
         env = tcp
+        budgets()
         try:
             start()
             count = sql("SELECT count(*) FROM onto_audit", "log")
@@ -1437,7 +1630,3 @@ objects:
         for var in ("DATABASE_URL", "CRM_DATABASE_URL"):
             rejected(env | {var: env[var].split("?")[0] + "?host=" + tmp})
         print("shared service passed")
-    finally:
-        httpd.shutdown()
-        subprocess.run(["pg_ctl", "-D", "pg", "stop"], check=True)
-        os.chdir(ROOT)

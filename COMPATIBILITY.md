@@ -6,7 +6,17 @@ The following checks used the v0.8.0 working build based on `7bce891` on 21 Dece
 |---|---|---|---|
 | Codex CLI 0.179.0 | stdio | App server discovered the permitted action, returned only visible fields, denied a guessed action, rejected an invalid amount and persisted one valid edit. Independent history showed 100 → 250. | Passed |
 | Claude Code 2.1.346 | stdio | Local registration and connection via `claude mcp get` | Connected. Tool calls untested |
-| Codex CLI 0.179.0 and Claude Code 2.1.346 | Streamable HTTP | Version metadata, pending outcomes and session renewal | Untested with these clients |
+
+## Authenticated Streamable HTTP
+
+Checked on 21 December 2026 UTC with the v0.9.0 working build based on `661ed95`, macOS 15.8.2 ARM64. Both clients used disposable bearer credentials, a local HTTPS proxy and HTTPS introspection. No model turn was submitted.
+
+| Client | Connection | Discovery, scoped read, hidden email and cross-tenant denial | Record version, preview, submission | Separate finance decision, status, replay, stale version and bounded read | Old session denied and revoked field hidden after reconnect |
+|---|---|---|---|---|---|
+| Codex CLI 0.179.0 | Passed | Passed | Passed | Passed | Passed |
+| Claude Code 2.1.346 | Passed | Untested | Untested | Untested | Untested |
+
+Codex used its app server and a separate reviewer CLI terminal. The fixture checked zero edits while pending and one after replay. Reconnection started a new client process. Claude Code confirmed connectivity through `mcp get`. Tool behavior through Claude Code still needs verification.
 
 ## Reproduce locally
 
@@ -16,9 +26,11 @@ Install the desired client separately. Run from the checkout on a Unix host. The
 cargo build --locked
 python3 tests/clients.py target/debug/onto codex
 python3 tests/clients.py target/debug/onto claude
+python3 -B tests/clients.py target/debug/onto codex --http
+python3 -B tests/clients.py target/debug/onto claude --http
 ```
 
-Each invocation creates a temporary configuration and synthetic CSV project, sets an isolated client home and deletes both on exit. Client startup may attempt network connections. During this run the Codex app server logged a failed Responses WebSocket connection. Local MCP calls and the history check completed successfully. The checks pass no account credentials. For release evidence record the exact build commit with `git rev-parse HEAD` from a clean checkout, client version, platform, date, transport and observed outcomes.
+The HTTP checks also require PostgreSQL tools and OpenSSL on PATH. Run on an isolated host because the temporary database trusts local clients. Each invocation creates a temporary configuration and synthetic CSV project, sets an isolated client home and deletes both on exit. Client startup may attempt network connections. During this run the Codex app server logged a failed Responses WebSocket connection. Local MCP calls and the history check completed successfully. The checks pass no account credentials. For release evidence record the exact build commit with `git rev-parse HEAD` from a clean checkout, client version, platform, date, transport and observed outcomes.
 
 For a manual HTTP check use the [disposable deployment](deploy/README.md) with test identities. Point the client at the HTTPS MCP resource. Discover the tools, read Order 42, verify the client can supply the returned record version, preview a 60,000-cent correction and submit once with a fresh retry key. Verify pending status and unchanged data. Use the separate finance terminal to decide, then verify status and history. Reload the service and confirm the old session is rejected and a fresh session works. Remove the test connection, revoke test credentials and stop the isolated deployment. Keep tokens and transcripts private.
 

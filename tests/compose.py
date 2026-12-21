@@ -76,6 +76,7 @@ def exercise():
                 assert port == "8443/tcp" and bindings == [{"HostIp": "127.0.0.1", "HostPort": "8443"}]
     request("/readyz", status=404)
     request("/livez", status=404)
+    request("/metrics", status=404)
     request("/.well-known/oauth-protected-resource/mcp")
     init = dict(
         jsonrpc="2.0",

@@ -20,6 +20,9 @@ use tokio::{
     task::JoinSet,
 };
 use uuid::Uuid;
+pub mod limits;
+mod metrics;
+use metrics::{Metrics, Trace, log};
 
 // serde_json::Value normally keeps the last occurrence of a duplicate key.
 struct Unique(Value);
@@ -75,7 +78,7 @@ impl<'de> Deserialize<'de> for Unique {
 
 type Reply = Response<Full<Bytes>>;
 fn reply(code: Status, data: Value) -> Reply {
-    let bytes = if data.is_null() { Bytes::new() } else { Bytes::from(data.to_string()) };
+    let bytes = if data.is_null() { Bytes::new() } else { limits::encode(&data) };
     Response::builder()
         .status(code)
         .header("Content-Type", "application/json")
@@ -209,7 +212,7 @@ impl Service {
             .ok_or(Status::FORBIDDEN)
     }
 
-    async fn handle(&self, req: HttpRequest<Incoming>) -> Reply {
+    fn metadata(&self, req: &HttpRequest<Incoming>) -> Reply {
         let sec = self.ontology.security.as_ref().unwrap();
         let path = req.uri().path();
         if req.method() == "GET"
@@ -220,16 +223,23 @@ impl Service {
                 json!({"resource":sec.resource,"authorization_servers":[sec.issuer],"scopes_supported":["onto:use"]}),
             );
         }
-        let reviewing = path == "/approvals";
-        if !reviewing && path != "/mcp" {
-            return reply(Status::NOT_FOUND, Value::Null);
-        }
-        let mut context = json!({"request_id":Uuid::new_v4().to_string(),"revision":self.revision});
+        reply(Status::NOT_FOUND, Value::Null)
+    }
+
+    async fn handle(&self, req: HttpRequest<Incoming>, trace: &mut Trace, limits: &limits::Limits, peer: &tokio::net::TcpStream) -> Reply {
+        let sec = self.ontology.security.as_ref().unwrap();
+        let reviewing = req.uri().path() == "/approvals";
+        trace.operation = "authentication";
+        let mut context = json!({"request_id":trace.id,"revision":self.revision});
         let mut operation = String::from("authentication");
         let mut recorded = false;
         let mut tool_error = false;
+        let mut execution = None;
         let result: std::result::Result<Reply, Status> = async {
-            let (identity, review_scope) = self.authenticate(&req).await?;
+            let start = Instant::now();
+            let auth = self.authenticate(&req).await;
+            trace.auth = Some(start.elapsed());
+            let (identity, review_scope) = auth?;
             context["issuer"] = json!(sec.issuer);
             context["dataset"] = json!(sec.dataset);
             context.as_object_mut().unwrap().extend(json!(identity).as_object().unwrap().clone());
@@ -260,6 +270,7 @@ impl Service {
                 }
                 if req.method() == "DELETE" {
                     operation = "end session".into();
+                    trace.operation = "session";
                     sessions.remove(id);
                     return Ok(reply(Status::NO_CONTENT, Value::Null));
                 }
@@ -280,6 +291,7 @@ impl Service {
                 .map_err(|_| Status::PAYLOAD_TOO_LARGE)?
                 .to_bytes();
             let Unique(rpc) = serde_json::from_slice(&body).map_err(|_| Status::BAD_REQUEST)?;
+            execution = Some(Instant::now());
             let scope = Arc::new(Scope {
                 snapshot: None,
                 generation: self.generation.clone(),
@@ -299,9 +311,12 @@ impl Service {
                     _ => return Err(Status::BAD_REQUEST),
                 };
                 operation = op.to_owned();
+                trace.operation = if matches!(op, "unsettled" | "reconcile" | "cancel") { "recovery" } else { "review" };
                 let data = scope.review(&self.ontology, op, id).await.map_err(|_| Status::SERVICE_UNAVAILABLE)?;
                 recorded = true;
-                return Ok(reply(Status::OK, data.ok_or(Status::NOT_FOUND)?));
+                let data = data.ok_or(Status::NOT_FOUND)?;
+                trace.business(&data);
+                return Ok(reply(Status::OK, data));
             }
             let method = rpc["method"].as_str().ok_or(Status::BAD_REQUEST)?;
             let id = &rpc["id"];
@@ -322,139 +337,210 @@ impl Service {
             }
             let server = mcp::OntoMcp::shared(self.ontology.clone(), scope.clone());
             let success = |result: Value| reply(Status::OK, json!({"jsonrpc":"2.0","id":id,"result":result}));
-            match method {
-                "initialize" => {
-                    operation = "initialize".into();
-                    if sid.is_some() {
-                        return Err(Status::FORBIDDEN);
-                    }
-                    let version = params["protocolVersion"]
-                        .as_str()
-                        .filter(|v| matches!(*v, "2025-03-26" | "2025-06-18" | "2025-11-25"))
-                        .unwrap_or("2025-11-25");
-                    let mut res = success(json!({"protocolVersion":version,"capabilities":{"tools":{}},
-                        "serverInfo":{"name":"onto","version":env!("CARGO_PKG_VERSION")}}));
-                    let key = Uuid::new_v4().to_string();
-                    res.headers_mut().insert("mcp-session-id", key.parse().unwrap());
-                    let mut sessions = self.sessions.lock().unwrap();
-                    sessions.retain(|_, (_, ts)| ts.elapsed() < Duration::from_secs(3600));
-                    if sessions.len() >= 10000 {
-                        return Err(Status::SERVICE_UNAVAILABLE);
-                    }
-                    sessions.insert(key, (identity, Instant::now()));
-                    Ok(res)
-                }
-                "notifications/initialized" | "notifications/cancelled" => {
-                    operation = "notification".into();
-                    Ok(reply(Status::ACCEPTED, Value::Null))
-                }
-                "ping" => {
-                    operation = "ping".into();
-                    Ok(success(json!({})))
-                }
-                "tools/list" => {
-                    operation = "tools/list".into();
-                    Ok(success(json!({"tools":server.tools().await.map_err(|_|Status::SERVICE_UNAVAILABLE)?})))
-                }
-                "tools/call" => {
-                    operation = "tools/call".into();
-                    let name = params["name"].as_str().ok_or(Status::BAD_REQUEST)?;
-                    let empty = Map::new();
-                    let args = match params.get("arguments") {
-                        None => &empty,
-                        Some(a) => a.as_object().ok_or(Status::BAD_REQUEST)?,
-                    };
-                    let tools = server.tools().await.map_err(|_| Status::SERVICE_UNAVAILABLE)?;
-                    let tool = tools.iter().find(|t| t.name == name).ok_or(Status::FORBIDDEN)?;
-                    if args.keys().any(|k| tool.input_schema["properties"].get(k).is_none()) {
-                        return Err(Status::FORBIDDEN);
-                    }
-                    operation = name.to_owned();
-                    if tool
-                        .input_schema
-                        .get("required")
-                        .and_then(Value::as_array)
-                        .is_some_and(|keys| keys.iter().any(|key| !args.contains_key(key.as_str().unwrap())))
-                        || args.iter().any(|(k, v)| tool.input_schema["properties"][k]["type"] == "string" && !v.is_string())
-                    {
-                        return Err(Status::BAD_REQUEST);
-                    }
-                    let structured = |data: Value| {
-                        let error = matches!(data["status"].as_str(), Some("unavailable" | "conflict" | "idempotency_mismatch"));
-                        success(json!({"isError":error,"structuredContent":data,"content":[{"type":"text","text":data.to_string()}]}))
-                    };
-                    if name == "approval_status" {
-                        let approval_id = args["approval_id"].as_str().ok_or(Status::BAD_REQUEST)?;
-                        let data = scope.review(&self.ontology, name, approval_id).await.map_err(|_| Status::SERVICE_UNAVAILABLE)?;
-                        recorded = true;
-                        return Ok(structured(data.unwrap_or_else(|| json!({"status":"unavailable"}))));
-                    }
-                    let preview = name.starts_with("preview_");
-                    if let Some(action) = name.strip_prefix("act_").or_else(|| name.strip_prefix("preview_")) {
-                        for field in ["expected_version", "idempotency_key"] {
-                            if preview && field == "idempotency_key" {
-                                continue;
-                            }
-                            let value = args[field].as_str().ok_or(Status::BAD_REQUEST)?;
-                            let uuid = Uuid::parse_str(value).map_err(|_| Status::BAD_REQUEST)?;
-                            if uuid.to_string() != value {
-                                return Err(Status::BAD_REQUEST);
-                            }
+            let name = params["name"].as_str().unwrap_or_default();
+            let read = method == "tools/list" || (method == "tools/call"
+                && (matches!(name, "query" | "get" | "describe") || name.starts_with("preview_")));
+            let dispatch = async {
+                match method {
+                    "initialize" => {
+                        operation = "initialize".into();
+                        trace.operation = "session";
+                        if sid.is_some() {
+                            return Err(Status::FORBIDDEN);
                         }
-                        if args["reason"].as_str().is_none_or(|s| s.trim().is_empty()) {
+                        let version = params["protocolVersion"]
+                            .as_str()
+                            .filter(|v| matches!(*v, "2025-03-26" | "2025-06-18" | "2025-11-25"))
+                            .unwrap_or("2025-11-25");
+                        let mut res = success(json!({"protocolVersion":version,"capabilities":{"tools":{}},
+                            "serverInfo":{"name":"onto","version":env!("CARGO_PKG_VERSION")}}));
+                        let key = Uuid::new_v4().to_string();
+                        res.headers_mut().insert("mcp-session-id", key.parse().unwrap());
+                        let mut sessions = self.sessions.lock().unwrap();
+                        sessions.retain(|_, (_, ts)| ts.elapsed() < Duration::from_secs(3600));
+                        if sessions.len() >= 10000 {
+                            return Err(Status::SERVICE_UNAVAILABLE);
+                        }
+                        sessions.insert(key, (identity, Instant::now()));
+                        Ok(res)
+                    }
+                    "notifications/initialized" | "notifications/cancelled" => {
+                        operation = "notification".into();
+                        trace.operation = "session";
+                        Ok(reply(Status::ACCEPTED, Value::Null))
+                    }
+                    "ping" => {
+                        operation = "ping".into();
+                        trace.operation = "session";
+                        Ok(success(json!({})))
+                    }
+                    "tools/list" => {
+                        operation = "tools/list".into();
+                        trace.operation = "discovery";
+                        Ok(success(json!({"tools":server.tools().await.map_err(|_|Status::SERVICE_UNAVAILABLE)?})))
+                    }
+                    "tools/call" => {
+                        operation = "tools/call".into();
+                        trace.operation = "unknown";
+                        let name = params["name"].as_str().ok_or(Status::BAD_REQUEST)?;
+                        let empty = Map::new();
+                        let args = match params.get("arguments") {
+                            None => &empty,
+                            Some(a) => a.as_object().ok_or(Status::BAD_REQUEST)?,
+                        };
+                        let tools = server.tools().await.map_err(|_| Status::SERVICE_UNAVAILABLE)?;
+                        let tool = tools.iter().find(|t| t.name == name).ok_or(Status::FORBIDDEN)?;
+                        if args.keys().any(|k| tool.input_schema["properties"].get(k).is_none()) {
+                            return Err(Status::FORBIDDEN);
+                        }
+                        operation = name.to_owned();
+                        trace.operation = match name {
+                            "approval_status" => "status",
+                            "query" => "query",
+                            "get" => "get",
+                            "describe" => "describe",
+                            _ if name.starts_with("preview_") => "preview",
+                            _ if name.starts_with("act_") => "action",
+                            _ => "unknown",
+                        };
+                        if tool
+                            .input_schema
+                            .get("required")
+                            .and_then(Value::as_array)
+                            .is_some_and(|keys| keys.iter().any(|key| !args.contains_key(key.as_str().unwrap())))
+                            || args.iter().any(|(k, v)| tool.input_schema["properties"][k]["type"] == "string" && !v.is_string())
+                        {
                             return Err(Status::BAD_REQUEST);
                         }
-                        let data = scope.change(&self.ontology, action, args, preview).await.map_err(|_| Status::SERVICE_UNAVAILABLE)?;
-                        recorded = true;
-                        return Ok(structured(data));
-                    }
-                    let mut version = None;
-                    let mut reader = server;
-                    let object = args.get("object").and_then(Value::as_str).unwrap_or("");
-                    let key = args.get("key").and_then(Value::as_str).unwrap_or("");
-                    let editable = name == "get"
-                        && self.ontology.actions.values().any(|a| a.on == object && a.purposes.contains(&scope.identity.purpose));
-                    if editable {
-                        let mut read = (*scope).clone();
-                        version = read.snapshot(&self.ontology, object, key).await.map_err(|_| Status::SERVICE_UNAVAILABLE)?;
-                        reader = mcp::OntoMcp::shared(self.ontology.clone(), Arc::new(read));
-                    }
-                    let result = reader.call(name, args).await;
-                    if result.as_ref().is_err_and(|e| e.is::<sqlx::Error>()) {
-                        return Err(Status::SERVICE_UNAVAILABLE);
-                    }
-                    recorded = result.is_ok() && name != "describe";
-                    tool_error = result.is_err();
-                    let text = result.unwrap_or_else(|_| "operation unavailable".to_owned());
-                    let mut data = json!({"isError":tool_error,"content":[{"type":"text","text":text}]});
-                    if editable && !tool_error {
-                        let version = match version {
-                            Some(v) => v,
-                            None => scope.initial(object, key).await.map_err(|_| Status::SERVICE_UNAVAILABLE)?,
+                        let mut structured = |data: Value| {
+                            trace.business(&data);
+                            let error = matches!(data["status"].as_str(), Some("unavailable" | "conflict" | "idempotency_mismatch"));
+                            success(json!({"isError":error,"structuredContent":data,"content":[{"type":"text","text":data.to_string()}]}))
                         };
-                        data["_meta"] = json!({"onto/recordVersion":version});
+                        if name == "approval_status" {
+                            let approval_id = args["approval_id"].as_str().ok_or(Status::BAD_REQUEST)?;
+                            let data = scope.review(&self.ontology, name, approval_id).await.map_err(|_| Status::SERVICE_UNAVAILABLE)?;
+                            recorded = true;
+                            return Ok(structured(data.unwrap_or_else(|| json!({"status":"unavailable"}))));
+                        }
+                        let preview = name.starts_with("preview_");
+                        if let Some(action) = name.strip_prefix("act_").or_else(|| name.strip_prefix("preview_")) {
+                            for field in ["expected_version", "idempotency_key"] {
+                                if preview && field == "idempotency_key" {
+                                    continue;
+                                }
+                                let value = args[field].as_str().ok_or(Status::BAD_REQUEST)?;
+                                let uuid = Uuid::parse_str(value).map_err(|_| Status::BAD_REQUEST)?;
+                                if uuid.to_string() != value {
+                                    return Err(Status::BAD_REQUEST);
+                                }
+                            }
+                            if args["reason"].as_str().is_none_or(|s| s.trim().is_empty()) {
+                                return Err(Status::BAD_REQUEST);
+                            }
+                            let data = scope.change(&self.ontology, action, args, preview).await.map_err(|_| Status::SERVICE_UNAVAILABLE)?;
+                            recorded = true;
+                            return Ok(structured(data));
+                        }
+                        let mut version = None;
+                        let mut reader = server;
+                        let object = args.get("object").and_then(Value::as_str).unwrap_or("");
+                        let key = args.get("key").and_then(Value::as_str).unwrap_or("");
+                        let editable = name == "get"
+                            && self.ontology.actions.values().any(|a| a.on == object && a.purposes.contains(&scope.identity.purpose));
+                        if editable {
+                            let mut read = (*scope).clone();
+                            version = read.snapshot(&self.ontology, object, key).await.map_err(|_| Status::SERVICE_UNAVAILABLE)?;
+                            reader = mcp::OntoMcp::shared(self.ontology.clone(), Arc::new(read));
+                        }
+                        let result = reader.call(name, args).await;
+                        if let Err(e) = &result && let Some(df) = e.downcast_ref::<datafusion::error::DataFusionError>()
+                            && matches!(df.find_root(), datafusion::error::DataFusionError::ResourcesExhausted(_)) {
+                            limits::mark("memory");
+                        }
+                        if result.as_ref().is_err_and(|e| e.is::<sqlx::Error>()) {
+                            return Err(Status::SERVICE_UNAVAILABLE);
+                        }
+                        recorded = result.is_ok() && name != "describe";
+                        tool_error = result.is_err();
+                        let text = result.unwrap_or_else(|_| "operation unavailable".to_owned());
+                        let mut data = json!({"isError":tool_error,"content":[{"type":"text","text":text}]});
+                        if editable && !tool_error {
+                            let version = match version {
+                                Some(v) => v,
+                                None => scope.initial(object, key).await.map_err(|_| Status::SERVICE_UNAVAILABLE)?,
+                            };
+                            data["_meta"] = json!({"onto/recordVersion":version});
+                        }
+                        Ok(success(data))
                     }
-                    Ok(success(data))
+                    _ => {
+                        operation = "unknown".into();
+                        trace.operation = "unknown";
+                        Err(Status::BAD_REQUEST)
+                    }
                 }
-                _ => {
-                    operation = "unknown".into();
-                    Err(Status::BAD_REQUEST)
+            };
+            if !read {
+                return dispatch.await;
+            }
+            let deadline = tokio::time::Instant::now() + limits.timeout;
+            // Monitor EOF only after consuming the body. Writes must finish even on disconnect.
+            limits::start(deadline);
+            let mut byte = [0];
+            let result = tokio::select! {
+                result = tokio::time::timeout_at(deadline, dispatch) => result,
+                closed = peer.peek(&mut byte) => {
+                    limits::finish();
+                    return Err(if matches!(closed, Ok(0) | Err(_)) { Status::REQUEST_TIMEOUT } else { Status::BAD_REQUEST });
                 }
+            };
+            let limit = limits::finish();
+            let reason = match result {
+                Err(_) => "deadline",
+                Ok(_) if tokio::time::Instant::now() >= deadline => "deadline",
+                Ok(response) => match limit {
+                    Some(reason) => reason,
+                    None => return response,
+                },
+            };
+            trace.reason = Some(reason);
+            tool_error = true;
+            let message = match reason {
+                "deadline" => "Read deadline exceeded",
+                "memory" => "Query memory limit exceeded",
+                _ => "Result too large. Narrow the projection or use an explicit SQL LIMIT.",
+            };
+            let id = if id.to_string().len() > limits.bytes - 512 { &Value::Null } else { id };
+            if method == "tools/list" || id.is_null() {
+                Ok(reply(Status::OK, json!({"jsonrpc":"2.0","id":id,"error":{"code":-32000,"message":message,"data":{"onto/limit":reason}}})))
+            } else {
+                Ok(success(json!({"isError":true,"_meta":{"onto/limit":reason},"content":[{"type":"text","text":message}]})))
             }
         }
         .await;
-        let identify = |mut response: Reply| {
-            response.headers_mut().insert("onto-request-id", context["request_id"].as_str().unwrap().parse().unwrap());
-            response
-        };
+        trace.execution = execution.map(|start| start.elapsed());
+        if tool_error {
+            trace.outcome = "error";
+        }
         if !recorded {
             let outcome = if result.is_ok() && !tool_error { "allowed" } else { "denied" };
-            let Ok(mut conn) = self.db.acquire().await else { return identify(reply(Status::SERVICE_UNAVAILABLE, Value::Null)) };
-            if security::audit(&mut conn, &context, &operation, outcome, &[]).await.is_err() {
-                return identify(reply(Status::SERVICE_UNAVAILABLE, Value::Null));
+            let start = Instant::now();
+            let audit = async {
+                let mut conn = self.db.acquire().await?;
+                security::audit(&mut conn, &context, &operation, outcome, &[]).await
+            };
+            let failed = if matches!(trace.operation, "query" | "get" | "describe" | "preview" | "discovery") {
+                !matches!(tokio::time::timeout(limits.timeout, audit).await, Ok(Ok(())))
+            } else {
+                audit.await.is_err()
+            };
+            if failed {
+                return reply(Status::SERVICE_UNAVAILABLE, Value::Null);
             }
+            trace.audit = Some(start.elapsed());
         }
-        identify(match result {
+        match result {
             Ok(r) => r,
             Err(code) => {
                 let mut res = reply(code, Value::Null);
@@ -467,7 +553,7 @@ impl Service {
                 }
                 res
             }
-        })
+        }
     }
 }
 
@@ -480,35 +566,70 @@ pub fn listen_address() -> Result<std::net::SocketAddr> {
 }
 
 pub async fn run() -> Result<()> {
+    let limits = Arc::new(limits::load()?);
+    let runtime = datafusion::execution::runtime_env::RuntimeEnvBuilder::new().with_memory_limit(limits.memory, 1.0).build_arc()?;
+    RUNTIME.set(runtime).map_err(|_| "runtime already initialized")?;
     let mut active = Some(Arc::new(
         Service::load_revision().await.map_err(|_| "shared service configuration, credentials or schema unavailable")?,
     ));
     let addr = listen_address()?;
     let listener = TcpListener::bind(addr).await?;
     let mut reload = signal(SignalKind::hangup())?;
-    eprintln!("listening on {}", listener.local_addr()?);
+    let metrics = Arc::new(Mutex::new(Metrics::default()));
+    metrics.lock().unwrap().accepting = true;
+    let mut term = signal(SignalKind::terminate())?;
+    let mut interrupt = signal(SignalKind::interrupt())?;
+    log(json!({"event":"startup","message":format!("listening on {}", listener.local_addr()?)}));
+    let mut draining = false;
+    let mut reloading = false;
+    let mut generation = 0u64;
+    let mut deadline = std::pin::pin!(tokio::time::sleep(Duration::ZERO));
     let mut jobs = JoinSet::new();
     let mut reloads = JoinSet::new();
     loop {
+        if metrics.lock().unwrap().in_flight == 0 {
+            if draining && reloads.is_empty() {
+                log(json!({"event":"shutdown","message":"shutdown complete"}));
+                return Ok(());
+            }
+            if reloading && !draining {
+                reloading = false;
+                reloads.spawn(Service::load_revision());
+            }
+        }
         tokio::select! {
             biased;
-            _ = reload.recv(), if reloads.is_empty() => {
+            _ = &mut deadline, if draining => {
+                log(json!({"event":"shutdown","message":"forced shutdown"}));
+                std::process::exit(1);
+            }
+            _ = async { tokio::select! { _ = term.recv() => (), _ = interrupt.recv() => () } }, if !draining => {
+                metrics.lock().unwrap().accepting = false;
                 active = None;
-                let mut jobs = std::mem::take(&mut jobs);
-                reloads.spawn(async move {
-                    // Keep probes responsive while draining the previous revision.
-                    while jobs.join_next().await.is_some() {}
-                    Service::load_revision().await
-                });
+                draining = true;
+                deadline.as_mut().reset(tokio::time::Instant::now() + limits.shutdown);
+                log(json!({"event":"drain","message":"draining"}));
+            }
+            _ = reload.recv(), if !draining && !reloading && reloads.is_empty() => {
+                active = None;
+                generation += 1;
+                let mut state = metrics.lock().unwrap();
+                state.accepting = false;
+                state.generation = generation;
+                reloading = true;
             }
             Some(result) = reloads.join_next() => {
+                if draining { continue; }
                 active = match result {
                     Ok(Ok(s)) => {
-                        eprintln!("policy activated");
+                        metrics.lock().unwrap().accepting = true;
+                        metrics.lock().unwrap().reloads[1] += 1;
+                        log(json!({"event":"activation","message":"policy activated"}));
                         Some(Arc::new(s))
                     }
                     _ => {
-                        eprintln!("reload failed; service blocked");
+                        metrics.lock().unwrap().reloads[0] += 1;
+                        log(json!({"event":"reload_failure","message":"reload failed; service blocked"}));
                         None
                     }
                 };
@@ -516,13 +637,29 @@ pub async fn run() -> Result<()> {
             Some(_) = jobs.join_next() => {}
             connection = listener.accept(), if jobs.len() < 128 => {
                 let (stream, _) = connection?;
+                use std::os::fd::AsFd;
+                let Ok(fd) = stream.as_fd().try_clone_to_owned() else { continue };
+                let Ok(socket) = tokio::net::TcpStream::from_std(fd.into()) else { continue };
                 let service = active.clone();
+                let limits = limits.clone();
+                let metrics = metrics.clone();
                 jobs.spawn(async move {
-                    let handler = service_fn(move |req: HttpRequest<Incoming>| {
+                    // One response per connection. Hyper finishes writing after the handler returns.
+                    let completed = Mutex::new(None);
+                    let handler = service_fn(|req: HttpRequest<Incoming>| {
+                        let completed = &completed;
+                        let socket = &socket;
+                        let limits = limits.clone();
+                        let metrics = metrics.clone();
                         let service = service.clone();
                         async move {
+                            let service = service.filter(|_| {
+                                let m = metrics.lock().unwrap();
+                                m.accepting && generation == m.generation
+                            });
                             if req.method() == "GET" {
                                 let ready = match req.uri().path() {
+                                    "/metrics" => return Ok(metrics.lock().unwrap().render(service.is_some())),
                                     "/livez" => Some(true),
                                     "/readyz" => Some(match &service {
                                         Some(s) => matches!(tokio::time::timeout(Duration::from_secs(2),
@@ -535,23 +672,38 @@ pub async fn run() -> Result<()> {
                                     return Ok::<_, Infallible>(reply(if ok { Status::OK } else { Status::SERVICE_UNAVAILABLE }, Value::Null));
                                 }
                             }
-                            Ok::<_, Infallible>(match service {
-                                Some(s) => s.handle(req).await,
-                                None => {
-                                    let mut response = reply(Status::SERVICE_UNAVAILABLE, Value::Null);
-                                    response.headers_mut().insert("onto-request-id", Uuid::new_v4().to_string().parse().unwrap());
-                                    response
-                                }
-                            })
+                            let business = matches!(req.uri().path(), "/mcp" | "/approvals");
+                            if !business {
+                                return Ok(match service {
+                                    Some(s) => s.metadata(&req),
+                                    None => reply(Status::SERVICE_UNAVAILABLE, Value::Null),
+                                });
+                            }
+                            let mut trace = Trace::new(metrics, service.is_some(), limits.concurrency, generation);
+                            let mut response = if let Some(s) = service && trace.admitted {
+                                limits::scoped(&limits, s.handle(req, &mut trace, &limits, socket)).await
+                            } else if trace.reason.is_some() {
+                                let mut res = reply(Status::TOO_MANY_REQUESTS, Value::Null);
+                                res.headers_mut().insert("retry-after", "1".parse().unwrap());
+                                res
+                            } else {
+                                reply(Status::SERVICE_UNAVAILABLE, Value::Null)
+                            };
+                            trace.response(&mut response);
+                            *completed.lock().unwrap() = Some(trace);
+                            Ok(response)
                         }
                     });
-                    let _ = http1::Builder::new()
+                    let result = http1::Builder::new()
                         .timer(hyper_util::rt::TokioTimer::new())
                         .header_read_timeout(Duration::from_secs(10))
                         .keep_alive(false)
                         .half_close(true)
                         .serve_connection(TokioIo::new(stream), handler)
                         .await;
+                    if let Some(mut trace) = completed.into_inner().unwrap() {
+                        trace.sent = result.is_ok();
+                    }
                 });
             }
         }

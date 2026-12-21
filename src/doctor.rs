@@ -146,6 +146,9 @@ pub async fn run(args: &[&str]) -> Result<bool> {
             check(refunds::Stripe::load().is_ok(), "ONTO_STRIPE_TEST_KEY", "Configure a Stripe test credential");
             println!("SKIP Stripe connectivity")
         }
+        if let Err(key) = serve::limits::load() {
+            check(false, key, "Use a decimal integer in the documented service range");
+        }
         let addr = serve::listen_address();
         check(addr.is_ok(), "ONTO_LISTEN", "Use a loopback socket address");
         if connect && addr.is_err() {

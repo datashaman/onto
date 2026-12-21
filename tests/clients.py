@@ -8,15 +8,21 @@ import subprocess
 import sys
 import tempfile
 
+import shared as s
+
 binary = Path(sys.argv[1]).resolve()
 
 
-def codex(d, env):
-    (d / "config.toml").write_text(f"""[mcp_servers.onto]
-command = {json.dumps(str(binary))}
+def codex(d, env, reconnect=False):
+    config = (
+        f'url = "{s.issuer}/mcp"\nbearer_token_env_var = "ONTO_TEST_TOKEN"\n'
+        if http
+        else f"""command = {json.dumps(str(binary))}
 args = ["mcp","staff"]
 env = {{ ONTO_DIR = {json.dumps(str(d))} }}
-""")
+"""
+    )
+    (d / "config.toml").write_text("[mcp_servers.onto]\n" + config)
     p = subprocess.Popen(["codex", "app-server"], cwd=d, env=env, stdin=-1, stdout=-1, text=True)
 
     def rpc(method, **params):
@@ -36,6 +42,13 @@ env = {{ ONTO_DIR = {json.dumps(str(d))} }}
         print('{"method":"initialized"}', file=p.stdin, flush=True)
         tid = rpc("thread/start", ephemeral=True, cwd=str(d))["thread"]["id"]
         server = rpc("mcpServerStatus/list", threadId=tid, serverName="onto")["data"][0]
+        if reconnect:
+            row = json.loads(tool("get", object="Order", key="42")["content"][0]["text"])
+            assert row["amount"] == 60000 and "name" not in row["customer"]
+            print("Codex HTTP reconnect and revoked field passed")
+            return
+        if http:
+            return http_checks(server, tool)
         assert "act_Fix" in server["tools"] and "act_Hidden" not in server["tools"]
         item = json.loads(tool("get", object="Item", key="1")["content"][0]["text"])
         assert item["amount"] == "100" and "secret" not in item
@@ -50,6 +63,43 @@ env = {{ ONTO_DIR = {json.dumps(str(d))} }}
         p.wait(timeout=10)
 
 
+def http_checks(server, tool):
+    assert "act_CorrectAmount" in server["tools"]
+    item = tool("get", object="Order", key="42")
+    row = json.loads(item["content"][0]["text"])
+    assert row["amount"] == 100 and "email" not in row["customer"]
+    assert tool("get", object="Order", key="99")["isError"]
+    assert tool("query", sql="SELECT * FROM (VALUES (1),(2))")["isError"]
+    print("Codex HTTP discovery, scoped read, denial and bounded query passed")
+    args = s.intent(item["_meta"]["onto/recordVersion"], 60000)
+    preview = tool("preview_CorrectAmount", **{k: v for k, v in args.items() if k != "idempotency_key"})
+    assert json.loads(preview["content"][0]["text"])["requires_approval"]
+
+    def submit():
+        return json.loads(tool("act_CorrectAmount", **args)["content"][0]["text"])
+
+    result = submit()
+    aid = result["approval_id"]
+    assert result["status"] == "pending" and s.sql("SELECT count(*) FROM onto_edits", "log") == "0"
+    s.reviewer_cli("approve", aid, True)
+    status = json.loads(tool("approval_status", approval_id=aid)["content"][0]["text"])
+    assert status["status"] == "recorded"
+    assert submit()["approval_id"] == aid
+    assert s.sql("SELECT count(*) FROM onto_edits", "log") == "1"
+    stale = tool("act_CorrectAmount", **s.intent(args["expected_version"], 61000))
+    assert stale["isError"] and json.loads(stale["content"][0]["text"])["status"] == "conflict"
+    s.reload_policy(s.approval_policy().replace("Customer.name, ", ""))
+    try:
+        expired = tool("get", object="Order", key="42")
+    except AssertionError as error:
+        assert str(error) == "mcpServer/tool/call"
+    else:
+        assert expired["isError"]
+    assert 'onto_requests_total{operation="authentication",outcome="denied"}' in s.metrics()
+    print("Codex HTTP preview, approval, status, replay, stale version and expired session passed")
+
+
+http = sys.argv[3:] == ["--http"]
 with tempfile.TemporaryDirectory() as tmp:
     d = Path(tmp).resolve()
     env = dict(
@@ -73,7 +123,49 @@ actions:
     client = sys.argv[2]
     assert client in ("codex", "claude")
     subprocess.run([client, "--version"], cwd=d, env=env, check=True)
-    if client == "codex":
+    if http:
+        with tempfile.TemporaryDirectory() as root, s.fixture(binary, root):
+            s.config.write_text(s.approval_policy())
+            s.env["ONTO_MAX_RESULT_ROWS"] = "1"
+            env.update(
+                ONTO_TEST_TOKEN="alice",
+                SSL_CERT_FILE=s.env["ONTO_OAUTH_CA"],
+                NODE_EXTRA_CA_CERTS=s.env["ONTO_OAUTH_CA"],
+            )
+            try:
+                s.start()
+                if client == "codex":
+                    signal.signal(signal.SIGALRM, signal.default_int_handler)
+                    signal.alarm(60)
+                    codex(d, env)
+                    codex(d, env, reconnect=True)
+                else:
+                    subprocess.run(
+                        [
+                            "claude",
+                            "mcp",
+                            "add",
+                            "--transport",
+                            "http",
+                            "onto",
+                            s.issuer + "/mcp",
+                            "--header",
+                            "Authorization: Bearer alice",
+                        ],
+                        cwd=d,
+                        env=env,
+                        check=True,
+                        capture_output=True,
+                        timeout=30,
+                    )
+                    status = subprocess.check_output(
+                        ["claude", "mcp", "get", "onto"], cwd=d, env=env, text=True, timeout=30
+                    )
+                    assert "Connected" in status, "Claude Code did not confirm HTTP connection"
+                    print("Claude Code HTTP connection passed")
+            finally:
+                s.stop()
+    elif client == "codex":
         signal.signal(signal.SIGALRM, signal.default_int_handler)
         signal.alarm(60)
         codex(d, env)

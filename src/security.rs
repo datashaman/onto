@@ -155,7 +155,7 @@ impl Scope {
     }
 
     pub(crate) async fn edits(&self, conn: &mut PgConnection, name: &str, key: Option<&str>) -> Result<Edits> {
-        Ok(sqlx::query_as(
+        let mut rows = sqlx::query_as::<_, (String, String, String)>(
             "SELECT DISTINCT ON (e.key,f.key) e.key,f.key,f.value #>> '{}'
             FROM onto_edits e CROSS JOIN LATERAL jsonb_each(e.after) f
             WHERE dataset=$1 AND tenant=$2 AND object=$3 AND ($4::text IS NULL OR e.key=$4)
@@ -165,13 +165,19 @@ impl Scope {
         .bind(&self.identity.tenant)
         .bind(name)
         .bind(key)
-        .fetch_all(conn)
-        .await?)
+        .fetch(conn);
+        let mut edits = Vec::new();
+        while let Some(row) = rows.try_next().await? {
+            serve::limits::reserve(256 + 2 * (row.0.len() + row.1.len() + row.2.len()))?;
+            edits.push(row);
+        }
+        Ok(edits)
     }
 
     pub async fn snapshot(&mut self, o: &Ontology, name: &str, key: &str) -> Result<Option<String>> {
         let mut tx = self.db.begin().await?;
         sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY").execute(&mut *tx).await?;
+        serve::limits::statement_timeout(&mut tx).await?;
         let version =
             sqlx::query_scalar("SELECT version FROM onto_versions WHERE dataset=$1 AND tenant=$2 AND object=$3 AND key=$4")
                 .bind(&self.dataset)
@@ -195,6 +201,7 @@ impl Scope {
     // initial version corresponding to our pre-edit snapshot, never the newer version.
     pub async fn initial(&self, name: &str, key: &str) -> Result<String> {
         let mut tx = self.db.begin().await?;
+        serve::limits::statement_timeout(&mut tx).await?;
         sqlx::query(
             "INSERT INTO onto_versions(dataset,tenant,object,key,initial,version)
             VALUES ($1,$2,$3,$4,$5,$5) ON CONFLICT DO NOTHING",

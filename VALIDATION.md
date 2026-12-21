@@ -15,3 +15,14 @@ Run only with an explicitly provisioned dedicated sandbox and the candidate bina
 3. Read the second charge. Submit 60,000 cents. Verify pending and zero provider writes. Have finance reject it. Verify zero refunds again. Reread and submit a fresh intent with a new retry key. Have a separate authorized finance reviewer approve it.
 4. Require two successful provider refunds totaling 110,000 cents, one rejected intent and no duplicates. Match scoped audit history, receipts and provider records. Only `refunded` confirms success. Stop new submissions on uncertainty and follow [recovery](EXECUTION-SPEC.md#operator-recovery). Simulate lost replies only in the automated fixture.
 5. Record counts and outcome. Refresh both source rows. Claim real sandbox validation only after a recorded pass.
+
+## Shared-service benchmark
+
+Use Python 3.11+, OpenSSL and PostgreSQL tools on PATH. Run as an unprivileged user on an isolated host. Each invocation creates temporary PostgreSQL databases, an HTTPS proxy and a synthetic issuer. The fixture uses local trust authentication. Do not run it on a multi-user host.
+
+```sh
+python3 -B tests/benchmark.py --binary target/debug/onto --smoke --output /tmp/onto-smoke.json
+python3 -B tests/benchmark.py --binary target/release/onto --output /tmp/onto-candidate.json
+```
+
+Repeat the second command with the v0.8.0 binary and a separate output path. Compare the binary hashes against the intended builds. The policy hash normalizes the ephemeral issuer port. The full run uses 10,000 orders per tenant and measures gets, ordered masked joins, derived totals and paired preview/submission operations. Each combination runs 20 warmups and three samples of 200 operations at concurrency 1 or 8. Results include raw milliseconds, percentiles, successful operations per second, error classes and Linux process peak RSS. The smoke run checks correctness and JSON structure only. Follow the [reference host and release gates](PRODUCTION-SPEC.md#5-publish-reproducible-performance-evidence) before reporting release performance.

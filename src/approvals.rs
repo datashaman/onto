@@ -228,6 +228,7 @@ impl Scope {
         let mut context = self.context.clone();
         let operation = if preview { format!("preview_{action}") } else { action.to_owned() };
         let mut tx = self.db.begin().await?;
+        if preview { serve::limits::statement_timeout(&mut tx).await?; }
         let mut replay = false;
         let result = self.submit(&mut tx, o, action, args, preview, &mut replay).await?;
         for k in ["receipt", "approval_id"] {

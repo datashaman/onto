@@ -40,7 +40,40 @@ Set `TLS_CA` to the path of the proxy's issuing CA. Only host loopback port 8443
 
 The private PostgreSQL volume seeds two synthetic orders once. Peer authentication maps container UID 65534 to reader on crm and writer on edits. Mount the socket only in trusted containers. Connect a local MCP client as Alice, read Order 42, then preview and submit CorrectAmount for 60000 with the returned version, a fresh retry key and reason. Follow the [reviewer workflow](../README.md#review-shared-corrections) with `ONTO_SERVER=https://localhost:8443` and `ONTO_SERVER_CA=$TLS_CA`. Priya should see the pending review. No payment credential is needed.
 
+## Observe a request
+
+Read JSON events from service stderr. Match the response header `Onto-Request-Id` to `request_id` and run `onto audit <dataset> <tenant> <request-id>` with authorized operator credentials. Requests that failed authentication may have no tenant record. Delivery describes the local HTTP write. Inspect the ledger before drawing conclusions about a lost reply. An HTTP 200 can carry an MCP error.
+
+Scrape `docker compose exec -T onto curl -fsS http://127.0.0.1:8080/metrics` from the trusted network namespace. Keep this endpoint private. Counters reset at startup. The readiness gauge reports policy availability. Use `/readyz` for the database check. Probes, scrapes and OAuth metadata requests are excluded from request counts.
+
+| Question | PromQL |
+|---|---|
+| What fraction of requests failed over five minutes? | `sum(rate(onto_requests_total{outcome=~"error\|unavailable"}[5m])) / sum(rate(onto_requests_total[5m]))` |
+| What is p95 latency by operation in seconds? | `histogram_quantile(0.95, sum by (le, operation) (rate(onto_request_duration_seconds_bucket[5m])))` |
+| How many operations were active at peak? | `max_over_time(onto_requests_in_flight[5m])` |
+
+## Service limits
+
+Set decimal environment variables before starting Compose. Run `onto doctor` with the same environment and project. Recreate the service after changes. HUP only reloads policy and credentials.
+
+| Setting | Default | Accepted range |
+|---|---:|---:|
+| ONTO_MAX_IN_FLIGHT | 8 | 1–120 requests |
+| ONTO_QUERY_TIMEOUT_MS | 15000 | 100–120000 ms |
+| ONTO_QUERY_MEMORY_MIB | 256 | 16–4096 MiB |
+| ONTO_MAX_RESULT_ROWS | 1000 | 1–100000 rows |
+| ONTO_MAX_RESULT_BYTES | 1048576 | 1024–16777216 bytes |
+| ONTO_SHUTDOWN_TIMEOUT_MS | 30000 | 1000–300000 ms |
+
+Before upgrading, check large reads and tool discovery against these limits. The byte cap includes the complete encoded read or preview envelope and metadata. A query over either cap returns an error without partial results. Narrow projections or add an explicit SQL limit. Check `_meta["onto/limit"]` for tool failures and JSON-RPC error data for discovery. Mutation receipts are exempt. An HTTP 429 includes `Retry-After: 1`. Preserve the original intent and retry key. Monitor `rate(onto_limit_rejections_total[5m])` by reason.
+
+The shared DataFusion pool also reserves space for materialized batches and estimates for PostgreSQL projections and edits. Temporary expression results, formatting, TLS, database buffers and the runtime can use additional memory. Compose sets a separate 1 GiB ceiling. Leave headroom when changing either budget. Check peak RSS on representative workloads.
+
 ## Reload, backup and upgrade
+
+On TERM or INT, readiness drops and new work receives 503. Allow in-flight responses to finish. Set Compose `stop_grace_period` at least five seconds above the shutdown timeout. A forced shutdown exits nonzero. Reconnect with fresh sessions. Replay lost edit replies with identical parameters and retry keys. Inspect unsettled refunds by their original IDs before explicit reconciliation. Never clear a reservation based on a timeout.
+
+Rehearse upgrades from v0.8.0 with writers stopped. Save exact policy bytes and verified dumps of both databases. Restore into isolated databases with provider egress disabled. Compare counts per dataset and tenant, versions, pending and unsettled IDs, receipts and their audit records before and after startup. Confirm no dispatch occurred. The service limits require no storage migration. Verify an older binary against a separate restored copy before authorizing rollback. Never overwrite unresolved external actions with stale backups.
 
 Keep the Compose variables above set. Stage a reviewed replacement as `deploy/project/next.yaml`.
 

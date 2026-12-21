@@ -141,8 +141,9 @@ impl Object {
         }
         let df = df.select(self.properties.keys().chain(private).map(|k| Expr::Column(Column::from_name(k))))?;
         // Materialise the boundary before the optimizer can combine it with client expressions.
-        let scoped = if schema_only { df.limit(0, Some(0))? } else { df.cache().await? };
-        ctx.register_table("src", scoped.into_view())?;
+        let schema = df.schema().inner().clone();
+        let batches = if schema_only { vec![] } else { serve::limits::collect(df, false).await? };
+        ctx.register_table("src", Arc::new(datafusion::datasource::MemTable::try_new(schema, vec![batches])?))?;
         Ok(())
     }
 
@@ -333,8 +334,8 @@ fn partitions(rel: &str) -> Partition {
 /// Every session shares one runtime, so an object store registered while building a source (in a
 /// private session) is also there when the request's session runs the plan, and S3 clients and their
 /// credentials are made once per bucket per process.
+static RUNTIME: std::sync::OnceLock<Arc<datafusion::execution::runtime_env::RuntimeEnv>> = std::sync::OnceLock::new();
 fn new_ctx() -> SessionContext {
-    static RUNTIME: std::sync::OnceLock<Arc<datafusion::execution::runtime_env::RuntimeEnv>> = std::sync::OnceLock::new();
     let rt = RUNTIME.get_or_init(|| Arc::new(datafusion::execution::runtime_env::RuntimeEnv::default()));
     SessionContext::new_with_config_rt(SessionConfig::new(), rt.clone())
 }
@@ -668,7 +669,7 @@ async fn query(o: &Ontology, pool: &Store, user: &str, purpose: &str, justificat
     }
     let df = s.ctx.sql_with_options(sql, read_only()).await?;
     let inputs = lineage::tables(df.logical_plan(), &s.views);
-    let out = df.collect().await?;
+    let out = serve::limits::collect(df, true).await?;
     report_reads(pool, &s, user, purpose, justification, "query", &inputs).await?;
     Ok(out)
 }
@@ -696,7 +697,7 @@ async fn report_reads(pool: &Store, s: &Session, user: &str, purpose: &str, just
 /// NULL in the view and left out here. Filtering in the DataFrame API keeps `value` out of any SQL.
 async fn row(ctx: &SessionContext, table: &str, field: &str, value: &str) -> Result<Option<Map<String, Value>>> {
     let df = ctx.table(table).await?.filter(cast(Expr::Column(Column::from_name(field)), DataType::Utf8).eq(lit(value)))?;
-    let batches = df.collect().await?;
+    let batches = serve::limits::collect(df.limit(0, Some(2))?, false).await?;
     match batches.iter().map(RecordBatch::num_rows).sum::<usize>() {
         0 => return Ok(None),
         1 => {}
@@ -803,7 +804,7 @@ async fn validate(
 
 async fn unique_row(source: DataFrame, ob: &Object, key: &str) -> Result<Option<RecordBatch>> {
     let row = source.filter(cast(Expr::Column(Column::from_name(&ob.key)), DataType::Utf8).eq(lit(key)))?;
-    let batches = row.collect().await?;
+    let batches = serve::limits::collect(row.limit(0, Some(2))?, false).await?;
     if batches.iter().map(RecordBatch::num_rows).sum::<usize>() != 1 {
         return Ok(None);
     }

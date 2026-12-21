@@ -56,6 +56,7 @@ async fn connection(alias: &str, shared: bool) -> Result<PgConnection> {
 
 async fn read_only(conn: &mut PgConnection) -> Result<sqlx::Transaction<'_, sqlx::Postgres>> {
     let mut tx = conn.begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY").await?;
+    serve::limits::statement_timeout(&mut tx).await?;
     sqlx::query("SET LOCAL search_path = pg_catalog").execute(&mut *tx).await?;
     Ok(tx)
 }
@@ -236,7 +237,9 @@ pub async fn batch(path: &str, ob: &Object, schema_only: bool, predicates: &[(&s
     let mut rows = query.fetch(&mut *tx);
     while let Some(row) = rows.try_next().await? {
         for (i, col) in cols.iter_mut().enumerate() {
-            col.push(row.try_get(i)?);
+            let value: Option<&str> = row.try_get(i)?;
+            serve::limits::reserve(64 + 2 * value.map_or(0, str::len))?;
+            col.push(value.map(str::to_owned));
         }
     }
     drop(rows);
