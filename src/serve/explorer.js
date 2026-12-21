@@ -1,13 +1,13 @@
 "use strict";
 const el = id => document.getElementById(id);
 const text = (id, value) => { el(id).textContent = value; };
-const object = el("object"), mode = el("mode");
+const object = el("object");
 let token, session, catalog, sequence = 0, attempt = 0;
 
 function add(parent, tag, value) {
   const node = document.createElement(tag);
   node.textContent = value;
-  el(parent).append(node);
+  (typeof parent === "string" ? el(parent) : parent).append(node);
   return node;
 }
 
@@ -38,126 +38,307 @@ async function call(name, args) {
   return result.content[0].text;
 }
 
-function clearRecords() {
-  el("records").hidden = true;
-  text("rows", "");
-  text("range", "");
-  el("browse").disabled = false;
+const trail = [];
+let view;
+const quote = name => '"' + name.replaceAll('"', '""') + '"';
+// Keep user text outside the SQL grammar, including quotes and backslashes.
+function literal(value) {
+  const hex = Array.from(new TextEncoder().encode(value), b => b.toString(16).padStart(2, "0")).join("");
+  return hex ? "arrow_cast(decode('" + hex + "','hex'),'Utf8')" : "''";
 }
 
-async function browse(offset) {
-  clearRead();
-  const current = attempt;
-  const {key, table, fields} = catalog[object.value];
-  const reason = el("reason").value.trim();
-  if (key && fields[key] === "needs justification" && !reason) {
-    text("status", "Enter a justification to browse these keys.");
-    el("reason").focus();
-    return;
-  }
-  const columns = Object.keys(fields).filter(name => name !== key && fields[name] === "readable").slice(0, 3);
-  if (key) columns.unshift(key);
-  if (!columns.length) {
-    text("status", "Use SQL with a justification to read these fields.");
-    return;
-  }
-  const quote = name => '"' + name.replaceAll('"', '""') + '"';
-  const projection = columns.map((name, i) => 'CAST(' + quote(name) + ' AS VARCHAR) AS c' + i);
-  const sql = 'SELECT ' + projection.join(", ") + ' FROM ' + quote(table) + ' ORDER BY ' +
-    columns.map(name => quote(table) + "." + quote(name)).join(", ") + ' LIMIT 11 OFFSET ' + offset;
-  el("browse").disabled = true;
-  text("result", "Loading records…");
-  try {
-    const rows = JSON.parse(await call("query", {sql, format:"json", justification:reason}));
-    if (current !== attempt) return;
-    text("result", rows.length ? (key ? "Choose a key to open a record." : "No visible key for this object.") : "No rows returned.");
-    if (!rows.length && !offset) return;
-    const grid = add("rows", "table", "");
-    const header = grid.createTHead().insertRow();
-    for (const name of columns) {
-      const th = document.createElement("th");
-      th.textContent = name;
-      header.append(th);
-    }
-    const body = grid.createTBody();
-    for (const row of rows.slice(0, 10)) {
-      const tr = body.insertRow();
-      for (const [i, name] of columns.entries()) {
-        const cell = tr.insertCell();
-        const value = row["c" + i];
-        if (name !== key || !value) { cell.textContent = value ?? "NULL"; continue; }
-        const button = document.createElement("button");
-        button.textContent = value;
-        button.onclick = () => {
-          el("key").value = value;
-          el("read").requestSubmit();
-          el("result").focus();
-        };
-        cell.append(button);
-      }
-    }
-    el("records").hidden = false;
-    text("range", rows.length ? (offset + 1) + "–" + (offset + Math.min(rows.length, 10)) : "No rows");
-    el("prev").disabled = !offset;
-    el("next").disabled = rows.length <= 10;
-    el("prev").onclick = () => browse(offset - 10);
-    el("next").onclick = () => browse(offset + 10);
-    grid.querySelector("button")?.focus();
-  } catch (error) {
-    if (current === attempt) { clearRecords(); text("result", "No result."); failure(error); }
-  } finally { if (current === attempt) el("browse").disabled = false; }
+function button(parent, label, click) {
+  const b = add(parent, "button", label);
+  b.type = "button";
+  b.onclick = click;
+  return b;
 }
-
-el("browse").onclick = () => browse(0);
-el("reason").oninput = clearRead;
 
 function clearRead() {
-  clearRecords();
   attempt++;
-  text("status", "");
-  text("result", "Run a read to see the result.");
+  for (const id of ["result","status","notice","range"]) text(id, "");
+  el("pager").hidden = el("retry").hidden = true;
   el("run").disabled = false;
 }
 
-function chooseMode() {
+async function read(tool, args, display) {
   clearRead();
-  const lookup = mode.value === "get";
-  el("browse").hidden = !lookup && !!catalog[object.value].key;
-  el("lookup").hidden = el("sql").required = !lookup;
-  el("editor").hidden = el("key").required = lookup;
-  text("run", lookup ? "Get record" : "Run query");
+  const current = attempt;
+  text("notice", "Loading…");
+  try {
+    const data = await call(tool, args);
+    if (current !== attempt) return;
+    text("notice", "");
+    display(data);
+    if (view.focus) {
+      document.getElementById(view.focus)?.focus();
+      delete view.focus;
+    }
+  } catch (error) {
+    if (current !== attempt) return;
+    clearRead();
+    if (error instanceof TypeError || error.message.startsWith("Access refused")) return failure(error);
+    text("notice", error.message);
+    el("retry").hidden = !["records","detail"].includes(view.mode);
+  }
 }
 
-function selectObject() {
-  const item = catalog[object.value];
+function filters() {
+  el("op").parentElement.hidden = !el("field").value;
+  el("value").parentElement.hidden = !el("field").value || el("op").value !== "eq";
+}
+el("field").onchange = el("op").onchange = filters;
+el("criteria").onsubmit = event => {
+  event.preventDefault();
+  for (const id of ["search","field","op","value"]) view[id] = el(id).value;
+  view.offset = 0;
+  browse();
+};
+el("clear").onclick = () => { view = {name:view.name, mode:"records"}; render(); };
+
+function browse() {
+  const {name, search, field, op, value, offset = 0, desc} = view;
+  const {key, table, fields} = catalog[name];
+  const readable = key && fields[key] === "readable";
+  const columns = Object.keys(fields).filter(f => f !== key && fields[f] === "readable").slice(0, 3);
+  if (readable) columns.unshift(key);
+  el("criteria").hidden = !columns.length;
+  if (!columns.length) {
+    text("notice", "These fields require justification. Use By key or SQL query and provide a reason.");
+    return;
+  }
+  const sort = view.sort || columns[0];
+  text("scope", "Search in " + columns.join(", "));
+  el("field").replaceChildren(new Option("All records", ""));
+  for (const col of columns) el("field").add(new Option(col, col));
+  for (const id of ["search","field","op","value"]) el(id).value = view[id] ?? (id === "op" ? "eq" : "");
+  filters();
+  const ref = col => quote(table) + "." + quote(col);
+  const cast = col => "CAST(" + ref(col) + " AS VARCHAR)";
+  const projection = columns.map((col,i) => cast(col) + " AS c" + i);
+  const where = [];
+  if (search) {
+    const term = "lower(" + literal(search) + ")";
+    where.push("(" + columns.map(col => "strpos(lower(" + cast(col) + "), " + term + ") > 0").join(" OR ") + ")");
+  }
+  if (columns.includes(field)) {
+    where.push(op === "null" ? ref(field) + " IS NULL" : cast(field) + " = " + literal(op === "empty" ? "" : value));
+  }
+  const order = [ref(sort) + (desc ? " DESC" : " ASC") + " NULLS LAST"];
+  for (const col of readable ? [key] : columns) if (col !== sort) order.push(ref(col) + " NULLS LAST");
+  const sql = "SELECT " + projection.join(", ") + " FROM " + quote(table) +
+    (where.length ? " WHERE " + where.join(" AND ") : "") +
+    " ORDER BY " + order.join(", ") + " LIMIT 11 OFFSET " + offset;
+  read("query", {sql, format:"json"}, data => {
+    const rows = JSON.parse(data);
+    if (!rows.length) text("notice", where.length ? "No matches. Try clearing the filters." : "No records on this page.");
+    else if (!readable) text("notice", "Preview only. Opening records requires a readable key.");
+    const grid = add("result", "table", "");
+    grid.setAttribute("aria-label", name + " records");
+    const header = grid.createTHead().insertRow();
+    for (const [i,col] of columns.entries()) {
+      const th = add(header, "th", "");
+      if (sort === col) th.setAttribute("aria-sort", desc ? "descending" : "ascending");
+      const b = button(th, col + (sort === col ? (desc ? " ↓" : " ↑") : ""), () => {
+        Object.assign(view, {sort:col, desc:sort === col && !desc, offset:0, focus:b.id});
+        browse();
+      });
+      b.id = "sort-" + i;
+    }
+    const body = grid.createTBody();
+    for (const [index,row] of rows.slice(0,10).entries()) {
+      const tr = body.insertRow();
+      for (const [i,col] of columns.entries()) {
+        const cell = tr.insertCell(), v = row["c" + i];
+        if (col === key && v) {
+          button(cell, v, () => go(name,"detail",v)).id = "row-" + index;
+        } else cell.textContent = v === "" ? "(empty)" : v ?? "NULL";
+      }
+    }
+    el("pager").hidden = !offset && !rows.length;
+    text("range", rows.length ? (offset+1) + "–" + (offset+Math.min(rows.length,10)) : "No rows");
+    for (const id of ["prev","next"]) {
+      el(id).disabled = id === "prev" ? !offset : rows.length <= 10;
+      el(id).onclick = () => {
+        view.offset = offset + (id === "prev" ? -10 : 10);
+        view.focus = "sort-0";
+        browse();
+      };
+    }
+  });
+}
+
+function detail(data) {
+  // Preserve numeric IDs verbatim. Older browsers cannot recover an unsafe integer.
+  const row = JSON.parse(data, (_, v, context) => typeof v === "number" ? context?.source ?? v : v);
+  const item = catalog[view.name];
+  if (view.mode === "get") add("result","h2",view.name + " " + el("key").value);
+  const dl = add("result","dl","");
+  for (const [field, access] of Object.entries(item.fields)) {
+    const v = Object.hasOwn(row, field) ? row[field] : null;
+    add(dl,"dt",field + (access === "readable" ? "" : " · " + access));
+    add(dl,"dd",v == null ? "Unavailable" : v === "" ? "(empty)" : typeof v === "object" ? JSON.stringify(v) : String(v));
+  }
+  for (const [link, {to}] of Object.entries(item.links || {})) {
+    const target = catalog[to], key = target.key;
+    const linked = Object.hasOwn(row,link) ? row[link] : null;
+    const id = linked && Object.hasOwn(linked,key) ? linked[key] : null;
+    if (!(typeof id === "string" && id.length || Number.isSafeInteger(id))) {
+      add("result","p",link + " · Unavailable");
+      continue;
+    }
+    const label = target.fields.name === "readable" && linked.name ? " · " + linked.name : "";
+    const protectedKey = target.fields[key] !== "readable";
+    button("result", link + " → " + to + " " + id + label, () => {
+      if (!protectedKey) return go(to,"detail",String(id));
+      go(to,"get");
+      el("key").value = String(id);
+      el("reason").focus();
+    }).id = "link-" + link;
+  }
+  const raw = add("result","details","");
+  add(raw,"summary","View JSON");
+  add(raw,"pre",data);
+}
+
+function go(name, mode = "records", key) {
+  if (view) {
+    view.focus = document.activeElement.id;
+    trail.push(view);
+  }
+  view = {name, mode, key};
+  render();
+}
+
+function render() {
+  clearRead();
+  const {name, mode, key} = view;
+  object.value = name;
+  const item = catalog[name];
+  el("back").hidden = !trail.length;
+  for (const id of ["records","get","query","graph"]) {
+    el(id).setAttribute("aria-pressed", id === (mode === "detail" ? "records" : mode));
+  }
+  el("get").disabled = !item.key;
   text("table", "Table · " + item.table);
   text("fields", "");
   text("links", "");
   for (const [field, access] of Object.entries(item.fields)) {
-    add("fields", "dt", field);
-    add("fields", "dd", field === item.key ? "Key · " + access : access);
+    add("fields","dt",field);
+    add("fields","dd",field === item.key ? "Key · " + access : access);
   }
   for (const [link, target] of Object.entries(item.links || {})) {
-    const button = add("links", "button", link + " → " + target.to);
-    button.title = target.join;
-    button.onclick = () => { object.value = target.to; selectObject(); object.focus(); };
+    button("links", link + " → " + target.to, () => go(target.to)).id = "target-" + link;
   }
-  if (!el("links").childElementCount) text("links", "No visible links");
-  text("keylabel", "Record key" + (item.key ? " · " + item.key : ""));
-  el("key").value = el("reason").value = "";
-  el("key").placeholder = object.value === "Listing" ? "Try 1" : "Enter a key";
-  const columns = Object.keys(item.fields).map(field => '"' + field + '"').join(", ");
-  el("sql").value = 'SELECT ' + columns + '\nFROM "' + item.table + '"\nLIMIT 10';
-  mode.options[0].disabled = !item.key;
-  mode.value = item.key ? "get" : "query";
-  chooseMode();
+  if (!el("links").childElementCount) text("links","No visible links");
+  el("criteria").hidden = true;
+  el("criteria").reset();
+  el("read").hidden = mode !== "get" && mode !== "query";
+  el("read").reset();
+  el("lookup").hidden = el("sql").required = mode !== "get";
+  el("editor").hidden = el("key").required = mode === "get";
+  el("reason").required = mode === "get" && item.fields[item.key] === "needs justification";
+  text("reason-label", el("reason").required ? "Justification required for this key" : "Justification for identifier access (optional)");
+  text("keylabel", "Record key · " + (item.key || ""));
+  text("run", mode === "get" ? "Get record" : "Run query");
+  text("title", mode === "graph" ? "Ontology graph" : mode === "detail" ? name + " " + key : name);
+  el("title").focus();
+  if (mode === "records") return browse();
+  if (mode === "detail") return read("get",{object:name,key},detail);
+  if (mode === "graph") graph();
+  if (mode === "get") el("key").focus();
+  if (mode === "query") el("sql").value = "SELECT " + Object.keys(item.fields).map(quote).join(", ") +
+    "\nFROM " + quote(item.table) + "\nLIMIT 10";
+  document.getElementById(view.focus)?.focus();
+}
+
+el("back").onclick = () => { view = trail.pop(); render(); };
+el("retry").onclick = render;
+object.onchange = () => go(object.value);
+for (const mode of ["records","get","query","graph"]) el(mode).onclick = () => go(object.value,mode);
+el("read").oninput = clearRead;
+el("read").onsubmit = event => {
+  event.preventDefault();
+  const reason = el("reason").value.trim();
+  if (el("reason").required && !reason) {
+    text("notice","Enter a justification.");
+    return;
+  }
+  const lookup = view.mode === "get";
+  if (lookup && !reason) return go(object.value,"detail",el("key").value);
+  const args = lookup ? {object:object.value,key:el("key").value} : {sql:el("sql").value};
+  if (reason) args.justification = reason;
+  el("reason").value = "";
+  read(view.mode,args,lookup ? detail : data => add("result","pre",data));
+};
+
+function graph() {
+  const names = Object.keys(catalog).sort();
+  const neighbors = new Set();
+  const edges = [];
+  for (const from of names) {
+    for (const [label,{to}] of Object.entries(catalog[from].links || {})) {
+      edges.push({from,to,label});
+      if (view.name === from) neighbors.add(to);
+      if (view.name === to) neighbors.add(from);
+    }
+  }
+  const frame = add("result","div","");
+  frame.id = "map";
+  const list = add("result","ul","");
+  const radius = names.length === 1 ? 0 : Math.max(150, names.length * 33);
+  const width = radius * 2 + 240, height = radius * 2 + 160;
+  function svg(parent, tag, attrs) {
+    const node = document.createElementNS("http://www.w3.org/2000/svg",tag);
+    for (const [attr,value] of Object.entries(attrs)) node.setAttribute(attr,value);
+    parent.append(node);
+    return node;
+  }
+  const canvas = svg(frame,"svg",{viewBox:"0 0 " + width + " " + height,width,height,"aria-hidden":true});
+  const marker = svg(canvas,"marker",{id:"arrow",markerWidth:7,markerHeight:8,refX:6,refY:4,orient:"auto"});
+  svg(marker,"path",{d:"M0 0 L7 4 L0 8 Z",fill:"#417766"});
+  const nodes = new Map();
+  for (const [i,name] of names.entries()) {
+    const angle = i * 2 * Math.PI / names.length;
+    const x = width/2 - radius * Math.cos(angle), y = height/2 - radius * Math.sin(angle);
+    const li = add(list,"li","");
+    const b = button(li,name,() => go(name));
+    b.id = "node-" + i;
+    const links = Object.entries(catalog[name].links || {}).map(([label,l]) => label + " → " + l.to);
+    add(li,"span",links.join(" · ") || "No outgoing links");
+    nodes.set(name,{x,y,b});
+  }
+  const lanes = new Map();
+  for (const {from,to,label} of edges) {
+    const a = nodes.get(from), b = nodes.get(to);
+    const pair = JSON.stringify([from,to]);
+    const lane = lanes.get(pair) || 0;
+    lanes.set(pair,lane + 1);
+    const dx = b.x-a.x, dy = b.y-a.y, length = Math.hypot(dx,dy) || 1;
+    const bend = 32 + lane * 54;
+    const x = (a.x+b.x)/2 - dy/length*bend, y = (a.y+b.y)/2 + dx/length*bend;
+    const scale = a === b ? 0 : 1 / Math.max(Math.abs(x-b.x)/80,Math.abs(y-b.y)/23);
+    const path = a === b ?
+      `M${a.x-42} ${a.y-23} c-25 ${-55-lane*30} 109 ${-55-lane*30} 84 0` :
+      `M${a.x} ${a.y} Q${x} ${y} ${b.x+(x-b.x)*scale} ${b.y+(y-b.y)*scale}`;
+    const line = svg(canvas,"path",{d:path,stroke:"#417766","stroke-width":2,fill:"none","marker-end":"url(#arrow)"});
+    const mid = line.getPointAtLength(line.getTotalLength()/2);
+    svg(canvas,"text",{x:mid.x,y:mid.y,class:"edge"}).textContent = label;
+  }
+  for (const [name,{x,y,b}] of nodes) {
+    const g = svg(canvas,"g",{transform:`translate(${x} ${y})`,class:name === view.name ? "selected" : neighbors.has(name) ? "neighbor" : ""});
+    svg(g,"rect",{x:-78,y:-22,width:156,height:44,rx:10});
+    svg(g,"text",{}).textContent = name.length > 17 ? name.slice(0,16) + "…" : name;
+    svg(g,"title",{}).textContent = name;
+    g.onclick = () => { b.focus({preventScroll:true}); b.click(); };
+  }
 }
 
 function show(description, tools) {
   catalog = description.objects;
   text("purpose", description.purpose);
   text("endpoint", location.origin + "/mcp");
-  const names = Object.keys(catalog);
+  const names = Object.keys(catalog).sort();
   for (const name of names) object.add(new Option(name, name));
   el("why").hidden = !Object.values(catalog).some(o => Object.values(o.fields).includes("needs justification"));
   const actions = tools.filter(t => t.name.startsWith("act_"));
@@ -171,7 +352,8 @@ function show(description, tools) {
   el("workspace").hidden = el("disconnect").hidden = false;
   if (names.length) {
     if (names.includes("Listing")) object.value = "Listing";
-    selectObject();
+    el("schema").open = !matchMedia("(max-width: 760px)").matches;
+    go(object.value);
     object.focus();
   } else {
     text("status", "No visible fields. Review grants and run onto test.");
@@ -186,7 +368,12 @@ function reset(forget = true) {
     try { sessionStorage.removeItem(tokenKey); } catch { /* Storage blocked. */ }
   }
   clearRead();
-  token = session = catalog = null;
+  token = session = catalog = view = null;
+  trail.length = 0;
+  el("criteria").reset();
+  el("field").length = 1;
+  text("scope","");
+  text("title","");
   for (const id of ["fields","table","object","links","actions","purpose","access","keylabel","result"]) text(id, "");
   el("read").reset();
   el("login").reset();
@@ -227,26 +414,6 @@ window.addEventListener("pageshow", () => {
   try { saved = sessionStorage.getItem(tokenKey); } catch { return; }
   if (saved && !token) connect(saved);
 });
-
-object.onchange = selectObject;
-mode.onchange = chooseMode;
-el("read").onsubmit = async event => {
-  event.preventDefault();
-  el("browse").disabled = false;
-  const current = ++attempt;
-  const lookup = mode.value === "get";
-  const args = lookup ? {object:object.value, key:el("key").value} : {sql:el("sql").value};
-  if (el("reason").value.trim()) args.justification = el("reason").value.trim();
-  text("status", "");
-  text("result", "Reading…");
-  el("run").disabled = true;
-  try {
-    const value = await call(lookup ? "get" : "query", args);
-    if (current === attempt) text("result", value.trim() ? value : "No rows returned.");
-  } catch (error) {
-    if (current === attempt) { clearRecords(); text("result", "No result."); failure(error); }
-  } finally { if (current === attempt) el("run").disabled = false; }
-};
 
 function disconnect(forget) {
   if (session) fetch("/mcp", {method:"DELETE", redirect:"error", keepalive:true,

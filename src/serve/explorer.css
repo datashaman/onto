@@ -3,7 +3,7 @@
 [hidden] {display:none!important}
 body {margin:0}
 header {background:white;border-bottom:1px solid #d8dfda;padding:17px 0}
-header .bar,main {width:min(1080px,92%);margin:auto}
+header .bar,main {width:min(1190px,92%);margin:auto}
 .bar {display:flex;align-items:center;gap:12px;flex-wrap:wrap}
 .bar strong {font-size:23px;letter-spacing:-1px}
 header span, p, dd {color:#52655f}
@@ -11,7 +11,7 @@ header span {border-left:1px solid #ccd5cf;padding-left:12px}
 main {padding:32px 0 60px}
 #login,aside,article,#actions {background:white;border:1px solid #d7dfd8;border-radius:16px;padding:clamp(18px,3vw,32px);min-width:0}
 #login {max-width:480px;margin:8vh auto 0;box-shadow:0 12px 40px #26443809}
-small {font-size:12px;font-weight:720;text-transform:uppercase;letter-spacing:1.6px;color:#256a56}
+small {font-size:12px;font-weight:720;letter-spacing:.4px;color:#256a56}
 h1 {font-size:clamp(27px,4vw,38px);line-height:1.12;letter-spacing:-.04em;margin:14px 0}
 h2 {font-size:18px;margin:24px 0 10px}
 .bar h2 {margin:0}
@@ -25,15 +25,15 @@ label {display:block;font-size:15px;font-weight:600}
 form label {margin-top:20px}
 button {font-weight:600;cursor:pointer}
 button:hover {background:#e9f4eb}
-button:disabled {opacity:.6;cursor:wait}
+button:disabled {opacity:.6;cursor:default}
 :focus-visible {outline:3px solid #b46507;outline-offset:3px}
 .primary {background:#174c40;color:white;margin-top:16px;border:0;padding:12px 24px}
 .primary:hover {background:#216655}
 #login button {width:100%}
 #status {color:#923415;text-align:center}
 #status:empty {margin:0}
-.bar button,.bar select,#endpoint {margin:0 0 0 auto;width:auto}
-#layout {display:grid;grid-template-columns:minmax(240px,1fr) 2fr;gap:20px}
+header button,#endpoint {margin:0 0 0 auto;width:auto}
+#layout {display:grid;grid-template-columns:minmax(215px,1fr) minmax(0,3fr);gap:20px}
 dl {margin:0}
 dt {border-top:1px solid #e4eae4;padding-top:9px;overflow-wrap:anywhere}
 dd {font-size:13px;margin:0 0 9px}
@@ -41,13 +41,54 @@ dd {font-size:13px;margin:0 0 9px}
 #actions {margin-top:20px;overflow-wrap:anywhere}
 #actions h2 {margin-top:0}
 pre {overflow:auto;color:#dcf6e3;background:#16372f;border-radius:10px;padding:20px;min-height:110px;max-height:55vh}
-@media(max-width:680px){#layout {grid-template-columns:1fr}#endpoint {margin:0}#login {margin-top:2vh}header span {font-size:14px}}
-#browse {margin:16px 6px 0 0}
-#rows {overflow:auto;margin-bottom:12px}
-table {width:100%;border-collapse:collapse;text-align:left;font-size:14px}
-th,td {border-bottom:1px solid #d8dfda;padding:8px;overflow-wrap:anywhere}
-th {background:#f5f6f1}
-td button {padding:4px 10px;color:#176149;overflow-wrap:anywhere}
-#records .bar {justify-content:space-between;font-size:14px}
-#records button {margin:0}
-#records button:disabled {cursor:default}
+@media(max-width:760px){#layout {grid-template-columns:1fr}#endpoint {margin:0}#login {margin-top:2vh}header span {font-size:14px}}
+#workspace {overflow-wrap:anywhere}
+#access,#scope,#table {font-size:14px}
+#schema {margin-top:16px}
+summary {cursor:pointer;font-weight:600}
+aside {align-self:start}
+nav {display:flex;gap:4px;flex-wrap:wrap;border-bottom:1px solid #ccd5cf;padding-bottom:12px}
+nav button,th button {background:transparent;border:0;padding:8px 10px;font-size:14px}
+nav [aria-pressed=true] {background:#174c40;color:white}
+#back {color:#216655;margin-right:auto}
+article h1 {font-size:28px;margin:22px 0 12px}
+#criteria .bar {align-items:end;gap:8px}
+#criteria label {flex:1 1 120px;margin:0}
+#criteria button {margin:0;padding:10px 14px}
+#criteria .primary {border:1px solid #174c40}
+#scope {margin:5px 0 14px}
+#result {overflow:auto;margin-top:20px}
+table {width:100%;border-collapse:collapse;text-align:left;font-size:14px;font-variant-numeric:tabular-nums}
+th,td {border-bottom:1px solid #d8dfda;padding:10px 12px;white-space:pre-wrap;min-width:92px}
+th {background:#edf3ef;padding:4px;text-align:left}
+th[aria-sort] {background:#d8ede2;color:#174c40}
+th button {width:100%;text-align:left;overflow-wrap:anywhere}
+tr:hover td {background:#f5faf7}
+#result button {color:#145d46;overflow-wrap:anywhere}
+td button {padding:5px 12px;white-space:pre-wrap}
+#pager {margin-top:16px;justify-content:space-between;font-size:14px}
+#result dl {display:grid;grid-template-columns:1fr 2fr}
+#result dt,#result dd {border-top:1px solid #d8dfda;padding:12px;margin:0}
+#result dd {white-space:pre-wrap;color:#19362f;font-size:16px}
+#result>button,#result details {margin:14px 8px 0 0}
+#map {overflow:auto;background:radial-gradient(#d4dfd9 1px,transparent 1px) 0 0/16px 16px;border-radius:12px;background-color:#f6f9f7}
+#map svg {display:block;margin:auto}
+#map text {font:600 15px system-ui;text-anchor:middle;dominant-baseline:central;fill:#174c40}
+#map .edge {paint-order:stroke;stroke:#f6f9f7;stroke-width:6px;font-size:13px}
+#map g {cursor:pointer}
+#map rect {stroke:#63867b;fill:white}
+#map .neighbor rect {fill:#d8ede2}
+#map .selected rect {fill:#174c40}
+#map .selected text {fill:white}
+#map g:hover rect {stroke:#b46507;stroke-width:3}
+#result ul {list-style:none;padding:0}
+#result li {display:flex;align-items:center;flex-wrap:wrap;gap:12px;padding:8px 0;border-bottom:1px solid #d8dfda;font-size:14px}
+@media(max-width:760px){
+  main {padding-top:16px}
+  #layout {gap:12px}
+  #criteria .bar:first-child label {flex-basis:100%}
+  nav button {padding:8px 6px}
+  th,td {min-width:68px;padding:5px}
+  #result dt,#result dd {padding:8px 5px}
+  #map svg {max-width:100%;height:auto}
+}

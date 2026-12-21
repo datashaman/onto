@@ -26,32 +26,47 @@
 <p id="status" role="status"></p>
 <section id="workspace" hidden>
 <div class="bar"><small>Connected · <span id="purpose"></span></small><code id="endpoint"></code></div>
-<h1>Explore objects</h1>
 <p id="access"></p>
 <div id="layout">
 <aside>
 <label for="object">Object</label><select id="object"></select>
+<details id="schema" open><summary>Object details</summary>
 <p id="table"></p>
 <h2>Fields</h2><dl id="fields"></dl>
 <h2>Links</h2><div id="links"></div>
+</details>
 </aside>
 <article>
-<form id="read" autocomplete="off">
-<div class="bar"><h2>Read data</h2><select id="mode" aria-label="Read method"><option value="get">By key</option><option value="query">SQL query</option></select></div>
-<label id="lookup"><span id="keylabel">Record key</span><input id="key" placeholder="Enter a key" required></label>
-<label id="editor" hidden>Read-only SQL<textarea id="sql" rows="5" spellcheck="false"></textarea></label>
-<label id="why" hidden>Justification for identifier access (optional)<input id="reason"></label>
-<button type="button" id="browse">Browse records</button>
+<nav aria-label="Explore">
+<button id="back" hidden>← Back</button>
+<button id="records">Records</button>
+<button id="get">By key</button>
+<button id="query">SQL query</button>
+<button id="graph">Graph</button>
+</nav>
+<h1 id="title" tabindex="-1"></h1>
+<form id="criteria" autocomplete="off">
+<div class="bar">
+<label>Search<input id="search" type="search" aria-describedby="scope" placeholder="Find text in these records"></label>
+<button class="primary">Apply</button><button type="button" id="clear">Clear</button>
+</div>
+<p id="scope"></p>
+<div class="bar">
+<label>Filter<select id="field"><option value="">All records</option></select></label>
+<label hidden>Condition<select id="op"><option value="eq">Equals</option><option value="empty">Is empty</option><option value="null">Is NULL</option></select></label>
+<label hidden>Value<input id="value"></label>
+</div>
+</form>
+<form id="read" autocomplete="off" hidden>
+<label id="lookup"><span id="keylabel">Record key</span><input id="key"></label>
+<label id="editor">Read-only SQL<textarea id="sql" rows="5" spellcheck="false"></textarea></label>
+<label id="why"><span id="reason-label"></span><input id="reason"></label>
 <button id="run" class="primary">Get record</button>
 </form>
-<section id="records" hidden>
-<h2>Records</h2>
-<div id="rows"></div>
-<div class="bar"><button id="prev">Previous</button><span id="range" role="status"></span><button id="next">Next</button></div>
-</section>
-<h2>Result</h2>
-<pre id="result" tabindex="0" aria-live="polite"></pre>
-<p>Record lookups omit hidden fields. SQL shows masked values and NULL as blank cells.</p>
+<p id="notice" role="status"></p>
+<button id="retry" hidden>Retry</button>
+<div id="result"></div>
+<div id="pager" class="bar" hidden><button id="prev">Previous</button><span id="range" role="status"></span><button id="next">Next</button></div>
 </article>
 </div>
 <section id="actions"></section>

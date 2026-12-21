@@ -1,0 +1,53 @@
+"""Run the local explorer in Chrome against disposable projects. See docs/validation.md."""
+
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+
+from local import ROOT, serve
+
+
+def check(project, purpose, **settings):
+    with serve(binary, project, purpose, **settings) as (url, token, _, _):
+        subprocess.run(
+            ["node", ROOT / "tests/explorer.cjs", "limited" if settings else purpose, url],
+            input=token, text=True, check=True, timeout=60, env=os.environ,
+        )
+
+
+binary = Path(sys.argv[1]).resolve()
+with tempfile.TemporaryDirectory() as tmp:
+    project = Path(tmp)
+    subprocess.run([binary, "init"], cwd=project, env={"PATH": os.environ["PATH"]}, check=True)
+    check(project, "local")
+    check(project, "local", ONTO_MAX_RESULT_ROWS="1")
+    (project / "ontology.yaml").write_text("""objects:
+  Item:
+    key: id
+    source: items.json
+    properties: {id: {}, amount: {}, label: {}, parent: {}}
+    links: {next: {to: Item, via: parent}, other: {to: Item, via: parent}}
+purposes:
+  items: {reads: [Item.*]}
+  masked: {reads: [Item.label]}
+  empty: {reads: []}
+actions: {}
+""")
+    with (project / "items.json").open("w") as f:
+        for i in range(1, 24):
+            label = {1: "", 2: None, 23: "Café '%_\\<script>"}.get(i, "ordinary")
+            print(json.dumps(dict(id=2**53 + i, parent=2**53 + 1, amount=i // 2, label=label)), file=f)
+    for purpose in ("items", "masked", "empty"):
+        check(project, purpose)
+    config = project / "ontology.yaml"
+    config.write_text(config.read_text().replace("id: {}", "id: {tags: [identifier]}").replace("items:", "protected:"))
+    check(project, "protected")
+    listings = project / "listings"
+    shutil.copytree(ROOT / "examples/listings", listings, ignore=shutil.ignore_patterns(".onto", "audit.log"))
+    check(listings, "listing-maintenance")
+    check(listings, "agent-outreach")
+    assert (listings / "audit.log").read_text().count("contact") == 1

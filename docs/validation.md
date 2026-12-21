@@ -12,6 +12,21 @@ Record candidate commit, date, platform and pass, fail or skipped for each check
 - [ ] Navigate by keyboard at desktop and narrow widths. Verify the hidden phone stays out of results, logs, source and catalog. Check hostile text, empty results, unavailable keys, zero grants, justified reads and disconnect. Check for external requests and mutations. Refresh to reconnect with cleared results. Verify only the token is in sessionStorage and Disconnect removes it. Check a separate fresh tab and a browser blocking storage both prompt for a token.
 - [ ] Restart on a fixed port. Check the old token and session fail and the new token works. Follow the printed setup and removal instructions for both [native clients](compatibility.md). Record each operation separately against the [release gates](specs/local-serving.md#release-gates).
 
+### Explorer
+
+Run the [explorer checks](specs/explorer.md#release-gates) with Chrome, Node.js 22+ and Python 3.11+. Install the browser driver in a temporary directory. The shipped explorer has no external dependencies.
+
+```sh
+cargo build --locked
+driver=$(mktemp -d)
+npm install --prefix "$driver" --no-audit --no-fund --ignore-scripts playwright-core@1.66.1
+NODE_PATH="$driver/node_modules" python3 -B tests/explorer.py target/debug/onto
+```
+
+- [ ] Search for `120000`, follow Listing 1 to Agent 7 and go back twice. Verify the filtered row and focus return. Repeat at 390 pixels using only the keyboard.
+- [ ] Compare Graph with the accessible list. Switch purposes by restarting the server. Verify the previous catalog, records and reasons are gone.
+- [ ] With a low result limit, verify the explorer offers retry and still permits a narrower SQL query.
+
 ## Operator-only Stripe test
 
 Run only with an explicitly provisioned dedicated sandbox and the candidate binary. Skip and record **unverified** if unavailable. Keep keys on the server. Do not use live charges or share secrets with agents.
