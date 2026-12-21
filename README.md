@@ -469,9 +469,38 @@ PostgreSQL server tools on PATH and run as a non-root user.
 
 `python3 tests/release.py target/debug/onto` exercises the CLI and real stdio MCP
 sessions in temporary directories. Add `--postgres` with PostgreSQL server tools
-on PATH to check edits, source discovery and file joins in a private cluster. The [release workflow](.github/workflows/release.yml)
-builds macOS arm64 and Linux x86-64 archives with SHA-256 checksums on version tags
-or manual dispatch. Verify each download with `shasum -a 256 -c <archive>.sha256`.
+on PATH to check edits, source discovery and file joins in a private cluster.
+Verify a downloaded archive with `shasum -a 256 -c <archive>.sha256`.
+
+### Publishing a release
+
+The [release workflow](.github/workflows/release.yml) builds and tests Linux
+x86-64 and macOS arm64 binaries on each push to `main`. Each platform caches
+compiled dependencies separately. Manual runs build and test only.
+
+1. Merge the version change in `Cargo.toml` and `Cargo.lock` into `main`.
+2. Wait for the green **Release binaries** run for that commit. Push an
+   annotated stable tag matching the package version, for example
+   `git tag -a v0.5.0 <commit> -m "Onto v0.5.0"` followed by `git push origin v0.5.0`.
+   **Pushing the tag publishes publicly and updates Homebrew.**
+3. Check the GitHub release and the `homebrew` job. The workflow verifies both
+   archive checksums and all four uploaded digests before publishing. It then
+   updates the [tap](https://github.com/datashaman/homebrew-tap) from the
+   published digests. Rerun failed jobs to resume an interrupted upload or tap
+   update. Investigate any digest mismatch before retrying.
+
+Tags must point to a commit on `main`. A tag waits for an active push build of
+the same commit. Missing, expired or failed builds trigger a fresh build and
+the same tests. Only a successful exact-commit match can skip compilation.
+
+The `homebrew` GitHub environment allows `v*` tags only. Its
+`HOMEBREW_DEPLOY_KEY` secret holds the private half of a write deploy key
+dedicated to `datashaman/homebrew-tap`. Restrict who can push release tags.
+To revoke tap access, remove that deploy key from the tap and delete the
+environment secret.
+
+Run `actionlint` and `python3 -m unittest discover -s tests -p release_workflow.py`
+to check release automation locally with Python 3.11 or newer.
 
 ## Rust tests
 

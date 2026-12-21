@@ -2,13 +2,40 @@ name: Release binaries
 on:
   workflow_dispatch:
   push:
+    branches: [main]
     tags: ['v*']
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
+  plan:
+    permissions:
+      contents: read
+      actions: read
+      checks: read
+    runs-on: ubuntu-24.04
+    outputs:
+      reuse: ${{ steps.lookup.outputs.run }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: python3 -m unittest discover -s tests -p release_workflow.py
+      - name: Find verified main build
+        id: lookup
+        if: github.event_name == 'push' && github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main
+          python3 scripts/release.py lookup
+
   build:
+    needs: plan
+    if: needs.plan.outputs.reuse == ''
     strategy:
       matrix:
         include:
@@ -19,6 +46,12 @@ jobs:
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: release-${{ matrix.platform }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo build --release --locked
       - name: Verify packaged CLI
         run: |
@@ -39,3 +72,53 @@ jobs:
         with:
           name: onto-${{ matrix.platform }}
           path: onto-*.tar.gz*
+          if-no-files-found: error
+          compression-level: 0
+
+  publish:
+    needs: [plan, build]
+    if: >-
+      !cancelled() && github.event_name == 'push' && github.ref_type == 'tag' &&
+      needs.plan.result == 'success' &&
+      (needs.build.result == 'success' || needs.plan.outputs.reuse != '')
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Verify both archives and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUILD_RUN: ${{ needs.plan.outputs.reuse || github.run_id }}
+        run: python3 scripts/release.py publish
+
+  homebrew:
+    needs: publish
+    if: "!cancelled() && needs.publish.result == 'success'"
+    runs-on: ubuntu-24.04
+    environment: homebrew
+    concurrency: homebrew-tap
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          repository: datashaman/homebrew-tap
+          path: tap
+          ssh-key: ${{ secrets.HOMEBREW_DEPLOY_KEY }}
+      - name: Update Homebrew from published checksums
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 scripts/release.py tap
+          cd tap
+          ruby -c Formula/onto.rb
+          if git diff --quiet -- Formula/onto.rb; then exit 0; fi
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git commit -m "Update Onto to ${GITHUB_REF_NAME#v}" -- Formula/onto.rb
+          git push origin HEAD:main
