@@ -181,6 +181,10 @@ The [v0.9.0 production readiness specification](production.md) proposes request 
 
 The [v0.10.0 local serving specification](local-serving.md) proposes a synthetic starter, purpose-bound HTTP on loopback and a read-only browser explorer. A developer should fetch the first linked record within two minutes, then connect an MCP client without configuring a shared service.
 
+## Release 8 — Explore records and relationships
+
+The [v0.11.0 explorer specification](explorer.md) makes records the default view. Find a record without SQL, follow a relationship, return to the same filtered page and see the objects and links available to the current purpose.
+
 ## Scope and decisions to revisit
 
 Keep YAML in Git, SQL for queries and rules, and MCP as the agent interface. No embedded model, hosted account or graph database is required. Keep decisions in the authenticated reviewer CLI. The proposed inspector is read-only.
