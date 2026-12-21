@@ -153,6 +153,8 @@ The release gate is an end-to-end test in which two tenants use the same service
 
 ## Release 3 — Execute approved business operations
 
+The [v0.5.0 human approval specification](APPROVALS-SPEC.md) introduces preview, review and atomic approval of shared Onto edits. The proposed v0.6.0 milestone extends that workflow to external execution and reconciliation.
+
 Prove the design with a sandbox payment provider. A support agent investigates duplicate charges and requests refunds. Use integer minor units and an explicit currency. For USD, require finance approval above 50,000 cents. Reject requests exceeding the remaining refundable balance.
 
 1. Preview the proposed effect, rules and required approvals without side effects.
