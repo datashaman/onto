@@ -1,5 +1,7 @@
 """Black-box checks for onto serve. Requires OpenSSL and PostgreSQL tools on PATH."""
 
+from contextlib import contextmanager
+from uuid import UUID, uuid4
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -138,7 +140,7 @@ def sql(stmt, db="crm"):
     ).strip()
 
 
-def request(token, sid=None, method="initialize", params=None, status=200):
+def request(token, sid=None, method="initialize", params=None, status=200, *, full=False):
     c = http.client.HTTPConnection("127.0.0.1", listen, timeout=15)
     headers = {"Content-Type": "application/json"}
     if token:
@@ -152,8 +154,18 @@ def request(token, sid=None, method="initialize", params=None, status=200):
         )
     if method.startswith("notifications/"):
         del payload["id"]
-    c.request("POST", "/mcp", json.dumps(payload), headers)
+    body = json.dumps(payload)
+    if status == "duplicate":
+        body = body.replace('"amount":', '"amount": 999, "amount":')
+        status = 400
+    c.request("POST", "/mcp", body, headers)
     r = c.getresponse()
+    if status == "drop":
+        assert r.status == 200
+        r.close()
+        c.close()
+        return
+    request_id = str(UUID(r.headers["Onto-Request-Id"]))
     body = r.read()
     if status == "denied":
         assert r.status == 200 and json.loads(body)["result"]["isError"], body
@@ -168,6 +180,8 @@ def request(token, sid=None, method="initialize", params=None, status=200):
         request(token, new_sid, "notifications/initialized", status=202)
         return new_sid
     result = json.loads(body)["result"]
+    if full:
+        return result, request_id
     if method == "tools/list":
         return result["tools"]
     return result["content"][0]["text"]
@@ -175,6 +189,30 @@ def request(token, sid=None, method="initialize", params=None, status=200):
 
 def call(token, sid, name, status=200, **args):
     return request(token, sid, "tools/call", dict(name=name, arguments=args), status)
+
+
+def read(user, sid, key="42"):
+    result, _ = request(
+        user, sid, "tools/call", dict(name="get", arguments=dict(object="Order", key=key)), full=True
+    )
+    return json.loads(result["content"][0]["text"]), str(UUID(result["_meta"]["onto/recordVersion"]))
+
+
+def intent(version, amount=125, key="42"):
+    return dict(key=key, reason="verified", amount=amount, expected_version=version, idempotency_key=str(uuid4()))
+
+
+def send(user, sid, args, name="act_CorrectAmount", status=200):
+    reply = request(user, sid, "tools/call", dict(name=name, arguments=args), status, full=True)
+    if status != 200:
+        return
+    result, request_id = reply
+    data = result["structuredContent"]
+    assert json.loads(result["content"][0]["text"]) == data
+    assert result["isError"] == (data["status"] != "recorded")
+    if result["isError"]:
+        assert list(data) == ["status"]
+    return data, request_id
 
 
 def reload_policy(content, success=True):
@@ -235,6 +273,15 @@ def exercise():
     request("alice", bob, "tools/list", status=403)
     tools = request("alice", alice, "tools/list")
     assert "amount > 0" not in str(tools) and "act_CorrectAmount" in str(tools)
+    action = next(t for t in tools if t["name"] == "act_CorrectAmount")
+    assert set(action["inputSchema"]["required"]) == {
+        "reason",
+        "key",
+        "amount",
+        "expected_version",
+        "idempotency_key",
+    }
+    assert all(t["name"] not in ("audit", "history") for t in tools)
     call("alice", alice, "query", 403, tenant="south", sql="SELECT 1")
     call("alice", alice, "get", 400, object="Order")
     call("alice", alice, "get", 400, object="Order", key=42)
@@ -248,7 +295,7 @@ def exercise():
         return call(user, session, "get", status, object="Order", key=key, justification="contact")
 
     def edit(user, sid, key="42", status=200):
-        return call(user, sid, "act_CorrectAmount", status, key=key, reason="verified", amount=125)
+        return call(user, sid, "act_CorrectAmount", status, **intent(version, key=key))
 
     def total(user, sid):
         return json.loads(call(user, sid, "get", object="Nested", key="7"))["total"]
@@ -256,9 +303,10 @@ def exercise():
     with ThreadPoolExecutor() as pool:
         a = pool.submit(total, "alice", alice)
         assert total("bob", bob) == 950 and a.result() == 100
+    version = read("alice", alice)[1]
     order("alice", alice, "99", "denied")
     edit("alice", alice, "99", "denied")
-    assert sql("SELECT count(*) FROM onto_edits", "log") == "0"
+    assert sql("SELECT count(*) FROM onto_edits WHERE dataset='sales-prod'", "log") == "0"
     reload_policy(yaml.replace("customers.csv", "postgres://crm/public/customers"))
     assert json.loads(order("alice", request("alice")))["customer"] == {"id": 7, "name": "Ana"}
     for kind in ("csv", "json", "parquet"):
@@ -274,7 +322,9 @@ def exercise():
     sql("UPDATE orders SET customer_id=8 WHERE tenant_id='north'")
     assert "customer" not in json.loads(order("alice", alice))
     sql("UPDATE orders SET customer_id=7 WHERE tenant_id='north'")
-    assert "recorded" in edit("alice", alice)
+    original = intent(version)
+    receipt, _ = send("alice", alice, original)
+    assert receipt["status"] == "recorded"
     assert sql("SELECT amount FROM orders WHERE tenant_id='north'") == "100"
     stop()
     start()
@@ -298,6 +348,7 @@ def exercise():
     edit("eve", eve, status="denied")
     alice = request("alice")
     assert total("alice", alice) == 125
+    version = read("alice", alice)[1]
     with ThreadPoolExecutor() as pool:
         pending = pool.submit(order, "paused", alice)
         pending_edit = pool.submit(edit, "paused", alice)
@@ -308,7 +359,8 @@ def exercise():
         assert "125" in pending.result()
         assert "recorded" in pending_edit.result()
         wait_for("policy activated")
-    edit("alice", alice, status=403)
+    send("alice", alice, original, status=403)
+    request("alice", status=403)
     assert len(history("north")) == 2
     request("bob", bob, "tools/list", status=403)
     assert total("bob", request("bob")) == 950
@@ -321,14 +373,191 @@ def exercise():
     reload_policy(yaml.replace("amount > 0", "private_field > 0"), False)
     reload_policy(yaml.replace("Customer.name", "Customer.name, Customer.email"))
     alice = request("alice")
+    version = read("alice", alice)[1]
     assert "a@example.org" in order("alice", alice)
     assert sql("SELECT count(*) FROM onto_audit WHERE 'Customer.email'=ANY(identifiers)", "log") == "1"
     assert "secret" not in sql("SELECT string_agg(context::text, ',') FROM onto_audit", "log")
     sql("ALTER TABLE onto_audit RENAME TO unavailable", "log")
     request("alice", status=503)
     order("alice", alice, status=503)
-    edit("alice", alice, status=503)
-    assert sql("SELECT count(*) FROM onto_edits", "log") == "2"
+    pending = intent(version)
+    send("alice", alice, pending, status=503)
+    send("alice", alice, original, status=503)
+    assert sql("SELECT count(*) FROM onto_edits WHERE dataset='sales-prod'", "log") == "2"
+    sql("ALTER TABLE unavailable RENAME TO onto_audit", "log")
+    assert read("alice", alice)[1] == version
+    assert send("alice", alice, pending)[0]["status"] == "recorded"
+    assert send("alice", alice, original)[0] == receipt
+
+
+@contextmanager
+def hold(db, statement):
+    with subprocess.Popen(
+        ["psql", "-XqAt", "-h", os.getcwd(), "-U", "onto", "-p", str(port), "-d", db, "-v", "ON_ERROR_STOP=1"],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+    ) as proc:
+        proc.stdin.write(f"BEGIN; {statement}; SELECT 'locked';\n")
+        proc.stdin.flush()
+        assert proc.stdout.readline().strip() == "locked"
+        try:
+            yield
+        finally:
+            proc.stdin.close()
+
+
+def wait_for_lock(db):
+    end = time.monotonic() + 6
+    while time.monotonic() < end:
+        if (
+            sql(
+                "SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock'",
+                db,
+            )
+            != "0"
+        ):
+            return
+    raise AssertionError("request never reached the lock")
+
+
+def race(left, right):
+    gate = threading.Barrier(2)
+
+    def run(fn):
+        gate.wait(5)
+        return fn()
+
+    with ThreadPoolExecutor() as pool:
+        a, b = pool.submit(run, left), pool.submit(run, right)
+        return a.result(), b.result()
+
+
+def reliable_edits():
+    def operator(cmd, tenant, *args):
+        return json.loads(subprocess.check_output([BIN, cmd, "race", tenant, *args], env=env))
+
+    # The seeded v0.3.0 overlay survived both startup migrations.
+    reload_policy(yaml.replace("sales-prod", "upgrade"))
+    old, _ = read("alice", request("alice"))
+    assert old["amount"] == 115
+    assert sql("SELECT count(*) FROM onto_edits WHERE dataset='upgrade' AND retry IS NULL", "log") == "1"
+
+    policy = yaml.replace("sales-prod", "race").replace("customers.csv", "postgres://crm/public/customers")
+    policy += """
+  CorrectCustomer:
+    on: Order
+    set: [customer_id]
+    purposes: [sales]
+  Override:
+    on: Order
+    set: [amount]
+    purposes: [sales]
+"""
+    reload_policy(policy.replace("Order.*", "Order.amount"), False)
+    reload_policy(policy)
+    alice, eve, bob = request("alice"), request("eve"), request("bob")
+    (one, v), (two, other) = race(lambda: read("alice", alice), lambda: read("eve", eve))
+    assert one == two and one["amount"] == 100 and v == other
+    for obj in ("Customer", "Nested"):
+        result, _ = request(
+            "alice", alice, "tools/call", dict(name="get", arguments=dict(object=obj, key="7")), full=True
+        )
+        assert not result["isError"] and "_meta" not in result
+    args = intent(v)
+    assert send("alice", alice, args | dict(amount=-1))[0] == {"status": "unavailable"}
+    assert read("alice", alice)[1] == v
+    send("alice", alice, args, status="duplicate")
+    send("alice", alice, args | {"expected_version": "oops"}, status=400)
+    send("alice", alice, dict(key="42", reason="verified", amount=125), status=400)
+    a, b = race(lambda: send("alice", alice, args), lambda: send("eve", eve, intent(v, 140)))
+    loser = a if a[0]["status"] == "conflict" else b
+    (decision,) = operator("audit", "north", loser[1])
+    assert decision["outcome"] == "conflict" and decision["context"]["decision"] == "denied"
+    assert sorted([a[0]["status"], b[0]["status"]]) == ["conflict", "recorded"]
+    winner = 125 if a[0]["status"] == "recorded" else 140
+    row, updated = read("alice", alice)
+    assert row["amount"] == winner and updated != v
+    assert str(winner) == sql(
+        "SELECT after->>'amount' FROM onto_edits WHERE dataset='race' AND before->>'amount'='100'", "log"
+    )
+    assert json.loads(call("alice", alice, "get", object="Nested", key="7"))["total"] == winner
+
+    # Hold the customer scan after the reader took its snapshot. Orders can still change.
+    retry = intent(updated, 100)
+    with ThreadPoolExecutor() as pool:
+        with hold("crm", "LOCK customers IN ACCESS EXCLUSIVE MODE"):
+            paused = pool.submit(read, "alice", alice)
+            wait_for_lock("crm")
+            send("alice", alice, retry, status="drop")
+        assert paused.result() == (row, updated)
+    stop()
+    start()
+    alice, eve, bob = request("alice"), request("eve"), request("bob")
+    row, latest = read("alice", alice)
+    assert row["amount"] == 100 and latest not in (v, updated)
+    assert send("alice", alice, intent(v))[0] == {"status": "conflict"}
+    replay, request_id = send("alice", alice, dict(reversed(list(retry.items()))))
+    assert replay["status"] == "recorded"
+    receipt = replay["receipt"]
+    entries = operator("audit", "north", receipt)
+    assert [e["outcome"] for e in entries] == ["recorded", "replayed"]
+    assert entries[1]["context"]["request_id"] == request_id
+    assert all(e["context"]["decision"] == "allowed" for e in entries)
+    assert entries[0]["context"]["request_id"] != request_id
+    assert operator("audit", "north", request_id) == entries[1:]
+    assert not operator("audit", "south", receipt)
+    assert "verified" not in str(entries) and retry["idempotency_key"] not in str(entries)
+
+    sql("INSERT INTO orders VALUES ('north',43,7,20,'alice')")
+    for change in (
+        dict(amount=101),
+        dict(amount="100"),
+        dict(reason="changed"),
+        dict(expected_version=latest),
+        dict(key="43"),
+    ):
+        assert send("alice", alice, retry | change)[0] == {"status": "idempotency_mismatch"}
+    assert send("alice", alice, retry, "act_Override")[0] == {"status": "idempotency_mismatch"}
+    same = intent(latest, 175)
+    first, second = race(lambda: send("alice", alice, same), lambda: send("alice", alice, same))
+    assert first[0] == second[0] and first[0]["status"] == "recorded"
+    assert [e["outcome"] for e in operator("audit", "north", first[0]["receipt"])] == ["recorded", "replayed"]
+    assert send("alice", alice, retry)[0] == replay
+    assert len(operator("history", "north", "Order", "42")) == 3
+    _, current = read("alice", alice)
+    link = dict(key="42", reason="verified", customer_id=8, expected_version=current, idempotency_key=str(uuid4()))
+    a, b = race(
+        lambda: send("alice", alice, link, "act_CorrectCustomer"), lambda: send("eve", eve, intent(current, 155))
+    )
+    assert sorted([a[0]["status"], b[0]["status"]]) == ["conflict", "recorded"]
+
+    _, north = read("alice", alice)
+    _, south = read("bob", bob)
+    _, next_order = read("alice", alice, "43")
+    with ThreadPoolExecutor() as pool:
+        with hold(
+            "log", "SELECT FROM onto_versions WHERE dataset='race' AND tenant='north' AND key='42' FOR UPDATE"
+        ):
+            waiting = pool.submit(send, "alice", alice, intent(north, 190))
+            wait_for_lock("log")
+            independent = retry | dict(expected_version=south)
+            assert send("bob", bob, independent)[0]["status"] == "recorded"
+            assert send("alice", alice, intent(next_order, 30, "43"))[0]["status"] == "recorded"
+            assert not waiting.done()
+        assert waiting.result()[0]["status"] == "recorded"
+    # One retry key racing on different records must still have a single winner.
+    change = intent(read("alice", alice)[1], 200)
+    alternate = change | dict(key="43", expected_version=read("alice", alice, "43")[1])
+    a, b = race(lambda: send("alice", alice, change), lambda: send("alice", alice, alternate))
+    assert sorted([a[0]["status"], b[0]["status"]]) == ["idempotency_mismatch", "recorded"]
+    reload_policy(policy.replace("amount: {}", "amount: {tags: [identifier]}"))
+    history = operator("history", "north", "Order", "42")
+    assert history[1]["context"]["receipt"] == receipt
+    assert all("reason" not in h and "amount" not in h["after"] and "amount" not in h["before"] for h in history)
+    reload_policy(policy.replace("    reads:", "    filters: {Order: {owner_id: subject}}\n    reads:"))
+    sql("UPDATE orders SET owner_id='eve' WHERE tenant_id='north' AND id=42")
+    assert send("alice", request("alice"), retry)[0] == {"status": "unavailable"}
 
 
 with tempfile.TemporaryDirectory() as tmp:
@@ -415,6 +644,25 @@ objects:
                 rejected(env | {var: bad})
         for args in (["query", "sales", "SELECT 1"], ["mcp", "sales"], ["history", "Order", "42"]):
             assert subprocess.run([BIN, *args], env=env, capture_output=True, timeout=5).returncode != 0
+        sql(
+            """CREATE TABLE onto_edits(id bigserial PRIMARY KEY, ts timestamptz NOT NULL DEFAULT now(),
+            dataset text NOT NULL, tenant text NOT NULL, object text NOT NULL, key text NOT NULL,
+            context jsonb NOT NULL, action text NOT NULL, reason text NOT NULL, before jsonb NOT NULL, after jsonb NOT NULL);
+            INSERT INTO onto_edits(dataset,tenant,object,key,context,action,reason,before,after)
+            VALUES ('upgrade','north','Order','42','{}','CorrectAmount','old','{"amount":100}','{"amount":115}')""",
+            "log",
+        )
+        # A broken migration must roll back all DDL and leave the old overlay readable.
+        sql("CREATE TABLE onto_versions(broken text)", "log")
+        rejected(env)
+        assert (
+            sql(
+                "SELECT count(*) FROM information_schema.columns WHERE table_name='onto_edits' AND column_name='retry'",
+                "log",
+            )
+            == "0"
+        )
+        sql("DROP TABLE onto_versions", "log")
         tcp = env
         env = tcp.copy()
         for var in ("DATABASE_URL", "CRM_DATABASE_URL"):
@@ -428,6 +676,7 @@ objects:
         try:
             start()
             exercise()
+            reliable_edits()
             assert sql("SELECT * FROM edits", "log") == "1"
         finally:
             stop()

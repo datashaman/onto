@@ -114,7 +114,11 @@ impl OntoMcp {
                 }
                 props.insert(field.clone(), p);
             }
-            let required: Vec<_> = ["key", "reason"].iter().map(|s| s.to_string()).chain(a.set.iter().cloned()).collect();
+            if self.o.security.is_some() {
+                props.insert("expected_version".into(), json!({"type":"string","format":"uuid","description":"Use onto/recordVersion from get. On conflict reread and reconsider."}));
+                props.insert("idempotency_key".into(), json!({"type":"string","format":"uuid","description":"Generate a UUID per intent. Retry unchanged with the same UUID."}));
+            }
+            let required: Vec<_> = props.keys().cloned().collect();
             let rules = if self.o.security.is_some() || a.rules.is_empty() { String::new() } else { format!(" Rules: {}.", a.rules.join("; ")) };
             tools.push(Tool::new(
                 format!("act_{name}"),
@@ -197,9 +201,6 @@ impl OntoMcp {
                 let action = name.strip_prefix("act_").ok_or(format!("unknown tool {name:?}"))?;
                 let params: Map<_, _> = args.iter().filter(|(k, _)| *k != "key" && *k != "reason").map(|(k, v)| (k.clone(), v.clone())).collect();
                 let id = act(&self.o, &self.pool, &self.user, &self.purpose, action, text("key"), &params, text("reason")).await?;
-                if let Store::Shared(scope) = &self.pool {
-                    return Ok(format!("edit recorded ({})", scope.context["request_id"].as_str().unwrap()));
-                }
                 Ok(format!("edit {id} recorded"))
             }
         }

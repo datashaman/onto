@@ -21,6 +21,58 @@ use tokio::{
 };
 use uuid::Uuid;
 
+// serde_json::Value normally keeps the last occurrence of a duplicate key.
+struct Unique(Value);
+
+impl<'de> Deserialize<'de> for Unique {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
+        use serde::de::{Error, MapAccess, SeqAccess, Visitor};
+        struct JsonVisitor;
+        impl<'de> Visitor<'de> for JsonVisitor {
+            type Value = Unique;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("JSON without duplicate keys")
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut a: A) -> std::result::Result<Unique, A::Error> {
+                let mut map = Map::new();
+                while let Some(k) = a.next_key::<String>()? {
+                    if map.contains_key(&k) {
+                        return Err(A::Error::custom("duplicate key"));
+                    }
+                    map.insert(k, a.next_value::<Unique>()?.0);
+                }
+                Ok(Unique(Value::Object(map)))
+            }
+            fn visit_seq<A: SeqAccess<'de>>(self, mut a: A) -> std::result::Result<Unique, A::Error> {
+                let mut items = vec![];
+                while let Some(Unique(v)) = a.next_element()? {
+                    items.push(v);
+                }
+                Ok(Unique(Value::Array(items)))
+            }
+            fn visit_bool<E>(self, v: bool) -> std::result::Result<Unique, E> {
+                Ok(Unique(v.into()))
+            }
+            fn visit_i64<E>(self, v: i64) -> std::result::Result<Unique, E> {
+                Ok(Unique(v.into()))
+            }
+            fn visit_u64<E>(self, v: u64) -> std::result::Result<Unique, E> {
+                Ok(Unique(v.into()))
+            }
+            fn visit_f64<E>(self, v: f64) -> std::result::Result<Unique, E> {
+                Ok(Unique(v.into()))
+            }
+            fn visit_str<E>(self, v: &str) -> std::result::Result<Unique, E> {
+                Ok(Unique(v.into()))
+            }
+            fn visit_unit<E>(self) -> std::result::Result<Unique, E> {
+                Ok(Unique(Value::Null))
+            }
+        }
+        d.deserialize_any(JsonVisitor)
+    }
+}
+
 type Reply = Response<Full<Bytes>>;
 fn reply(code: Status, data: Value) -> Reply {
     let bytes = if data.is_null() { Bytes::new() } else { Bytes::from(data.to_string()) };
@@ -198,7 +250,7 @@ impl Service {
                 .map_err(|_| Status::REQUEST_TIMEOUT)?
                 .map_err(|_| Status::PAYLOAD_TOO_LARGE)?
                 .to_bytes();
-            let rpc: Value = serde_json::from_slice(&body).map_err(|_| Status::BAD_REQUEST)?;
+            let Unique(rpc) = serde_json::from_slice(&body).map_err(|_| Status::BAD_REQUEST)?;
             let method = rpc["method"].as_str().ok_or(Status::BAD_REQUEST)?;
             let id = &rpc["id"];
             if rpc["jsonrpc"] != "2.0" || (!method.starts_with("notifications/") && !id.is_string() && !id.is_i64()) {
@@ -217,13 +269,14 @@ impl Service {
                 return Err(Status::FORBIDDEN);
             }
             let scope = Arc::new(Scope {
+                snapshot: None,
                 db: self.db.clone(),
                 context: context.clone(),
                 dataset: sec.dataset.clone(),
                 filters: self.ontology.purposes[&identity.purpose].filters.clone(),
                 identity: identity.clone(),
             });
-            let server = mcp::OntoMcp::shared(self.ontology.clone(), scope);
+            let server = mcp::OntoMcp::shared(self.ontology.clone(), scope.clone());
             let success = |result: Value| reply(Status::OK, json!({"jsonrpc":"2.0","id":id,"result":result}));
             match method {
                 "initialize" => {
@@ -282,11 +335,50 @@ impl Service {
                     {
                         return Err(Status::BAD_REQUEST);
                     }
-                    let result = server.call(name, args).await;
+                    if let Some(action) = name.strip_prefix("act_") {
+                        for field in ["expected_version", "idempotency_key"] {
+                            let value = args[field].as_str().ok_or(Status::BAD_REQUEST)?;
+                            let uuid = Uuid::parse_str(value).map_err(|_| Status::BAD_REQUEST)?;
+                            if uuid.to_string() != value {
+                                return Err(Status::BAD_REQUEST);
+                            }
+                        }
+                        if args["reason"].as_str().is_none_or(|s| s.trim().is_empty()) {
+                            return Err(Status::BAD_REQUEST);
+                        }
+                        // The transaction owns this decision, including any uncertain commit.
+                        recorded = true;
+                        let data = scope.change(&self.ontology, action, args).await.map_err(|_| Status::SERVICE_UNAVAILABLE)?;
+                        return Ok(success(json!({"isError":data["status"]!="recorded","structuredContent":data,
+                            "content":[{"type":"text","text":data.to_string()}]})));
+                    }
+                    let mut version = None;
+                    let mut reader = server;
+                    let object = args.get("object").and_then(Value::as_str).unwrap_or("");
+                    let key = args.get("key").and_then(Value::as_str).unwrap_or("");
+                    let editable = name == "get"
+                        && self.ontology.actions.values().any(|a| a.on == object && a.purposes.contains(&scope.identity.purpose));
+                    if editable {
+                        let mut read = (*scope).clone();
+                        version = read.snapshot(&self.ontology, object, key).await.map_err(|_| Status::SERVICE_UNAVAILABLE)?;
+                        reader = mcp::OntoMcp::shared(self.ontology.clone(), Arc::new(read));
+                    }
+                    let result = reader.call(name, args).await;
+                    if result.as_ref().is_err_and(|e| e.is::<sqlx::Error>()) {
+                        return Err(Status::SERVICE_UNAVAILABLE);
+                    }
                     recorded = result.is_ok() && name != "describe";
                     tool_error = result.is_err();
                     let text = result.unwrap_or_else(|_| "operation unavailable".to_owned());
-                    Ok(success(json!({"isError":tool_error,"content":[{"type":"text","text":text}]})))
+                    let mut data = json!({"isError":tool_error,"content":[{"type":"text","text":text}]});
+                    if editable && !tool_error {
+                        let version = match version {
+                            Some(v) => v,
+                            None => scope.initial(object, key).await.map_err(|_| Status::SERVICE_UNAVAILABLE)?,
+                        };
+                        data["_meta"] = json!({"onto/recordVersion":version});
+                    }
+                    Ok(success(data))
                 }
                 _ => {
                     operation = "unknown".into();
@@ -295,14 +387,18 @@ impl Service {
             }
         }
         .await;
+        let identify = |mut response: Reply| {
+            response.headers_mut().insert("onto-request-id", context["request_id"].as_str().unwrap().parse().unwrap());
+            response
+        };
         if !recorded {
             let outcome = if result.is_ok() && !tool_error { "allowed" } else { "denied" };
-            let Ok(mut conn) = self.db.acquire().await else { return reply(Status::SERVICE_UNAVAILABLE, Value::Null) };
+            let Ok(mut conn) = self.db.acquire().await else { return identify(reply(Status::SERVICE_UNAVAILABLE, Value::Null)) };
             if security::audit(&mut conn, &context, &operation, outcome, &[]).await.is_err() {
-                return reply(Status::SERVICE_UNAVAILABLE, Value::Null);
+                return identify(reply(Status::SERVICE_UNAVAILABLE, Value::Null));
             }
         }
-        match result {
+        identify(match result {
             Ok(r) => r,
             Err(code) => {
                 let mut res = reply(code, Value::Null);
@@ -315,7 +411,7 @@ impl Service {
                 }
                 res
             }
-        }
+        })
     }
 }
 
@@ -358,7 +454,11 @@ pub async fn run() -> Result<()> {
                         async move {
                             Ok::<_, Infallible>(match service {
                                 Some(s) => s.handle(req).await,
-                                None => reply(Status::SERVICE_UNAVAILABLE, Value::Null),
+                                None => {
+                                    let mut response = reply(Status::SERVICE_UNAVAILABLE, Value::Null);
+                                    response.headers_mut().insert("onto-request-id", Uuid::new_v4().to_string().parse().unwrap());
+                                    response
+                                }
                             })
                         }
                     });

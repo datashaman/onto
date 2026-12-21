@@ -187,6 +187,7 @@ onto act <purpose> <Action> <key> <params-json> <reason>
 onto mcp <purpose>                                     # MCP server over stdio
 onto serve                                             # shared HTTP MCP
 onto history <dataset> <tenant> <Object> <key>         # shared operator history
+onto audit <dataset> <tenant> <request-id-or-receipt>  # shared operator decisions
 ```
 
 ## The ontology
@@ -348,8 +349,8 @@ what needs approval.
 
 Use one Onto instance behind an HTTPS reverse proxy on a trusted host. Give
 agents access only to the HTTPS endpoint. Keep the shell, databases, files
-and process environment private. This milestone supports tenant isolation.
-Concurrent updates to one record and safe retries remain open issues.
+and process environment private. Shared edits use record versions to prevent
+silent overwrites and retry keys to prevent duplicate corrections.
 
 1. Copy the [sales example](SECURITY-SPEC.md#configuration-contract) into
    `ontology.yaml`. Set the public resource URL ending in `/mcp`, issuer,
@@ -387,6 +388,62 @@ with `onto history sales-prod north Order 42`. Shared history uses `onto_edits`
 and ignores legacy edits. Never reuse dataset IDs or record keys for unrelated
 data. Decisions and identifier access go to `onto_audit`. Edits and their audit
 entries commit together. Shared requests skip local audit files and OpenLineage.
+
+### Correct a record over HTTP MCP
+
+In v0.4.0 call `get` for the base object and key. Keep the returned text and
+`result._meta["onto/recordVersion"]` together. Only editable top-level records
+include a version. Read linked objects separately before editing them.
+
+For example, after reading order 42, send these `tools/call` parameters.
+Replace the example version with the one you received. Generate a fresh UUID
+for the intended change and save the complete arguments before sending.
+
+```json
+{
+  "name": "act_CorrectAmount",
+  "arguments": {
+    "key": "42",
+    "amount": 125,
+    "reason": "Customer confirmed the corrected amount",
+    "expected_version": "5b39c63e-dafb-4d19-961a-e386d0704b78",
+    "idempotency_key": "db799370-62c8-47f7-bc3f-2d47fe65e86f"
+  }
+}
+```
+
+Read `result.structuredContent.status` or its JSON text equivalent.
+
+| Status | Next step |
+|---|---|
+| `recorded` | Save the receipt. Replaying the same request returns the same receipt, even after a later edit. |
+| `conflict` | Read again, reconsider the change and obtain fresh confirmation. Use a new UUID for a new intent. |
+| `idempotency_mismatch` | Stop. The caller already committed different arguments under this key. |
+| `unavailable` | Check the target, permissions and proposed values. |
+
+After a timeout, disconnect or HTTP 503, retry with exactly the saved arguments
+and bounded backoff. Reinitialize the session if necessary. Never replace the
+version or retry key automatically. If still uncertain, give the operator the
+`Onto-Request-Id` response header or receipt. An operator can run
+`onto audit sales-prod north <request-id-or-receipt>` to look up a decision
+or trace all successful replays. Scoped history hides reasons and identifier
+values. The restricted edit database retains the original inputs.
+
+### Upgrade a shared service from v0.3.0
+
+Drain and stop the old service and back up the edit database. Upgrade clients
+to preserve MCP metadata and send both UUIDs in lowercase hyphenated form.
+Older shared action requests receive HTTP 400. Reserve `expected_version` and
+`idempotency_key` in shared actions and grant each action purpose read access
+to its target key. Identifier keys still require a justified read.
+
+Start one upgraded instance with schema alteration privileges. Startup migrates
+the edit store transactionally. Existing edits keep their order and acquire
+versions on first authorized read. Pre-upgrade requests have no retry bindings.
+Keep old writers offline and reconcile new edits before restoring any backup.
+
+Versions cover Onto corrections only. Keep source records stable during edits.
+See the [shared edit specification](EDITS-SPEC.md) for the transaction and recovery rules.
 
 ## Configuration
 
@@ -433,7 +490,7 @@ database name, even on another server.
 ## Limits
 
 Local projects trust the operator to choose the purpose and use `$USER` for attribution.
-Anyone who can launch the CLI can select any configured purpose. Concurrent edits to the
+Anyone who can launch the local CLI can select any configured purpose. Concurrent local edits to the
 same field can both succeed, with the later edit ID winning.
 
 Reads rebuild objects from their sources and re-read the matching edit history.

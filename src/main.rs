@@ -225,9 +225,9 @@ fn load(yaml: &str) -> Result<Ontology> {
             check(o.purposes.contains_key(p), format!("{name}: unknown purpose {p:?}"))?;
         }
     }
-    security::validate(&o)?;
     o.policies = PolicySet::from_str(&cedar_policies(&o))?;
     o.entities = field_entities(&o)?;
+    security::validate(&o)?;
     Ok(o)
 }
 
@@ -469,7 +469,10 @@ async fn current(name: &str, ob: &Object, pool: &Store) -> Result<DataFrame> {
     };
     let ctx = new_ctx();
     ob.register(&ctx, false, &predicates).await?;
-    let rows = pool.latest(name).await?;
+    overlay(name, ob, ctx, pool.latest(name).await?).await
+}
+
+async fn overlay(name: &str, ob: &Object, ctx: SessionContext, rows: Vec<(String, String, String)>) -> Result<DataFrame> {
     let column = |pick: fn(&(String, String, String)) -> &str| -> ArrayRef {
         Arc::new(StringArray::from_iter_values(rows.iter().map(pick)))
     };
@@ -708,7 +711,7 @@ async fn get(o: &Ontology, pool: &Store, user: &str, purpose: &str, justificatio
 
 /// Run an action: check Cedar, the parameters and the rules, then append to the edit log.
 /// Returns the id of the new edit.
-// shortcut: no locking between reading `before` and inserting; two concurrent edits both succeed
+// shortcut: local edits have no locking between reading `before` and inserting; two concurrent edits both succeed
 // and the later id wins. Add SELECT ... FOR UPDATE on a per-object row if that matters.
 #[allow(clippy::too_many_arguments)]
 async fn act(
@@ -724,7 +727,7 @@ async fn act(
     const INSERT: &str = "INSERT INTO edits (actor, purpose, reason, action, object, key, before, after)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id";
     let id: i64 = match pool {
-        Store::Shared(scope) => return scope.append(&a.on, key, action, reason, before, after).await,
+        Store::Shared(_) => return Err("shared edits require a version and retry key".into()),
         Store::Postgres(p) => sqlx::query_scalar(INSERT).bind(user).bind(purpose).bind(reason).bind(action)
             .bind(&a.on).bind(key).bind(Json(before)).bind(Json(after)).fetch_one(p).await?,
         Store::Local(p) => sqlx::query_scalar(INSERT).bind(user).bind(purpose).bind(reason).bind(action)
@@ -767,13 +770,20 @@ async fn validate(
         Input::Store(pool) => current(&a.on, ob, pool).await?,
         Input::Fixture(df) => df,
     };
+    let batch = unique_row(source, ob, key).await?.ok_or(format!("no {} with key {key:?}", a.on))?;
+    validate_row(a, batch, params).await
+}
+
+async fn unique_row(source: DataFrame, ob: &Object, key: &str) -> Result<Option<RecordBatch>> {
     let row = source.filter(cast(Expr::Column(Column::from_name(&ob.key)), DataType::Utf8).eq(lit(key)))?;
     let batches = row.collect().await?;
     if batches.iter().map(RecordBatch::num_rows).sum::<usize>() != 1 {
-        return Err(format!("no {} with key {key:?}", a.on).into());
+        return Ok(None);
     }
-    let batch = batches.into_iter().find(|b| b.num_rows() == 1).expect("counted above");
+    Ok(batches.into_iter().find(|b| b.num_rows() == 1))
+}
 
+async fn validate_row(a: &Action, batch: RecordBatch, params: &Map<String, Value>) -> Result<Validation> {
     // The proposed object: current row with the parameters swapped in, typed like the source.
     let mut before = Map::new();
     let mut after = Map::new();
@@ -822,7 +832,7 @@ async fn plan_rule(ctx: &SessionContext, rule: &str) -> Result<DataFrame> {
     Ok(df)
 }
 
-const USAGE: &str = "usage: onto serve\n       onto history <dataset> <tenant> <Object> <key>\n       onto demo\n       onto init <directory> [Object=key ...]\n       onto init postgres://alias --schema NAME [--table NAME ...]\n       onto test\n       onto explain <purpose> <Object.field>\n       onto history <Object> <key>\n       onto policies\n       onto query <purpose> <sql> [justification]\n       onto get <purpose> <Object> <key> [justification]\n       onto act <purpose> <Action> <key> <params-json> <reason>\n       onto mcp <purpose>";
+const USAGE: &str = "usage: onto serve\n       onto audit <dataset> <tenant> <request-id-or-receipt>\n       onto history <dataset> <tenant> <Object> <key>\n       onto demo\n       onto init <directory> [Object=key ...]\n       onto init postgres://alias --schema NAME [--table NAME ...]\n       onto test\n       onto explain <purpose> <Object.field>\n       onto history <Object> <key>\n       onto policies\n       onto query <purpose> <sql> [justification]\n       onto get <purpose> <Object> <key> [justification]\n       onto act <purpose> <Action> <key> <params-json> <reason>\n       onto mcp <purpose>";
 
 #[tokio::main]
 async fn main() -> Result<()> {
@@ -844,9 +854,10 @@ async fn main() -> Result<()> {
     let o = load(&std::fs::read_to_string("ontology.yaml")?)?;
     if let Some(sec) = &o.security {
         match argv[..] {
-            ["history", dataset, tenant, object, key] => return security::history(sec, dataset, tenant, object, key).await,
+            ["history", dataset, tenant, object, key] => return security::history(&o, dataset, tenant, object, key).await,
+            ["audit", dataset, tenant, id] => return security::decisions(sec, dataset, tenant, id).await,
             ["policies"] | ["test"] | ["explain", _, _] => (),
-            _ => return Err("shared projects require onto serve or explicitly scoped operator history".into()),
+            _ => return Err("shared projects require onto serve or scoped operator history or audit".into()),
         }
     }
     let user = std::env::var("USER").unwrap_or_else(|_| "unknown".into());
