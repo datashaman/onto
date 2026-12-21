@@ -173,6 +173,10 @@ The [v0.7.0 adoption specification](ADOPTION-SPEC.md) proposes a five-minute off
 
 The [v0.8.0 policy change safety specification](POLICY-SAFETY-SPEC.md) proposes an offline comparison of effective permissions, project diagnostics, a GitHub Action and MCP client compatibility checks. A reviewer should see an access expansion even when the proposed policy tests pass.
 
+## Release 6 — Operate a shared service under load
+
+The [v0.9.0 production readiness specification](PRODUCTION-SPEC.md) proposes request tracing, private metrics, bounded execution and graceful shutdown. Verify safe recovery, exercise real HTTP clients and publish reproducible performance evidence before claiming production readiness.
+
 ## Scope and decisions to revisit
 
 Keep YAML in Git, SQL for queries and rules, and MCP as the agent interface. No embedded model, hosted account or graph database is required. Keep decisions in the authenticated reviewer CLI. The proposed inspector is read-only.

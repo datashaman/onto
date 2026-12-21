@@ -21,6 +21,7 @@ Queries are SQL ([DataFusion](https://datafusion.apache.org/) dialect) over loca
 Parquet and JSON files, local CSV files and PostgreSQL tables.
 
 See the [product specification](SPEC.md) for proposed releases and acceptance criteria.
+The [v0.9.0 proposal](PRODUCTION-SPEC.md) covers observability, resource limits, shutdown, HTTP client checks and benchmarks.
 See [policy change safety](POLICY-SAFETY-SPEC.md), [review commands](#review-policy-changes) and [MCP client results](COMPATIBILITY.md).
 See the [v0.7.0 walkthrough and inspector specification](ADOPTION-SPEC.md) and [operator checklist](VALIDATION.md).
 The [v0.3.0 security specification](SECURITY-SPEC.md) covers authentication and tenant isolation.
