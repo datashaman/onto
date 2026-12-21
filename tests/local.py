@@ -1,0 +1,244 @@
+"""Black-box checks for the bundled starter and loopback MCP transport."""
+
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing, contextmanager
+import http.client
+import json
+import os
+from pathlib import Path
+import re
+import resource
+import shutil
+import signal
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import time
+from urllib.parse import urlsplit
+from uuid import UUID
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+@contextmanager
+def serve(binary, project, *purpose, **settings):
+    env = dict(PATH=os.environ["PATH"], USER="tester", ONTO_DIR=str(project), **settings)
+    with tempfile.TemporaryFile(mode="w+") as log:
+        with subprocess.Popen(
+            [binary, "serve", "--local", *purpose], env=env, stderr=log, stdout=subprocess.PIPE
+        ) as proc:
+            try:
+                # Read from an independent descriptor so the child keeps appending.
+                end = time.monotonic() + 20
+                while True:
+                    output = os.pread(log.fileno(), 65536, 0).decode()
+                    if "listening on" in output:
+                        break
+                    assert proc.poll() is None and time.monotonic() < end, output
+                    time.sleep(0.025)
+                url = re.search(r"Explorer\s+(http://\S+/)", output)[1]
+                token_file = Path(re.search(r"cat '(.+)'\)", output)[1])
+                assert token_file.stat().st_mode & 0o777 == 0o600
+                assert token_file.parent.stat().st_mode & 0o777 == 0o700
+                assert not token_file.is_relative_to(project.resolve())
+                token = token_file.read_text()
+                assert len(token) >= 32 and token not in output
+                yield url, token, output, proc
+            finally:
+                proc.terminate()
+                proc.wait(timeout=10)
+            assert proc.returncode == 0 and not token_file.exists() and not proc.stdout.read()
+            log.seek(0)
+            output = log.read()
+            assert token not in output and "private-555" not in output
+
+
+def exercise(binary, project):
+    def cli(*args, fail=False, **settings):
+        p = subprocess.run(
+            [binary, *args],
+            env=dict(PATH=os.environ["PATH"], ONTO_DIR=str(project), **settings),
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        assert bool(p.returncode) == fail and "panicked" not in p.stderr, p
+        return p.stderr if fail else p.stdout
+
+    def request(
+        method="initialize",
+        params=None,
+        status=200,
+        *,
+        credential=None,
+        session=None,
+        extra=(),
+        path="/mcp",
+        verb="POST",
+    ):
+        addr = urlsplit(url)
+        c = http.client.HTTPConnection(addr.hostname, addr.port, timeout=8)
+        body = (
+            json.dumps(dict(id=1, method=method, jsonrpc="2.0", params=params or {})).encode()
+            if verb == "POST"
+            else b""
+        )
+        c.putrequest(verb, path, skip_host=any(k == "Host" for k, _ in extra))
+        c.putheader("Content-Length", str(len(body)))
+        c.putheader("Content-Type", "application/json")
+        if credential != "":
+            c.putheader("Authorization", "Bearer " + (credential or token))
+        if session:
+            c.putheader("Mcp-Session-Id", session)
+        for k, v in extra:
+            c.putheader(k, v)
+        c.endheaders(body)
+        response = c.getresponse()
+        data = response.read()
+        if status is None:
+            return response.status
+        assert response.status == status, (response.status, status, method)
+        assert b"private-555" not in data and token.encode() not in data
+        if path == "/mcp" and status != 403:
+            UUID(response.headers["Onto-Request-Id"])
+        if verb == "GET" and status == 200:
+            assert (
+                response.headers["Cache-Control"] == "no-store"
+                and "frame-ancestors 'none'" in response.headers["Content-Security-Policy"]
+            )
+            return data
+        if status == 200:
+            if method == "initialize":
+                return response.headers["Mcp-Session-Id"]
+            return json.loads(data)["result"]
+
+    def call(name, status=200, **args):
+        return request("tools/call", dict(name=name, arguments=args), status, session=sid)
+
+    cli("init", fail=True, DATABASE_URL="invalid")
+    assert not list(project.iterdir())
+    (project / ".hidden").symlink_to("missing")
+    cli("init", fail=True)
+    assert len(list(project.iterdir())) == 1
+    (project / ".hidden").unlink()
+    # Allow both CSVs to finish and force a short write in ontology.yaml.
+    def fail_write():
+        signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+        resource.setrlimit(resource.RLIMIT_FSIZE, (100, 100))
+
+    failed = subprocess.run([binary, "init"], cwd=project, env={}, capture_output=True, preexec_fn=fail_write)
+    assert failed.returncode != 0 and b"Agent.csv" in failed.stdout and not list(project.iterdir())
+    cli("init")
+
+    def snapshot():
+        return {p: p.read_bytes() for p in project.rglob("*") if p.is_file()}
+
+    before = snapshot()
+    cli("init", fail=True)
+    assert snapshot() == before
+    cli("test")
+    assert "cannot open edit store" in cli("serve", "--local", fail=True, DATABASE_URL="invalid")
+    agent = project / "data/Agent.csv"
+    agent.write_bytes(before[agent].replace(b"phone", b"missing"))
+    cli("serve", "--local", fail=True)
+    agent.write_bytes(before[agent])
+    cli("doctor")
+    assert json.loads(cli("get", "local", "Listing", "1"))["agent"] == {"agent_id": "7", "name": "Ana Pop"}
+    assert "--local" in cli("serve", fail=True)
+    cli("serve", "--local", "owner", fail=True)
+    for bad in ["localhost:0", "0.0.0.0:0", "[::]:0", "192.168.0.1:0"]:
+        cli("serve", "--local", fail=True, ONTO_LISTEN=bad)
+    with serve(binary, project, ONTO_MAX_RESULT_ROWS="1") as (url, token, output, proc):
+        assert "Edits     disabled" in output
+        cli("serve", "--local", fail=True, ONTO_LISTEN=urlsplit(url).netloc)
+        assert b"Listing" not in request(verb="GET", path="/", credential="")
+        for path in ("/approvals", "/metrics", "/.well-known/oauth-protected-resource/mcp", "/ontology.yaml"):
+            request(path=path, verb="GET", status=404)
+        for credential in ("", "wrong"):
+            request(credential=credential, status=401)
+        request(extra=[("Authorization", "Bearer " + token)], status=401)
+        for extra in [
+            [("Host", "other.test")],
+            [("Origin", "null")],
+            [("Origin", "https://other.test")],
+            [("Origin", url[:-1])] * 2,
+            [("X-Purpose", "owner")],
+        ]:
+            request(extra=extra, status=403)
+        sid = request(extra=[("Origin", url[:-1])])
+        request("ping", session=sid, credential="", status=401)
+        request("ping", session=sid, params=dict(purpose="owner"), status=403)
+        assert "phone" not in str(call("describe"))
+        row = call("get", object="Listing", key="1", justification="test")
+        assert json.loads(row["content"][0]["text"])["agent"]["name"] == "Ana Pop"
+        assert call("query", sql="SELECT * FROM listing")["_meta"]["onto/limit"] == "result_rows"
+        assert call("query", sql="SELECT price FROM listing LIMIT 0")["content"][0]["text"] == "No rows returned."
+        assert call("query", sql="EXPLAIN SELECT * FROM listing")["isError"]
+        call("act_CorrectPrice", 403)
+        proc.send_signal(signal.SIGHUP)
+        request("ping", session=sid)
+        request(verb="DELETE", session=sid, credential="", status=401)
+        request(verb="DELETE", session=sid, status=204)
+        request("ping", session=sid, status=403)
+        previous = token
+    with serve(binary, project, ONTO_LISTEN="[::1]:0") as (url, token, _, _):
+        request(credential=previous, status=401)
+        request("ping", session=sid, status=403)
+        request()
+    with serve(binary, project, ONTO_MAX_RESULT_BYTES="1024", ONTO_QUERY_MEMORY_MIB="16",
+               ONTO_QUERY_TIMEOUT_MS="500") as (url, token, _, _):
+        sid = request()
+        assert call("query", sql="SELECT repeat('x', 1200)")["_meta"]["onto/limit"] == "result_bytes"
+        assert call("query", sql="SELECT repeat('x', 18000000)")["_meta"]["onto/limit"] == "memory"
+        with closing(sqlite3.connect(project / ".onto/edits.sqlite")) as db:
+            db.execute("BEGIN EXCLUSIVE")
+            assert call("get", object="Listing", key="1")["_meta"]["onto/limit"] == "deadline"
+    (project / "ontology.yaml").unlink()
+    cli("init", "./data", "Listing=listing_id", "Agent=agent_id")
+    with serve(binary, project) as (url, token, _, _):
+        sid = request()
+        assert not json.loads(call("describe")["content"][0]["text"])["objects"]
+    (project / "data/Agent.csv").unlink()
+    cli("serve", "--local", fail=True)
+    shutil.copy(ROOT / "deploy/ontology.yaml", project / "ontology.yaml")
+    assert "shared" in cli("serve", "--local", fail=True)
+    shutil.rmtree(project)
+    shutil.copytree(ROOT / "examples/listings", project, ignore=shutil.ignore_patterns(".onto", "audit.log"))
+    assert "listing-maintenance" in cli("serve", "--local", fail=True)
+    with serve(binary, project, "listing-maintenance", ONTO_MAX_IN_FLIGHT="1") as (url, token, output, proc):
+        sid = request()
+        assert "Edits     enabled" in output and "act_CorrectPrice" in output
+        assert "phone" not in str(call("get", object="Agent", key="100", justification="test"))
+        assert call("act_CorrectPrice", key="1", price=-1, reason="test")["isError"]
+        # Hold the write until admission closes. The accepted edit must finish exactly once.
+        with ThreadPoolExecutor() as pool, closing(sqlite3.connect(project / ".onto/edits.sqlite")) as db:
+            db.execute("BEGIN IMMEDIATE")
+            edit = pool.submit(call, "act_CorrectPrice", key="1", price=125000, reason="test")
+            time.sleep(0.1)  # Give the blocked edit the single slot before probing admission.
+            assert not edit.done(), edit.result()
+            end = time.monotonic() + 3
+            while request("ping", session=sid, status=None) != 429:
+                assert time.monotonic() < end
+                time.sleep(0.025)
+            proc.terminate()
+            while request("ping", session=sid, status=None) != 503:
+                assert time.monotonic() < end
+            db.rollback()
+            assert not edit.result()["isError"]
+            proc.wait(timeout=5)
+    assert len(json.loads(cli("history", "Listing", "1"))) == 1
+    assert json.loads(cli("get", "listing-maintenance", "Listing", "1"))["price"] == 125000
+    with serve(binary, project, "agent-outreach") as (url, token, _, _):
+        sid = request()
+        assert "+40700000001" not in str(call("get", object="Agent", key="100"))
+        assert "+40700000001" in str(call("get", object="Agent", key="100", justification="contact"))
+        assert "contact" in (project / "audit.log").read_text()
+    print("Local starter, HTTP security, limits and edits passed")
+
+
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory() as tmp:
+        project = Path(tmp) / "project with spaces"
+        project.mkdir()
+        exercise(Path(sys.argv[1]).resolve(), project)

@@ -219,6 +219,9 @@ impl OntoMcp {
             }
             "query" => {
                 let out = query(&self.o, &self.pool, &self.user, &self.purpose, text("justification"), text("sql")).await?;
+                if self.o.security.is_none() && serve::limits::active() && out.iter().all(|batch| batch.num_rows() == 0) {
+                    return Ok("No rows returned.".into());
+                }
                 Ok(pretty_format_batches(&out)?.to_string())
             }
             _ => {

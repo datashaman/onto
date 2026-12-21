@@ -20,7 +20,7 @@ Give AI agents permission to correct a record while keeping sensitive fields hid
 Queries are SQL ([DataFusion](https://datafusion.apache.org/) dialect) over local or `s3://`
 Parquet and JSON files, local CSV files and PostgreSQL tables.
 
-See the [product and release specifications](docs/specs/readme.md) for the roadmap and acceptance criteria, including the [proposed local HTTP setup](docs/specs/local-serving.md).
+See the [product and release specifications](docs/specs/readme.md) for the roadmap and acceptance criteria, including the [local HTTP setup](#explore-a-local-project).
 For the current release, see [policy review](#review-policy-changes), [MCP client results](docs/compatibility.md) and the [operator checklist](docs/validation.md).
 
 ## Quick start
@@ -49,6 +49,60 @@ onto explain listing-maintenance Agent.phone
 onto test
 onto query owner "SELECT * FROM streetstats"
 ```
+
+### Explore a local project
+
+Use the v0.10.0 build from this checkout until the release is published.
+Start in an empty directory. The starter writes two synthetic CSVs, a linked
+ontology, policy tests and a `.gitignore`. It refuses to overwrite anything.
+
+```sh
+mkdir onto-starter && cd onto-starter
+unset ONTO_DIR DATABASE_URL
+onto init
+onto serve --local
+```
+
+Open the printed **Explorer** URL. Open the private file named in the
+printed `cat` command and paste its contents into **Access token**.
+Connect, select **Listing**, enter **1** and choose **Get record**.
+Look for price `120000` and agent **Ana Pop**. The phone is hidden even
+with a justification. Switch to **SQL query** to run the suggested read or try
+
+```sql
+SELECT listing_id, price FROM listing ORDER BY listing_id LIMIT 2
+```
+
+The browser only reads. **Agents with the same token can run every advertised
+action.** The starter has none. For an existing project, skip initialization.
+From the repository root try `ONTO_DIR=examples/listings onto serve --local listing-maintenance`.
+Choose a purpose explicitly when several exist. Discovery with `onto init ./data`
+still grants nothing. Review the grants and run `onto test` before serving.
+
+To connect an agent, run the printed `export ONTO_LOCAL_TOKEN` command in a
+second terminal. Use the printed Codex configuration or Claude Code registration
+and start the client in that shell. Check `/mcp`. Onto changes no client settings.
+When done, remove the Codex block or run `claude mcp remove onto` in the client
+project, then `unset ONTO_LOCAL_TOKEN`. See [tested clients](docs/compatibility.md).
+
+Use local HTTP only on one trusted user's machine. Never proxy, tunnel or publish
+the port. Local audit uses the OS environment. The token gives no individual
+identity. Each launch inherits the environment, including `DATABASE_URL` if set
+for PostgreSQL edits. Otherwise edits persist in `.onto/edits.sqlite`. If a reply
+is lost, inspect `onto history <Object> <key>` before repeating an edit.
+
+Disconnect or reload to clear browser data. Ctrl-C stops the server and removes
+the token file on normal exit. Restart for policy or purpose changes. SIGHUP
+does nothing locally. Load the new token and update client URLs on restart.
+Set `ONTO_LISTEN=127.0.0.1:8787` to keep the port fixed.
+[Service limits](deploy/README.md#service-limits) apply to HTTP requests.
+
+Choose [stdio](#agents-mcp) for a client-managed subprocess, local HTTP for
+your browser and agents, or [shared HTTP](#shared-mcp-service) for a team.
+Stop local serving before adding a security block. Follow the
+[deployment kit](deploy/README.md) and [security contract](docs/specs/security.md)
+to configure tenant keys, OAuth assignments, HTTPS and a separate PostgreSQL
+edit store. Local identities and edits do not migrate automatically.
 
 ### Walk through a refund offline
 
@@ -184,6 +238,7 @@ and run `onto query management "SELECT * FROM streetstats"`.
 
 ```
 onto demo
+onto init                                              # synthetic starter in an empty directory
 onto init <directory> [Object=key ...]
 onto init postgres://alias --schema NAME [--table NAME ...]
 onto explain <purpose> <Object.field>
@@ -194,6 +249,7 @@ onto query <purpose> <sql> [justification]
 onto get <purpose> <Object> <key> [justification]      # one object, links followed one step
 onto act <purpose> <Action> <key> <params-json> <reason>
 onto mcp <purpose>                                     # MCP server over stdio
+onto serve --local [purpose]                            # local HTTP MCP and explorer
 onto serve                                             # shared HTTP MCP
 onto approvals <list|unsettled>
 onto approvals <show|approve|reject|reconcile|cancel> <approval-id>
@@ -376,7 +432,7 @@ Run `onto doctor` for offline checks of configuration, file access, required env
 
 ### Check pull requests
 
-The [GitHub Action](action.yml) uses a verified v0.9.0 Linux x86-64 archive. Once the release is published, obtain the reviewed release commit and archive SHA-256 independently of the candidate branch. In a consumer repository, set `ONTO_ACTION_COMMIT` to that full 40-character commit and `ONTO_ARCHIVE_SHA256` to the 64 lowercase hex digits for `onto-linux-x86_64.tar.gz`. Set `ONTO_CHECKOUT` to your trusted Onto checkout at that commit and render the [workflow template](examples/github/policy-review.yml).
+The [GitHub Action](action.yml) uses a verified v0.10.0 Linux x86-64 archive. Once the release is published, obtain the reviewed release commit and archive SHA-256 independently of the candidate branch. In a consumer repository, set `ONTO_ACTION_COMMIT` to that full 40-character commit and `ONTO_ARCHIVE_SHA256` to the 64 lowercase hex digits for `onto-linux-x86_64.tar.gz`. Set `ONTO_CHECKOUT` to your trusted Onto checkout at that commit and render the [workflow template](examples/github/policy-review.yml).
 
 ```sh
 mkdir -p .github/workflows
@@ -627,7 +683,8 @@ See the [shared edit specification](docs/specs/edits.md) for the transaction and
 | `DATABASE_URL` | PostgreSQL edit log, required for shared projects |
 | `ONTO_STRIPE_TEST_KEY` | Server-only Stripe test key for sandbox refund actions |
 | `ONTO_SERVER`, `ONTO_SERVER_CA` | HTTPS origin for the reviewer CLI and optional private CA PEM file |
-| `ONTO_LISTEN` | Loopback address for `serve` (default `127.0.0.1:8080`) |
+| `ONTO_LISTEN` | Numeric loopback address, default `127.0.0.1:0` locally or `127.0.0.1:8080` for shared HTTP |
+| `ONTO_LOCAL_TOKEN` | Client only. Load from the private file printed by `serve --local` |
 | `ONTO_OAUTH_CLIENT_ID`, `ONTO_OAUTH_CLIENT_SECRET` | Service credentials for token introspection |
 | `ONTO_OAUTH_CA` | Optional PEM bundle to replace the default introspection trust roots |
 | `ONTO_DIR` | folder holding `ontology.yaml`; relative sources resolve from here (default: current directory) |

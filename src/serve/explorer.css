@@ -1,0 +1,44 @@
+:root {font:16px/1.5 system-ui,sans-serif;color:#19362f;background:#f5f6f1}
+* {box-sizing:border-box}
+[hidden] {display:none!important}
+body {margin:0}
+header {background:white;border-bottom:1px solid #d8dfda;padding:17px 0}
+header .bar,main {width:min(1080px,92%);margin:auto}
+.bar {display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.bar strong {font-size:23px;letter-spacing:-1px}
+header span, p, dd {color:#52655f}
+header span {border-left:1px solid #ccd5cf;padding-left:12px}
+main {padding:32px 0 60px}
+#login,aside,article,#actions {background:white;border:1px solid #d7dfd8;border-radius:16px;padding:clamp(18px,3vw,32px);min-width:0}
+#login {max-width:480px;margin:8vh auto 0;box-shadow:0 12px 40px #26443809}
+small {font-size:12px;font-weight:720;text-transform:uppercase;letter-spacing:1.6px;color:#256a56}
+h1 {font-size:clamp(27px,4vw,38px);line-height:1.12;letter-spacing:-.04em;margin:14px 0}
+h2 {font-size:18px;margin:24px 0 10px}
+.bar h2 {margin:0}
+p {margin:10px 0 20px}
+#login p:last-child, article p {font-size:14px;margin:16px 0 0}
+input,button,select,textarea {font:inherit;color:inherit;border:1px solid #b5c5bd;border-radius:8px;background:white;padding:10px 14px;max-width:100%}
+input,textarea,select {width:100%;display:block;margin-top:6px;font-weight:400}
+textarea,code,pre,dt {font:14px/1.6 ui-monospace,monospace}
+textarea {resize:vertical}
+label {display:block;font-size:15px;font-weight:600}
+form label {margin-top:20px}
+button {font-weight:600;cursor:pointer}
+button:hover {background:#e9f4eb}
+button:disabled {opacity:.6;cursor:wait}
+:focus-visible {outline:3px solid #b46507;outline-offset:3px}
+.primary {background:#174c40;color:white;margin-top:16px;border:0;padding:12px 24px}
+.primary:hover {background:#216655}
+#login button {width:100%}
+#status {color:#923415;text-align:center}
+#status:empty {margin:0}
+.bar button,.bar select,#endpoint {margin:0 0 0 auto;width:auto}
+#layout {display:grid;grid-template-columns:minmax(240px,1fr) 2fr;gap:20px}
+dl {margin:0}
+dt {border-top:1px solid #e4eae4;padding-top:9px;overflow-wrap:anywhere}
+dd {font-size:13px;margin:0 0 9px}
+#links button {margin:0 5px 6px 0}
+#actions {margin-top:20px;overflow-wrap:anywhere}
+#actions h2 {margin-top:0}
+pre {overflow:auto;color:#dcf6e3;background:#16372f;border-radius:10px;padding:20px;min-height:110px;max-height:55vh}
+@media(max-width:680px){#layout {grid-template-columns:1fr}#endpoint {margin:0}#login {margin-top:2vh}header span {font-size:14px}}

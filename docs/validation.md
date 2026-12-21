@@ -1,10 +1,16 @@
-# v0.7.0 manual release checks
+# Manual release checks
 
 Record candidate commit, date, platform and pass, fail or skipped for each check. Keep account and operation identifiers, credentials and receipts private. CI exercises the simulated provider independently.
 
 - [ ] Hand an installed binary to a first-time user. Time from launching `onto demo --interactive` to confirmed refund without coaching. Record elapsed time, threshold, reviewer and outcome. Target under five minutes.
 - [ ] Open an approved and an interrupted demo report offline. Use only the keyboard to expand permissions and follow a queue link. Check narrow screens, focus visibility, empty states and UTC timestamps.
 - [ ] Rehearse the [deployment upgrade](../deploy/README.md#reload-backup-and-upgrade) with pending and unsettled IDs. Verify the same IDs survive and no refund is dispatched on restart.
+
+## Local serving
+
+- [ ] On clean macOS ARM64 and Linux x86-64 installations, time the [quick start](../README.md#explore-a-local-project) from `onto init` through the first linked browser result. Record version, commit, platform and elapsed time. Target under two minutes. Repeat offline.
+- [ ] Navigate by keyboard at desktop and narrow widths. Verify the hidden phone stays out of results, logs, source and catalog. Check hostile text, empty results, unavailable keys, zero grants, justified reads and disconnect. Inspect network and storage for external requests, mutations or saved credentials.
+- [ ] Restart on a fixed port. Check the old token and session fail and the new token works. Follow the printed setup and removal instructions for both [native clients](compatibility.md). Record each operation separately against the [release gates](specs/local-serving.md#release-gates).
 
 ## Operator-only Stripe test
 

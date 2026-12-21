@@ -1,8 +1,13 @@
 use super::*;
 use std::{collections::HashSet, path::Path};
 
+const IGNORED: &str = ".onto/\naudit.log\n";
+
 pub fn csv_batch(path: &str) -> Result<RecordBatch> {
     // csv tolerates unclosed quotes, which can silently merge multiple records.
+    if serve::limits::active() {
+        serve::limits::reserve(std::fs::metadata(path)?.len() as usize)?;
+    }
     let bytes = std::fs::read(path)?;
     let data = bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(&bytes);
     let mut quoted = false;
@@ -37,6 +42,7 @@ pub fn csv_batch(path: &str) -> Result<RecordBatch> {
     let mut columns = vec![Vec::new(); headers.len()];
     for (i, row) in reader.records().enumerate() {
         let row = row.map_err(|_| format!("{path}: row {}: malformed CSV or invalid UTF-8", i + 2))?;
+        serve::limits::reserve(64 * row.len() + 2 * row.as_slice().len())?;
         for (column, value) in columns.iter_mut().zip(&row) {
             column.push((!value.is_empty()).then(|| value.to_owned()));
         }
@@ -234,7 +240,7 @@ pub async fn init(dir: &str, keys: &[&str]) -> Result<()> {
         Err(e) => return Err(e.into()),
     };
     let missing: Vec<_> =
-        [".onto/", "audit.log"].into_iter().filter(|pattern| !existing.lines().any(|line| line == *pattern)).collect();
+        IGNORED.lines().filter(|pattern| !existing.lines().any(|line| line == *pattern)).collect();
     if !missing.is_empty() && !ignore.is_symlink() {
         let mut file = OpenOptions::new().create(true).append(true).open(ignore)?;
         if !existing.is_empty() && !existing.ends_with('\n') {
@@ -245,5 +251,56 @@ pub async fn init(dir: &str, keys: &[&str]) -> Result<()> {
     println!(
         "Created ontology.yaml with no grants. Identifier detection is incomplete. Review tags, links and grants, update onto.tests.yaml and run onto test."
     );
+    Ok(())
+}
+
+pub fn starter() -> Result<()> {
+    use std::fs;
+    if std::env::var_os("DATABASE_URL").is_some() {
+        return Err("unset DATABASE_URL before running onto init and onto serve --local".into());
+    }
+    if fs::read_dir(".")?.next().is_some() {
+        return Err("onto init needs an empty directory. To discover existing files use onto init ./data".into());
+    }
+    let files = [
+        ("data/Listing.csv", "listing_id,price,agent_id\n1,120000,7\n2,150000,7\n"),
+        ("data/Agent.csv", "agent_id,name,phone\n7,Ana Pop,private-555-0101\n"),
+        ("ontology.yaml", "objects:
+  Listing:
+    source: data/Listing.csv
+    key: listing_id
+    properties: {listing_id: {}, price: {}, agent_id: {}}
+    links: {agent: {to: Agent, via: agent_id}}
+  Agent:
+    source: data/Agent.csv
+    key: agent_id
+    properties: {agent_id: {}, name: {}, phone: {tags: [identifier]}}
+purposes:
+  local:
+    reads: [Listing.listing_id, Listing.price, Listing.agent_id, Agent.agent_id, Agent.name]
+actions: {}
+"),
+        ("onto.tests.yaml", "cases:
+  - {purpose: local, read: Listing.listing_id, expect: allowed}
+  - {purpose: local, read: Agent.name, expect: allowed}
+  - {purpose: local, read: Agent.phone, expect: denied}
+"),
+        (".gitignore", IGNORED),
+    ];
+    println!("Creating synthetic listings in {}", std::env::current_dir()?.display());
+    fs::create_dir("data")?;
+    let mut created = Vec::new();
+    for (path, contents) in files {
+        if let Err(err) = fs::File::create_new(path).and_then(|mut file| {
+            created.push(path);
+            file.write_all(contents.as_bytes())
+        }) {
+            for name in created { let _ = fs::remove_file(name); }
+            let _ = fs::remove_dir("data");
+            return Err(err.into());
+        }
+        println!("  {path}");
+    }
+    println!("Next: onto serve --local\nTry: SELECT listing_id, price FROM listing ORDER BY listing_id LIMIT 2");
     Ok(())
 }

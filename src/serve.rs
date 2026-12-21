@@ -1,4 +1,4 @@
-//! Single-instance HTTP MCP behind a trusted HTTPS reverse proxy.
+//! HTTP MCP for one local user or a shared service behind a trusted HTTPS proxy.
 use super::*;
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::{
@@ -22,6 +22,7 @@ use tokio::{
 use uuid::Uuid;
 pub mod limits;
 mod metrics;
+mod local;
 use metrics::{Metrics, Trace, log};
 
 // serde_json::Value normally keeps the last occurrence of a duplicate key.
@@ -88,7 +89,10 @@ fn reply(code: Status, data: Value) -> Reply {
 }
 
 pub async fn validate_source(o: &Ontology, name: &str, ob: &Object) -> Result<DataFrame> {
-    let mut columns = vec![(ob.tenant_key.as_deref().ok_or("missing tenant key")?, "")];
+    let mut columns = Vec::new();
+    if o.security.is_some() {
+        columns.push((ob.tenant_key.as_deref().ok_or("missing tenant key")?, ""));
+    }
     for purpose in o.purposes.values() {
         if let Some(filters) = purpose.filters.get(name) {
             columns.extend(filters.keys().map(|k| (k.as_str(), "")));
@@ -97,6 +101,9 @@ pub async fn validate_source(o: &Ontology, name: &str, ob: &Object) -> Result<Da
     let ctx = new_ctx();
     ob.register(&ctx, true, &columns).await?;
     let df = ctx.table("src").await?;
+    for field in ob.properties.keys() {
+        df.schema().field_with_unqualified_name(field)?;
+    }
     let rules = new_ctx();
     rules.register_table("proposed", df.clone().into_view())?;
     for action in o.actions.values().filter(|a| a.on == name) {
@@ -118,6 +125,16 @@ pub async fn validate_source(o: &Ontology, name: &str, ob: &Object) -> Result<Da
 }
 
 struct Service {
+    backend: Backend,
+    sessions: Mutex<BTreeMap<String, (Option<Assignment>, Instant)>>,
+}
+
+enum Backend {
+    Shared(Shared),
+    Local(local::Local),
+}
+
+struct Shared {
     ontology: Arc<Ontology>,
     db: sqlx::PgPool,
     client: reqwest::Client,
@@ -126,10 +143,9 @@ struct Service {
     revision: String,
     generation: String,
     stripe: Option<Arc<refunds::Stripe>>,
-    sessions: Mutex<BTreeMap<String, (Assignment, Instant)>>,
 }
 
-impl Service {
+impl Shared {
     async fn load_revision() -> Result<Self> {
         let config = std::fs::read_to_string("ontology.yaml")?;
         let o = load(&config)?;
@@ -160,7 +176,6 @@ impl Service {
             client_id,
             secret,
             revision,
-            sessions: Mutex::new(BTreeMap::new()),
         })
     }
 
@@ -225,28 +240,50 @@ impl Service {
         }
         reply(Status::NOT_FOUND, Value::Null)
     }
+}
+
+impl Service {
+    fn new(backend: Backend) -> Arc<Self> {
+        Arc::new(Self { backend, sessions: Mutex::new(BTreeMap::new()) })
+    }
 
     async fn handle(&self, req: HttpRequest<Incoming>, trace: &mut Trace, limits: &limits::Limits, peer: &tokio::net::TcpStream) -> Reply {
-        let sec = self.ontology.security.as_ref().unwrap();
+        let shared = match &self.backend {
+            Backend::Shared(s) => Some(s),
+            Backend::Local(_) => None,
+        };
         let reviewing = req.uri().path() == "/approvals";
         trace.operation = "authentication";
-        let mut context = json!({"request_id":trace.id,"revision":self.revision});
+        let mut context = json!({"request_id":trace.id});
         let mut operation = String::from("authentication");
         let mut recorded = false;
         let mut tool_error = false;
         let mut execution = None;
         let result: std::result::Result<Reply, Status> = async {
             let start = Instant::now();
-            let auth = self.authenticate(&req).await;
-            trace.auth = Some(start.elapsed());
-            let (identity, review_scope) = auth?;
-            context["issuer"] = json!(sec.issuer);
-            context["dataset"] = json!(sec.dataset);
-            context.as_object_mut().unwrap().extend(json!(identity).as_object().unwrap().clone());
             let h = req.headers();
-            let origin = sec.resource.trim_end_matches("/mcp");
+            let (identity, review_scope) = match &self.backend {
+                Backend::Shared(s) => {
+                    context["revision"] = json!(s.revision);
+                    let auth = s.authenticate(&req).await;
+                    trace.auth = Some(start.elapsed());
+                    let (identity, review) = auth?;
+                    let sec = s.ontology.security.as_ref().unwrap();
+                    context["issuer"] = json!(sec.issuer);
+                    context["dataset"] = json!(sec.dataset);
+                    context.as_object_mut().unwrap().extend(json!(identity).as_object().unwrap().clone());
+                    if h.get_all("origin").iter().any(|v| v != sec.resource.trim_end_matches("/mcp")) {
+                        return Err(Status::FORBIDDEN);
+                    }
+                    (Some(identity), review)
+                }
+                Backend::Local(local) => {
+                    local.authenticate(h)?;
+                    trace.auth = Some(start.elapsed());
+                    (None, false)
+                }
+            };
             if req.uri().query().is_some()
-                || h.get_all("origin").iter().any(|v| v != origin)
                 || ["x-tenant", "x-tenant-id", "x-subject", "x-user", "x-purpose"].iter().any(|k| h.contains_key(*k))
             {
                 return Err(Status::FORBIDDEN);
@@ -256,7 +293,9 @@ impl Service {
                 return Err(Status::FORBIDDEN);
             }
             if reviewing {
-                let eligible = self.ontology.actions.values()
+                let s = shared.ok_or(Status::NOT_FOUND)?;
+                let identity = identity.as_ref().ok_or(Status::FORBIDDEN)?;
+                let eligible = s.ontology.actions.values()
                     .any(|a| a.approval.as_ref().is_some_and(|r| r.purpose == identity.purpose));
                 if sid.is_some() || !review_scope || !eligible {
                     return Err(Status::FORBIDDEN);
@@ -292,17 +331,18 @@ impl Service {
                 .to_bytes();
             let Unique(rpc) = serde_json::from_slice(&body).map_err(|_| Status::BAD_REQUEST)?;
             execution = Some(Instant::now());
-            let scope = Arc::new(Scope {
+            let scope = shared.zip(identity.as_ref()).map(|(s, identity)| Arc::new(Scope {
                 snapshot: None,
-                generation: self.generation.clone(),
-                stripe: self.stripe.clone(),
-                db: self.db.clone(),
+                generation: s.generation.clone(),
+                stripe: s.stripe.clone(),
+                db: s.db.clone(),
                 context: context.clone(),
-                dataset: sec.dataset.clone(),
-                filters: self.ontology.purposes[&identity.purpose].filters.clone(),
+                dataset: s.ontology.security.as_ref().unwrap().dataset.clone(),
+                filters: s.ontology.purposes[&identity.purpose].filters.clone(),
                 identity: identity.clone(),
-            });
+            }));
             if reviewing {
+                let (s, scope) = shared.zip(scope.as_ref()).ok_or(Status::NOT_FOUND)?;
                 let body = rpc.as_object().ok_or(Status::BAD_REQUEST)?;
                 let op = rpc["operation"].as_str().ok_or(Status::BAD_REQUEST)?;
                 let id = match op {
@@ -312,7 +352,7 @@ impl Service {
                 };
                 operation = op.to_owned();
                 trace.operation = if matches!(op, "unsettled" | "reconcile" | "cancel") { "recovery" } else { "review" };
-                let data = scope.review(&self.ontology, op, id).await.map_err(|_| Status::SERVICE_UNAVAILABLE)?;
+                let data = scope.review(&s.ontology, op, id).await.map_err(|_| Status::SERVICE_UNAVAILABLE)?;
                 recorded = true;
                 let data = data.ok_or(Status::NOT_FOUND)?;
                 trace.business(&data);
@@ -335,7 +375,10 @@ impl Service {
             if method != "initialize" && sid.is_none() {
                 return Err(Status::FORBIDDEN);
             }
-            let server = mcp::OntoMcp::shared(self.ontology.clone(), scope.clone());
+            let server = match &self.backend {
+                Backend::Shared(s) => &mcp::OntoMcp::shared(s.ontology.clone(), scope.clone().ok_or(Status::FORBIDDEN)?),
+                Backend::Local(local) => &local.server,
+            };
             let success = |result: Value| reply(Status::OK, json!({"jsonrpc":"2.0","id":id,"result":result}));
             let name = params["name"].as_str().unwrap_or_default();
             let read = method == "tools/list" || (method == "tools/call"
@@ -412,46 +455,52 @@ impl Service {
                         {
                             return Err(Status::BAD_REQUEST);
                         }
-                        let mut structured = |data: Value| {
-                            trace.business(&data);
-                            let error = matches!(data["status"].as_str(), Some("unavailable" | "conflict" | "idempotency_mismatch"));
-                            success(json!({"isError":error,"structuredContent":data,"content":[{"type":"text","text":data.to_string()}]}))
-                        };
-                        if name == "approval_status" {
-                            let approval_id = args["approval_id"].as_str().ok_or(Status::BAD_REQUEST)?;
-                            let data = scope.review(&self.ontology, name, approval_id).await.map_err(|_| Status::SERVICE_UNAVAILABLE)?;
-                            recorded = true;
-                            return Ok(structured(data.unwrap_or_else(|| json!({"status":"unavailable"}))));
-                        }
-                        let preview = name.starts_with("preview_");
-                        if let Some(action) = name.strip_prefix("act_").or_else(|| name.strip_prefix("preview_")) {
-                            for field in ["expected_version", "idempotency_key"] {
-                                if preview && field == "idempotency_key" {
-                                    continue;
-                                }
-                                let value = args[field].as_str().ok_or(Status::BAD_REQUEST)?;
-                                let uuid = Uuid::parse_str(value).map_err(|_| Status::BAD_REQUEST)?;
-                                if uuid.to_string() != value {
-                                    return Err(Status::BAD_REQUEST);
-                                }
-                            }
-                            if args["reason"].as_str().is_none_or(|s| s.trim().is_empty()) {
-                                return Err(Status::BAD_REQUEST);
-                            }
-                            let data = scope.change(&self.ontology, action, args, preview).await.map_err(|_| Status::SERVICE_UNAVAILABLE)?;
-                            recorded = true;
-                            return Ok(structured(data));
-                        }
                         let mut version = None;
+                        let snapshot;
                         let mut reader = server;
                         let object = args.get("object").and_then(Value::as_str).unwrap_or("");
                         let key = args.get("key").and_then(Value::as_str).unwrap_or("");
-                        let editable = name == "get"
-                            && self.ontology.actions.values().any(|a| a.on == object && a.purposes.contains(&scope.identity.purpose));
-                        if editable {
-                            let mut read = (*scope).clone();
-                            version = read.snapshot(&self.ontology, object, key).await.map_err(|_| Status::SERVICE_UNAVAILABLE)?;
-                            reader = mcp::OntoMcp::shared(self.ontology.clone(), Arc::new(read));
+                        let mut editable = None;
+                        if let Some((s, scope)) = shared.zip(scope) {
+                            let mut structured = |data: Value| {
+                                trace.business(&data);
+                                let error = matches!(data["status"].as_str(), Some("unavailable" | "conflict" | "idempotency_mismatch"));
+                                success(json!({"isError":error,"structuredContent":data,"content":[{"type":"text","text":data.to_string()}]}))
+                            };
+                            if name == "approval_status" {
+                                let approval_id = args["approval_id"].as_str().ok_or(Status::BAD_REQUEST)?;
+                                let data = scope.review(&s.ontology, name, approval_id).await.map_err(|_| Status::SERVICE_UNAVAILABLE)?;
+                                recorded = true;
+                                return Ok(structured(data.unwrap_or_else(|| json!({"status":"unavailable"}))));
+                            }
+                            let preview = name.starts_with("preview_");
+                            if let Some(action) = name.strip_prefix("act_").or_else(|| name.strip_prefix("preview_")) {
+                                for field in ["expected_version", "idempotency_key"] {
+                                    if preview && field == "idempotency_key" {
+                                        continue;
+                                    }
+                                    let value = args[field].as_str().ok_or(Status::BAD_REQUEST)?;
+                                    let uuid = Uuid::parse_str(value).map_err(|_| Status::BAD_REQUEST)?;
+                                    if uuid.to_string() != value {
+                                        return Err(Status::BAD_REQUEST);
+                                    }
+                                }
+                                if args["reason"].as_str().is_none_or(|s| s.trim().is_empty()) {
+                                    return Err(Status::BAD_REQUEST);
+                                }
+                                let data = scope.change(&s.ontology, action, args, preview).await.map_err(|_| Status::SERVICE_UNAVAILABLE)?;
+                                recorded = true;
+                                return Ok(structured(data));
+                            }
+                            if name == "get" && s.ontology.actions.values()
+                                .any(|a| a.on == object && a.purposes.contains(&scope.identity.purpose))
+                            {
+                                let mut read = (*scope).clone();
+                                version = read.snapshot(&s.ontology, object, key).await.map_err(|_| Status::SERVICE_UNAVAILABLE)?;
+                                snapshot = mcp::OntoMcp::shared(s.ontology.clone(), Arc::new(read));
+                                reader = &snapshot;
+                                editable = Some(scope);
+                            }
                         }
                         let result = reader.call(name, args).await;
                         if let Err(e) = &result && let Some(df) = e.downcast_ref::<datafusion::error::DataFusionError>()
@@ -465,7 +514,7 @@ impl Service {
                         tool_error = result.is_err();
                         let text = result.unwrap_or_else(|_| "operation unavailable".to_owned());
                         let mut data = json!({"isError":tool_error,"content":[{"type":"text","text":text}]});
-                        if editable && !tool_error {
+                        if let Some(scope) = editable && !tool_error {
                             let version = match version {
                                 Some(v) => v,
                                 None => scope.initial(object, key).await.map_err(|_| Status::SERVICE_UNAVAILABLE)?,
@@ -523,11 +572,11 @@ impl Service {
         if tool_error {
             trace.outcome = "error";
         }
-        if !recorded {
+        if let Some(s) = shared && !recorded {
             let outcome = if result.is_ok() && !tool_error { "allowed" } else { "denied" };
             let start = Instant::now();
             let audit = async {
-                let mut conn = self.db.acquire().await?;
+                let mut conn = s.db.acquire().await?;
                 security::audit(&mut conn, &context, &operation, outcome, &[]).await
             };
             let failed = if matches!(trace.operation, "query" | "get" | "describe" | "preview" | "discovery") {
@@ -545,7 +594,11 @@ impl Service {
             Err(code) => {
                 let mut res = reply(code, Value::Null);
                 if code == Status::UNAUTHORIZED {
-                    let url = sec.resource.trim_end_matches("/mcp");
+                    let Some(s) = shared else {
+                        res.headers_mut().insert("www-authenticate", "Bearer".parse().unwrap());
+                        return res;
+                    };
+                    let url = s.ontology.security.as_ref().unwrap().resource.trim_end_matches("/mcp");
                     res.headers_mut().insert(
                         "www-authenticate",
                         format!("Bearer resource_metadata=\"{url}/.well-known/oauth-protected-resource/mcp\"").parse().unwrap(),
@@ -558,22 +611,41 @@ impl Service {
 }
 
 pub fn listen_address() -> Result<std::net::SocketAddr> {
-    let addr = std::env::var("ONTO_LISTEN").unwrap_or_else(|_| "127.0.0.1:8080".into()).parse::<std::net::SocketAddr>()?;
+    address("127.0.0.1:8080")
+}
+
+fn address(default: &str) -> Result<std::net::SocketAddr> {
+    let addr = std::env::var_os("ONTO_LISTEN").unwrap_or_else(|| default.into());
+    let addr = addr.to_str().ok_or("invalid ONTO_LISTEN")?.parse::<std::net::SocketAddr>()
+        .map_err(|_| "ONTO_LISTEN needs a numeric loopback address and port")?;
     if !addr.ip().is_loopback() {
         return Err("serve requires a loopback address".into());
     }
     Ok(addr)
 }
 
-pub async fn run() -> Result<()> {
+pub enum Mode<'a> {
+    Shared,
+    Local(Option<&'a str>),
+}
+
+pub async fn run(mode: Mode<'_>) -> Result<()> {
     let limits = Arc::new(limits::load()?);
     let runtime = datafusion::execution::runtime_env::RuntimeEnvBuilder::new().with_memory_limit(limits.memory, 1.0).build_arc()?;
     RUNTIME.set(runtime).map_err(|_| "runtime already initialized")?;
-    let mut active = Some(Arc::new(
-        Service::load_revision().await.map_err(|_| "shared service configuration, credentials or schema unavailable")?,
-    ));
-    let addr = listen_address()?;
-    let listener = TcpListener::bind(addr).await?;
+    let (backend, listener) = match mode {
+        Mode::Local(purpose) => {
+            let (service, listener) = local::Local::open(purpose, address("127.0.0.1:0")?).await?;
+            (Backend::Local(service), listener)
+        }
+        Mode::Shared => {
+            let service = Shared::load_revision().await.map_err(|_|
+                "shared service configuration, credentials or schema unavailable. For local projects use onto serve --local <purpose>")?;
+            (Backend::Shared(service), TcpListener::bind(listen_address()?).await?)
+        }
+    };
+    let shared = matches!(mode, Mode::Shared);
+    let mut active = Some(Service::new(backend));
     let mut reload = signal(SignalKind::hangup())?;
     let metrics = Arc::new(Mutex::new(Metrics::default()));
     metrics.lock().unwrap().accepting = true;
@@ -594,7 +666,7 @@ pub async fn run() -> Result<()> {
             }
             if reloading && !draining {
                 reloading = false;
-                reloads.spawn(Service::load_revision());
+                reloads.spawn(Shared::load_revision());
             }
         }
         tokio::select! {
@@ -610,7 +682,7 @@ pub async fn run() -> Result<()> {
                 deadline.as_mut().reset(tokio::time::Instant::now() + limits.shutdown);
                 log(json!({"event":"drain","message":"draining"}));
             }
-            _ = reload.recv(), if !draining && !reloading && reloads.is_empty() => {
+            _ = reload.recv(), if shared && !draining && !reloading && reloads.is_empty() => {
                 active = None;
                 generation += 1;
                 let mut state = metrics.lock().unwrap();
@@ -625,7 +697,7 @@ pub async fn run() -> Result<()> {
                         metrics.lock().unwrap().accepting = true;
                         metrics.lock().unwrap().reloads[1] += 1;
                         log(json!({"event":"activation","message":"policy activated"}));
-                        Some(Arc::new(s))
+                        Some(Service::new(Backend::Shared(s)))
                     }
                     _ => {
                         metrics.lock().unwrap().reloads[0] += 1;
@@ -657,14 +729,18 @@ pub async fn run() -> Result<()> {
                                 let m = metrics.lock().unwrap();
                                 m.accepting && generation == m.generation
                             });
-                            if req.method() == "GET" {
+                            if let Some(s) = &service && let Backend::Local(local) = &s.backend {
+                                if let Some(response) = local.route(&req) {
+                                    return Ok::<_, Infallible>(response);
+                                }
+                            } else if shared && req.method() == "GET" {
                                 let ready = match req.uri().path() {
                                     "/metrics" => return Ok(metrics.lock().unwrap().render(service.is_some())),
                                     "/livez" => Some(true),
-                                    "/readyz" => Some(match &service {
-                                        Some(s) => matches!(tokio::time::timeout(Duration::from_secs(2),
+                                    "/readyz" => Some(match service.as_deref() {
+                                        Some(Service { backend: Backend::Shared(s), .. }) => matches!(tokio::time::timeout(Duration::from_secs(2),
                                             sqlx::query("SELECT 1").execute(&s.db)).await, Ok(Ok(_))),
-                                        None => false,
+                                        _ => false,
                                     }),
                                     _ => None,
                                 };
@@ -674,8 +750,9 @@ pub async fn run() -> Result<()> {
                             }
                             let business = matches!(req.uri().path(), "/mcp" | "/approvals");
                             if !business {
-                                return Ok(match service {
-                                    Some(s) => s.metadata(&req),
+                                return Ok(match service.as_deref() {
+                                    Some(Service { backend: Backend::Shared(s), .. }) => s.metadata(&req),
+                                    Some(_) => reply(Status::NOT_FOUND, Value::Null),
                                     None => reply(Status::SERVICE_UNAVAILABLE, Value::Null),
                                 });
                             }

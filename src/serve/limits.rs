@@ -73,6 +73,10 @@ pub async fn scoped<T>(limits: &Limits, work: impl Future<Output = T>) -> T {
         .await
 }
 
+pub fn active() -> bool {
+    BUDGET.try_with(|_| ()).is_ok()
+}
+
 pub fn start(deadline: tokio::time::Instant) {
     BUDGET.with(|b| b.deadline.set(Some(deadline)));
 }

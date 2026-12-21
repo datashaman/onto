@@ -4,6 +4,8 @@ import json
 import os
 from pathlib import Path
 import signal
+import shlex
+from local import serve
 import subprocess
 import sys
 import tempfile
@@ -13,7 +15,7 @@ import shared as s
 binary = Path(sys.argv[1]).resolve()
 
 
-def codex(d, env, reconnect=False):
+def codex(d, env, reconnect=False, local_config=None):
     config = (
         f'url = "{s.issuer}/mcp"\nbearer_token_env_var = "ONTO_TEST_TOKEN"\n'
         if http
@@ -22,7 +24,7 @@ args = ["mcp","staff"]
 env = {{ ONTO_DIR = {json.dumps(str(d))} }}
 """
     )
-    (d / "config.toml").write_text("[mcp_servers.onto]\n" + config)
+    (d / "config.toml").write_text(local_config or "[mcp_servers.onto]\n" + config)
     p = subprocess.Popen(["codex", "app-server"], cwd=d, env=env, stdin=-1, stdout=-1, text=True)
 
     def rpc(method, **params):
@@ -42,6 +44,11 @@ env = {{ ONTO_DIR = {json.dumps(str(d))} }}
         print('{"method":"initialized"}', file=p.stdin, flush=True)
         tid = rpc("thread/start", ephemeral=True, cwd=str(d))["thread"]["id"]
         server = rpc("mcpServerStatus/list", threadId=tid, serverName="onto")["data"][0]
+        if reconnect and local_config:
+            row = json.loads(tool("get", object="Item", key="1")["content"][0]["text"])
+            assert row["amount"] == "250" and "secret" not in row
+            print("Codex local reconnect and persisted edit passed")
+            return
         if reconnect:
             row = json.loads(tool("get", object="Order", key="42")["content"][0]["text"])
             assert row["amount"] == 60000 and "name" not in row["customer"]
@@ -52,12 +59,19 @@ env = {{ ONTO_DIR = {json.dumps(str(d))} }}
         assert "act_Fix" in server["tools"] and "act_Hidden" not in server["tools"]
         item = json.loads(tool("get", object="Item", key="1")["content"][0]["text"])
         assert item["amount"] == "100" and "secret" not in item
-        assert tool("act_Hidden", key="1", amount=300, reason="test")["isError"]
-        assert tool("act_Fix", key="1", amount=0, reason="test")["isError"]
-        assert not tool("act_Fix", key="1", amount=250, reason="test")["isError"]
+        if local_config:
+            assert tool("get", object="Item", key="missing")["isError"]
+        try:
+            denied = tool("act_Hidden", key="1", amount="300" if local_config else 300, reason="test")
+        except AssertionError as error:
+            assert local_config and str(error) == "mcpServer/tool/call"
+        else:
+            assert denied["isError"]
+        assert tool("act_Fix", key="1", amount="0" if local_config else 0, reason="test")["isError"]
+        assert not tool("act_Fix", key="1", amount="250" if local_config else 250, reason="test")["isError"]
         history = json.loads(subprocess.check_output([binary, "history", "Item", "1"], cwd=d, env=env))
-        assert len(history) == 1 and history[0]["after"]["amount"] == 250
-        print("Codex stdio discovery, read, denial, rule and persisted edit passed")
+        assert len(history) == 1 and history[0]["after"]["amount"] == ("250" if local_config else 250)
+        print("Codex discovery, read, denial, rule and persisted edit passed")
     finally:
         p.terminate()
         p.wait(timeout=10)
@@ -123,7 +137,28 @@ actions:
     client = sys.argv[2]
     assert client in ("codex", "claude")
     subprocess.run([client, "--version"], cwd=d, env=env, check=True)
-    if http:
+    if sys.argv[3:] == ["--local"]:
+        signal.signal(signal.SIGALRM, signal.default_int_handler)
+        signal.alarm(60)
+        for reconnect in (False, True):
+            with serve(binary, d, "staff") as (url, token, output, _):
+                env["ONTO_LOCAL_TOKEN"] = token
+                if client == "codex":
+                    block = "[mcp_servers.onto]" + output.split("[mcp_servers.onto]")[1].split("\n\n")[0]
+                    codex(d, env, reconnect=reconnect, local_config=block)
+                else:
+                    commands = [line for line in output.splitlines() if line.startswith("claude mcp ")]
+                    assert [line.split()[2] for line in commands] == ["add-json", "get", "remove"]
+                    for line in commands:
+                        result = subprocess.run(
+                            shlex.split(line), cwd=d, env=env, text=True, capture_output=True, timeout=25
+                        )
+                        assert result.returncode == 0, "Claude Code local registration failed"
+                        assert token not in result.stdout + result.stderr, "Claude Code printed the local credential"
+                        if " get " in line:
+                            assert "Connected" in result.stdout, "Claude Code local connection failed"
+                            print("Claude Code local connection passed")
+    elif http:
         with tempfile.TemporaryDirectory() as root, s.fixture(binary, root):
             s.config.write_text(s.approval_policy())
             s.env["ONTO_MAX_RESULT_ROWS"] = "1"

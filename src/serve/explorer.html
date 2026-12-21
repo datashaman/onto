@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Onto · Local explorer</title>
+<link rel="stylesheet" href="/explorer.css">
+<script src="/explorer.js" defer></script>
+</head>
+<body>
+<header><div class="bar">
+<svg width="36" height="36" viewBox="0 0 36 36" aria-hidden="true"><rect width="36" height="36" rx="10" fill="#174c40"/><path d="M10 23L18 10L26 23Z" fill="none" stroke="#bdf0bd" stroke-width="2"/><g fill="#fff"><circle cx="10" cy="23" r="4"/><circle cx="26" cy="23" r="4"/></g><circle cx="18" cy="10" r="4" fill="#e9b25b"/></svg>
+<strong>Onto</strong><span>Local explorer</span>
+<button id="disconnect" hidden>Disconnect</button>
+</div></header>
+<main>
+<form id="login" autocomplete="off">
+<small>Local connection</small>
+<h1>Explore your ontology</h1>
+<p>Open the token file listed by <code>onto serve --local</code> and paste its contents here.</p>
+<label for="token">Access token</label>
+<input id="token" type="password" required autocomplete="off" spellcheck="false" autofocus>
+<button class="primary">Connect →</button>
+<p>Read-only browser session. Reloading clears your token.</p>
+</form>
+<p id="status" role="status"></p>
+<section id="workspace" hidden>
+<div class="bar"><small>Connected · <span id="purpose"></span></small><code id="endpoint"></code></div>
+<h1>Explore objects</h1>
+<p id="access"></p>
+<div id="layout">
+<aside>
+<label for="object">Object</label><select id="object"></select>
+<p id="table"></p>
+<h2>Fields</h2><dl id="fields"></dl>
+<h2>Links</h2><div id="links"></div>
+</aside>
+<article>
+<form id="read" autocomplete="off">
+<div class="bar"><h2>Read data</h2><select id="mode" aria-label="Read method"><option value="get">By key</option><option value="query">SQL query</option></select></div>
+<label id="lookup"><span id="keylabel">Record key</span><input id="key" placeholder="Enter a key" required></label>
+<label id="editor" hidden>Read-only SQL<textarea id="sql" rows="5" spellcheck="false"></textarea></label>
+<label id="why" hidden>Justification for identifier access (optional)<input id="reason"></label>
+<button id="run" class="primary">Get record</button>
+</form>
+<h2>Result</h2>
+<pre id="result" tabindex="0" aria-live="polite"></pre>
+<p>Record lookups omit hidden fields. SQL shows masked values and NULL as blank cells.</p>
+</article>
+</div>
+<section id="actions"></section>
+</section>
+</main></body></html>

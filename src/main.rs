@@ -659,7 +659,7 @@ fn audit(user: &str, purpose: &str, justification: &str, field: &str) -> Result<
 async fn query(o: &Ontology, pool: &Store, user: &str, purpose: &str, justification: &str, sql: &str) -> Result<Vec<RecordBatch>> {
     let justification = justification.trim();
     let s = session(o, pool, user, purpose, justification).await?;
-    if o.security.is_some() {
+    if o.security.is_some() || serve::limits::active() {
         use datafusion::sql::{parser::Statement, sqlparser::ast::Statement as Sql};
         let state = s.ctx.state();
         let stmt = state.sql_to_statement(sql, &state.config().options().sql_parser.dialect)?;
@@ -882,7 +882,7 @@ async fn plan_rule(ctx: &SessionContext, rule: &str) -> Result<DataFrame> {
     Ok(df)
 }
 
-const USAGE: &str = "usage: onto diff <revision | --from FILE> [--json] [--check]\n       onto doctor [--connect]\n       onto serve\n       onto approvals <list|unsettled>\n       onto approvals <show|approve|reject|reconcile|cancel> <approval-id>\n       onto audit <dataset> <tenant> <request-id-or-receipt-or-approval-id>\n       onto history <dataset> <tenant> <Object> <key>\n       onto demo [--interactive [--output FILE]]\n       onto inspect <dataset> <tenant> --output FILE\n       onto init <directory> [Object=key ...]\n       onto init postgres://alias --schema NAME [--table NAME ...]\n       onto test\n       onto explain <purpose> <Object.field>\n       onto history <Object> <key>\n       onto policies\n       onto query <purpose> <sql> [justification]\n       onto get <purpose> <Object> <key> [justification]\n       onto act <purpose> <Action> <key> <params-json> <reason>\n       onto mcp <purpose>";
+const USAGE: &str = "usage: onto diff <revision | --from FILE> [--json] [--check]\n       onto doctor [--connect]\n       onto serve [--local [purpose]]\n       onto approvals <list|unsettled>\n       onto approvals <show|approve|reject|reconcile|cancel> <approval-id>\n       onto audit <dataset> <tenant> <request-id-or-receipt-or-approval-id>\n       onto history <dataset> <tenant> <Object> <key>\n       onto demo [--interactive [--output FILE]]\n       onto inspect <dataset> <tenant> --output FILE\n       onto init\n       onto init <directory> [Object=key ...]\n       onto init postgres://alias --schema NAME [--table NAME ...]\n       onto test\n       onto explain <purpose> <Object.field>\n       onto history <Object> <key>\n       onto policies\n       onto query <purpose> <sql> [justification]\n       onto get <purpose> <Object> <key> [justification]\n       onto act <purpose> <Action> <key> <params-json> <reason>\n       onto mcp <purpose>";
 
 #[tokio::main]
 async fn main() -> Result<()> {
@@ -912,10 +912,16 @@ async fn main() -> Result<()> {
     if let Ok(dir) = std::env::var("ONTO_DIR") {
         std::env::set_current_dir(dir)?;
     }
+    if argv == ["init"] { return discover::starter(); }
     if let ["init", dir, keys @ ..] = argv.as_slice() {
         return discover::init(dir, keys).await;
     }
-    if argv == ["serve"] { return serve::run().await; }
+    match argv[..] {
+        ["serve"] => return serve::run(serve::Mode::Shared).await,
+        ["serve", "--local"] => return serve::run(serve::Mode::Local(None)).await,
+        ["serve", "--local", purpose] => return serve::run(serve::Mode::Local(Some(purpose))).await,
+        _ => (),
+    }
     let o = load(&std::fs::read_to_string("ontology.yaml")?)?;
     if let Some(sec) = &o.security {
         match argv[..] {
