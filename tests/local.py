@@ -186,11 +186,12 @@ def exercise(binary, project):
         request(credential=previous, status=401)
         request("ping", session=sid, status=403)
         request()
-    with serve(binary, project, ONTO_MAX_RESULT_BYTES="1024", ONTO_QUERY_MEMORY_MIB="16",
-               ONTO_QUERY_TIMEOUT_MS="500") as (url, token, _, _):
+    with serve(binary, project, ONTO_MAX_RESULT_BYTES="1024", ONTO_QUERY_MEMORY_MIB="16") as (url, token, _, _):
         sid = request()
         assert call("query", sql="SELECT repeat('x', 1200)")["_meta"]["onto/limit"] == "result_bytes"
         assert call("query", sql="SELECT repeat('x', 18000000)")["_meta"]["onto/limit"] == "memory"
+    with serve(binary, project, ONTO_QUERY_TIMEOUT_MS="500") as (url, token, _, _):
+        sid = request()
         with closing(sqlite3.connect(project / ".onto/edits.sqlite")) as db:
             db.execute("BEGIN EXCLUSIVE")
             assert call("get", object="Listing", key="1")["_meta"]["onto/limit"] == "deadline"
