@@ -2,7 +2,7 @@
 
 A support agent investigates a duplicate charge. It proposes a refund of 60,000 USD cents. Finance reviews the charge, amount, currency and reason. Stripe accepts the refund but the connection drops. Onto says the outcome is uncertain. Finance reconciles the original request and finds one successful refund.
 
-This completes the [Release 3 demo](SPEC.md#release-3--execute-approved-business-operations) using the [shared security](SECURITY-SPEC.md) and [human review](APPROVALS-SPEC.md) contracts. Limit this release to Stripe test charges in USD. No live keys, arbitrary endpoints, background workers, generic connectors or automatic compensating charges.
+This completes the [Release 3 demo](readme.md#release-3--execute-approved-business-operations) using the [shared security](security.md) and [human review](approvals.md) contracts. Limit this release to Stripe test charges in USD. No live keys, arbitrary endpoints, background workers, generic connectors or automatic compensating charges.
 
 ## Configure a sandbox
 

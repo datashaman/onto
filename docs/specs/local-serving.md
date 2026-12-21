@@ -4,7 +4,7 @@
 
 A developer with Onto installed should be able to start in an empty directory, inspect the fields an agent can see and fetch a synthetic listing over HTTP in **under two minutes**. The first run needs no account, model, repository checkout, Docker, OAuth server or external database. Time the browser exercise separately from installing or configuring an MCP client.
 
-The commands below are proposals. Keep [local stdio](README.md#agents-mcp) and the [authenticated shared service](README.md#shared-mcp-service) working independently. Never infer local mode from missing security configuration or failed authentication.
+The commands below are proposals. Keep [local stdio](../../README.md#agents-mcp) and the [authenticated shared service](../../README.md#shared-mcp-service) working independently. Never infer local mode from missing security configuration or failed authentication.
 
 ## 1. Start with two commands
 
@@ -78,7 +78,7 @@ Show how to start the client from the environment holding the token, verify conn
 
 ### HTTP contract
 
-- Reuse the existing Streamable HTTP MCP protocol, initialization, session lifecycle, request IDs, body bounds and [resource limits](PRODUCTION-SPEC.md#2-bound-shared-work). Authenticate every MCP request, including initialization and deletion. Missing or invalid credentials return 401. Reject duplicate credentials, expired sessions and attempts to supply identity, tenant or purpose. Do not advertise OAuth locally.
+- Reuse the existing Streamable HTTP MCP protocol, initialization, session lifecycle, request IDs, body bounds and [resource limits](production.md#2-bound-shared-work). Authenticate every MCP request, including initialization and deletion. Missing or invalid credentials return 401. Reject duplicate credentials, expired sessions and attempts to supply identity, tenant or purpose. Do not advertise OAuth locally.
 - Check the Host authority against the actual numeric listener and port. Reject foreign, malformed, null or repeated origins and unexpected authorities before processing a body. Native clients may omit Origin. Accept an Origin only for the exact local origin. Ignore forwarded host and client identity headers. Never enable wildcard CORS.
 - Use the same local tool discovery, field masking, linked lookups, identifier justification, validation rules and edit persistence as `onto mcp <purpose>`. Enforce grants again at dispatch. A guessed action cannot run. Preserve local action schemas and receipts. Require the same read-only SQL restrictions as shared HTTP. SQL must never expose an unregistered source.
 - Keep the existing local audit attribution and explain that a local token does not establish an individual identity. No shared reviewer routes, provider execution, policy editing, operator history or OAuth endpoints. Keep shared HTTP routes and authentication unchanged.
@@ -97,7 +97,7 @@ Bundle assets locally. Render values, schema labels and errors as text. Disable 
 
 ## 5. Move to a shared deployment
 
-Close the quick start with a decision guide. Use stdio for a client-managed subprocess, local HTTP for one user's browser and agents, and authenticated shared HTTP for a team. Link the [deployment kit](deploy/README.md) and [security contract](SECURITY-SPEC.md). Explain what changes when adding tenant keys, OAuth assignments, HTTPS and a separate PostgreSQL edit store. Local edits and identities are never migrated implicitly. Stop the local process before enabling shared access.
+Close the quick start with a decision guide. Use stdio for a client-managed subprocess, local HTTP for one user's browser and agents, and authenticated shared HTTP for a team. Link the [deployment kit](../../deploy/README.md) and [security contract](security.md). Explain what changes when adding tenant keys, OAuth assignments, HTTPS and a separate PostgreSQL edit store. Local edits and identities are never migrated implicitly. Stop the local process before enabling shared access.
 
 ## Release gates
 
@@ -106,7 +106,7 @@ Close the quick start with a decision guide. Use stdio for a client-managed subp
 - Exercise a real browser with keyboard only. Test hostile cell contents, denied and justified reads, empty grants, stale results, disconnect and restart. Verify no outbound requests, credentials in history or persistent storage, executable data, or action calls from the page.
 - Check missing, wrong, repeated and previous-launch credentials, spoofed Host, cross-origin requests, session theft without a token and purpose overrides. Require zero source reads or edits on rejected requests. Verify file permissions and cleanup. Confirm shared mode never accepts the local credential or serves the explorer.
 - Compare stdio and HTTP for the same purpose on the bundled listings. Verify an allowed read, hidden phone, denied action, rejected price and one successful correction visible in CLI history after restart. Exercise row, byte, deadline, memory and admission limits plus drain during an edit.
-- Run the printed instructions verbatim against installed Codex and Claude Code versions. Record connection, discovery, read, denial, authorized edit, restart and cleanup separately in the [compatibility matrix](COMPATIBILITY.md). A connection alone does not establish tool compatibility. Publish limitations and a safe fallback. Any leaked credential, bypass or duplicate effect blocks release.
-- Keep the existing Rust, policy, CLI, stdio, shared PostgreSQL, Compose, benchmark smoke and release checks green. Carry forward the outstanding [v0.9.0 performance and recovery evidence](PRODUCTION-SPEC.md#release-gates).
+- Run the printed instructions verbatim against installed Codex and Claude Code versions. Record connection, discovery, read, denial, authorized edit, restart and cleanup separately in the [compatibility matrix](../../COMPATIBILITY.md). A connection alone does not establish tool compatibility. Publish limitations and a safe fallback. Any leaked credential, bypass or duplicate effect blocks release.
+- Keep the existing Rust, policy, CLI, stdio, shared PostgreSQL, Compose, benchmark smoke and release checks green. Carry forward the outstanding [v0.9.0 performance and recovery evidence](production.md#release-gates).
 
 Implement the starter first, then the protected local transport, then the explorer and tested client instructions. Defer background daemons, LAN access, hosted deployment, automatic client installation, a policy editor and browser mutations.

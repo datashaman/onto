@@ -20,12 +20,8 @@ Give AI agents permission to correct a record while keeping sensitive fields hid
 Queries are SQL ([DataFusion](https://datafusion.apache.org/) dialect) over local or `s3://`
 Parquet and JSON files, local CSV files and PostgreSQL tables.
 
-See the [product specification](SPEC.md) for proposed releases and acceptance criteria.
-The [v0.10.0 proposal](LOCAL-SERVING-SPEC.md) describes a two-command local HTTP setup and a browser explorer.
-The [v0.9.0 proposal](PRODUCTION-SPEC.md) covers observability, resource limits, shutdown, HTTP client checks and benchmarks.
-See [policy change safety](POLICY-SAFETY-SPEC.md), [review commands](#review-policy-changes) and [MCP client results](COMPATIBILITY.md).
-See the [v0.7.0 walkthrough and inspector specification](ADOPTION-SPEC.md) and [operator checklist](VALIDATION.md).
-The [v0.3.0 security specification](SECURITY-SPEC.md) covers authentication and tenant isolation.
+See the [product and release specifications](docs/specs/readme.md) for the roadmap and acceptance criteria, including the [proposed local HTTP setup](docs/specs/local-serving.md).
+For the current release, see [policy review](#review-policy-changes), [MCP client results](COMPATIBILITY.md) and the [operator checklist](VALIDATION.md).
 
 ## Quick start
 
@@ -371,7 +367,7 @@ onto test
 
 The offline comparison evaluates effective reads and actions, including wildcard grants and identifier justifications. It also checks filters, assignments, approval thresholds, rules and source bindings. Changed SQL or complex predicates need review. It never opens source data or checks current service state. A comment-only shared policy change can still invalidate pending reviews on activation.
 
-Plain diff returns 0 for a completed comparison. With `--check`, expansions and uncertain changes return 1. Reductions remain visible and can break callers. Errors return 2 with diagnostics on stderr. See the [version 1 JSON example](POLICY-SAFETY-SPEC.md#output-contract). Run policy tests separately to check expected behavior.
+Plain diff returns 0 for a completed comparison. With `--check`, expansions and uncertain changes return 1. Reductions remain visible and can break callers. Errors return 2 with diagnostics on stderr. See the [version 1 JSON example](docs/specs/policy-safety.md#output-contract). Run policy tests separately to check expected behavior.
 
 ### Diagnose configuration
 
@@ -411,7 +407,7 @@ agents access only to the HTTPS endpoint. Keep the shell, databases, files
 and process environment private. Shared edits use record versions to prevent
 silent overwrites and retry keys to prevent duplicate corrections.
 
-1. Copy the [sales example](SECURITY-SPEC.md#configuration-contract) into
+1. Copy the [sales example](docs/specs/security.md#configuration-contract) into
    `ontology.yaml`. Set the public resource URL ending in `/mcp`, issuer,
    introspection endpoint and assignments. Each subject and client pair
    gets one tenant and purpose. Keep the dataset ID stable across restarts.
@@ -492,7 +488,7 @@ values. The restricted edit database retains the original inputs.
 ### Review shared corrections
 
 For a high-value change, add this block inside the action in the
-[shared example](SECURITY-SPEC.md#configuration-contract). Amounts here are USD cents.
+[shared example](docs/specs/security.md#configuration-contract). Amounts here are USD cents.
 
 ```yaml
     approval:
@@ -502,7 +498,7 @@ For a high-value change, add this block inside the action in the
 ```
 
 Add a `finance` purpose with `reads: [Order.id, Order.amount]` and assign a
-separate reviewer in the same tenant. See the [complete example](APPROVALS-SPEC.md#configure-one-approval-rule).
+separate reviewer in the same tenant. See the [complete example](docs/specs/approvals.md#configure-one-approval-rule).
 Both purposes must be able to read the key and changed fields without justification.
 Every action writing the same field must use the same approval rule. Use
 `when: "true"` to require review for every change.
@@ -541,7 +537,7 @@ Use `onto audit sales-prod north "$id"` for the redacted decision trail.
 ### Refund a Stripe test charge
 
 In v0.6.0 a shared action can send a USD refund to a Stripe sandbox. Start
-with the [sandbox project and request example](EXECUTION-SPEC.md#configure-a-sandbox).
+with the [sandbox project and request example](docs/specs/execution.md#configure-a-sandbox).
 Keep the source read-only. Onto records the provider decision separately from
 local edits.
 
@@ -620,7 +616,7 @@ versions on first authorized read. Pre-upgrade requests have no retry bindings.
 Keep old writers offline and reconcile new edits before restoring any backup.
 
 Versions track Onto corrections and confirmed sandbox refunds. Keep source records stable during execution.
-See the [shared edit specification](EDITS-SPEC.md) for the transaction and recovery rules.
+See the [shared edit specification](docs/specs/edits.md) for the transaction and recovery rules.
 
 ## Configuration
 

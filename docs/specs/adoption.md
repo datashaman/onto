@@ -4,7 +4,7 @@
 
 A developer trying Onto should be able to request a refund, explain why it needs finance approval, make the decision and trace the result in **under five minutes**. An operator evaluating the same workflow should be able to inspect a shared project and reproduce the deployment with their own identity provider.
 
-This milestone builds on [shared security](SECURITY-SPEC.md), [human review](APPROVALS-SPEC.md) and [sandbox execution](EXECUTION-SPEC.md). All commands and artifacts introduced below are proposed.
+This milestone builds on [shared security](security.md), [human review](approvals.md) and [sandbox execution](execution.md). All commands and artifacts introduced below are proposed.
 
 ## 1. Try the workflow offline
 
@@ -74,12 +74,12 @@ Use readiness for Compose health. Document how to diagnose an unhealthy service,
 
 ## 4. Verify against a real Stripe sandbox
 
-Provide an opt-in operator checklist using the [sandbox project](EXECUTION-SPEC.md#configure-a-sandbox) and the release candidate binary. Keep the deterministic fixture in normal CI. Never put account credentials in CI, command arguments, evidence or agent sessions.
+Provide an opt-in operator checklist using the [sandbox project](execution.md#configure-a-sandbox) and the release candidate binary. Keep the deterministic fixture in normal CI. Never put account credentials in CI, command arguments, evidence or agent sessions.
 
 1. Use a dedicated test account, a server-only test key and two fresh captured USD test charges with matching scope metadata and read-only source rows. Verify test mode and balances before proceeding. Stop on any mismatch.
 2. Submit a 50,000-cent refund on the first charge under the example rule. Verify immediate execution. Replay the identical request and confirm the same outcome and one provider refund.
 3. Request 60,000 cents on the second charge. Verify no provider write before decision. Reject it and verify zero refunds on that charge. Submit a fresh intent after rereading the charge and have a distinct finance reviewer approve it.
-4. Compare provider records, Onto status, receipts and scoped audit history. Require two successful refunds totaling 110,000 cents across the two charges, one rejected intent and no duplicates. If uncertain, stop new submissions and follow [operator recovery](EXECUTION-SPEC.md#operator-recovery). Keep lost-response injection confined to the fixture.
+4. Compare provider records, Onto status, receipts and scoped audit history. Require two successful refunds totaling 110,000 cents across the two charges, one rejected intent and no duplicates. If uncertain, stop new submissions and follow [operator recovery](execution.md#operator-recovery). Keep lost-response injection confined to the fixture.
 5. Record candidate SHA, date, platform, counts and pass, fail or skipped in the release checklist. Keep identifiers and receipts private. Missing credentials mean **unverified**. Require a recorded pass before claiming real sandbox validation. No live keys or live charges.
 
 ## Acceptance and release evidence

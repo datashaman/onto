@@ -57,7 +57,7 @@ Accept decimal integers only. Reject invalid values before binding and name only
 
 For authenticated MCP tool calls use the existing error result with `isError: true`, a safe explanation and a stable reason in `_meta["onto/limit"]`. Use `deadline`, `memory`, `result_rows` or `result_bytes`. For oversized protocol discovery return a bounded JSON-RPC error with the same reason in error data. Keep errors small and independent of the rejected payload. Advise a narrower projection or explicit SQL limit for result errors. Never tell clients to repeat a mutation with a new retry key.
 
-Do not wrap write dispatch, approval, cancellation or reconciliation in the read timeout. Preserve authorization, transaction and [provider recovery rules](EXECUTION-SPEC.md#execution-and-recovery). Any resource failure before dispatch must prevent an external write. After dispatch, only verified provider state can establish success or failure.
+Do not wrap write dispatch, approval, cancellation or reconciliation in the read timeout. Preserve authorization, transaction and [provider recovery rules](execution.md#execution-and-recovery). Any resource failure before dispatch must prevent an external write. After dispatch, only verified provider state can establish success or failure.
 
 ## 3. Shut down and recover safely
 
@@ -71,11 +71,11 @@ On the first termination signal close admission atomically, stop accepting new d
 
 After restart invalidate old HTTP sessions. Preserve durable versions, retry bindings, approvals, receipts and unresolved reservations. No automatic dispatch on startup. Recover a lost edit reply by replaying the identical request. Inspect unsettled refunds by original ID before explicit reconciliation. An expired deadline, missing response or restart is never grounds for clearing a reservation.
 
-Extend the [deployment runbook](deploy/README.md#reload-backup-and-upgrade) with a rehearsal from v0.8.0. Stop writers, preserve exact policy bytes and both stores, verify backups and restore into isolated databases with provider egress disabled. Compare scoped counts, versions, approval IDs, receipts and audit linkage. Verify pending and unsettled IDs survive upgrade and no new dispatch occurs. Document rollback compatibility before allowing an older binary to write. Never restore stale state over an unresolved external action.
+Extend the [deployment runbook](../../deploy/README.md#reload-backup-and-upgrade) with a rehearsal from v0.8.0. Stop writers, preserve exact policy bytes and both stores, verify backups and restore into isolated databases with provider egress disabled. Compare scoped counts, versions, approval IDs, receipts and audit linkage. Verify pending and unsettled IDs survive upgrade and no new dispatch occurs. Document rollback compatibility before allowing an older binary to write. Never restore stale state over an unresolved external action.
 
 ## 4. Verify actual HTTP clients
 
-Extend the [compatibility table](COMPATIBILITY.md) with separate rows for Claude Code and Codex over authenticated Streamable HTTP. Test the release candidate against a disposable HTTPS deployment with synthetic records and separate support and finance identities. Use each client's native MCP path. A raw HTTP harness remains useful regression evidence.
+Extend the [compatibility table](../../COMPATIBILITY.md) with separate rows for Claude Code and Codex over authenticated Streamable HTTP. Test the release candidate against a disposable HTTPS deployment with synthetic records and separate support and finance identities. Use each client's native MCP path. A raw HTTP harness remains useful regression evidence.
 
 1. Discover permitted tools, read an allowed record and verify a hidden field and a cross-tenant record stay inaccessible.
 2. Verify the client can use the returned record version, preview and submit one correction requiring finance review, and retain the approval ID. Confirm the source is unchanged while pending.
@@ -105,6 +105,6 @@ Use the median of three runs for comparison. Investigate a p95 increase above 20
 - Seed sentinel values in credentials, identities, SQL, reason and source data. Parse log lines and scrape metrics across success, denial, errors and disconnects. Require zero sentinel leaks and bounded series counts under arbitrary request IDs and unknown tool names. Confirm the proxy returns 404 for all private endpoints.
 - Exercise every setting at both bounds and outside them. Test exact row and encoded byte limits, multibyte text, linked gets, high-cardinality joins, large overlays and a stalled database. With two permits held, the third request must receive 429 within one second on the reference host. Probes must remain responsive. After cancellation require capacity recovery and a successful read within five seconds.
 - Send termination signals during reads, reload, a locked edit, approval and a simulated refund with a dropped reply. Observe readiness 503 while draining. Verify clean exit or forced exit within the configured deadline plus two seconds. Restart and prove exactly one committed effect or a recoverable pending outcome. Test a hard process kill separately.
-- Retain Rust, policy, CLI, shared-service, Compose, Action and release automation checks. Publish benchmark results, recovery rehearsal and client matrix against the same candidate. Carry forward the [manual checks](VALIDATION.md), including operator-only Stripe sandbox validation before v1.0. No live payment test is required.
+- Retain Rust, policy, CLI, shared-service, Compose, Action and release automation checks. Publish benchmark results, recovery rehearsal and client matrix against the same candidate. Carry forward the [manual checks](../../VALIDATION.md), including operator-only Stripe sandbox validation before v1.0. No live payment test is required.
 
 Deliver instrumentation and the baseline benchmark first, then limits, shutdown and recovery, then client and performance evidence. Defer multi-instance coordination, per-tenant quotas, automatic retries, hosted monitoring, new connectors and live payments.

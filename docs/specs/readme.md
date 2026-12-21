@@ -20,7 +20,7 @@ The operator owns the configuration, credentials and deployment. The agent recei
 
 ## Starting point
 
-The [current implementation](README.md) reads local and S3 JSON and Parquet, exposes linked and SQL-derived objects, evaluates Cedar policies, and makes validated actions available over CLI and stdio MCP. PostgreSQL stores edits. Onto overlays them on subsequent reads. Identifier access is logged locally. OpenLineage is optional.
+The [current implementation](../../README.md) reads local and S3 JSON and Parquet, exposes linked and SQL-derived objects, evaluates Cedar policies, and makes validated actions available over CLI and stdio MCP. PostgreSQL stores edits. Onto overlays them on subsequent reads. Identifier access is logged locally. OpenLineage is optional.
 
 **An Onto correction is visible to Onto consumers only.** Someone reading the source file directly still sees the original value. The CLI operator can choose any purpose, attribution comes from the local environment, and concurrent edits can overwrite one another. A local agent that can read the files or launch another CLI can bypass the intended boundary.
 
@@ -36,7 +36,7 @@ Ship prebuilt binaries for macOS arm64 and Linux x86-64 with checksums. The cloc
 onto demo
 ```
 
-Use the [listing fixture](ontology.yaml) and the real authorization, query and action paths. Show the purpose and result of each step. A successful run should tell this story.
+Use the [listing fixture](../../ontology.yaml) and the real authorization, query and action paths. Show the purpose and result of each step. A successful run should tell this story.
 
 ```text
 listing-maintenance   Read listing 1 and its agent       Price 120000
@@ -138,7 +138,7 @@ Keep current YAML, CLI commands and MCP tool names working. Preserve the distinc
 
 ## Release 2 — Deploy a shared service
 
-The [v0.3.0 security specification](SECURITY-SPEC.md) defines the first identity and isolation milestone. The [v0.4.0 shared edit specification](EDITS-SPEC.md) proposes the remaining concurrency, retry and central audit guarantees.
+The [v0.3.0 security specification](security.md) defines the first identity and isolation milestone. The [v0.4.0 shared edit specification](edits.md) proposes the remaining concurrency, retry and central audit guarantees.
 
 The first shared deployment targets a team connecting an operations agent to PostgreSQL. Keep source credentials separate from the edit database. Use a read-only source role, explicit schema and table selection, and declared primary and foreign keys for discovery. Keep the edit overlay semantics. Add S3 discovery after local discovery is reliable.
 
@@ -153,7 +153,7 @@ The release gate is an end-to-end test in which two tenants use the same service
 
 ## Release 3 — Execute approved business operations
 
-The [v0.5.0 human approval specification](APPROVALS-SPEC.md) introduces preview, review and atomic approval of shared Onto edits. The [v0.6.0 sandbox refund specification](EXECUTION-SPEC.md) extends that workflow to external execution and reconciliation.
+The [v0.5.0 human approval specification](approvals.md) introduces preview, review and atomic approval of shared Onto edits. The [v0.6.0 sandbox refund specification](execution.md) extends that workflow to external execution and reconciliation.
 
 Prove the design with a sandbox payment provider. A support agent investigates duplicate charges and requests refunds. Use integer minor units and an explicit currency. For USD, require finance approval above 50,000 cents. Reject requests exceeding the remaining refundable balance.
 
@@ -167,19 +167,19 @@ The demo has seven eligible refunds. Five execute immediately and two await revi
 
 ## Release 4 — Try, inspect and deploy
 
-The [v0.7.0 adoption specification](ADOPTION-SPEC.md) proposes a five-minute offline refund walkthrough, a read-only HTML inspector, a Docker Compose deployment and a real Stripe sandbox validation checklist. A developer should be able to explain the approval decision and trace the outcome before configuring a shared service.
+The [v0.7.0 adoption specification](adoption.md) proposes a five-minute offline refund walkthrough, a read-only HTML inspector, a Docker Compose deployment and a real Stripe sandbox validation checklist. A developer should be able to explain the approval decision and trace the outcome before configuring a shared service.
 
 ## Release 5 — Review policy changes before deployment
 
-The [v0.8.0 policy change safety specification](POLICY-SAFETY-SPEC.md) proposes an offline comparison of effective permissions, project diagnostics, a GitHub Action and MCP client compatibility checks. A reviewer should see an access expansion even when the proposed policy tests pass.
+The [v0.8.0 policy change safety specification](policy-safety.md) proposes an offline comparison of effective permissions, project diagnostics, a GitHub Action and MCP client compatibility checks. A reviewer should see an access expansion even when the proposed policy tests pass.
 
 ## Release 6 — Operate a shared service under load
 
-The [v0.9.0 production readiness specification](PRODUCTION-SPEC.md) proposes request tracing, private metrics, bounded execution and graceful shutdown. Verify safe recovery, exercise real HTTP clients and publish reproducible performance evidence before claiming production readiness.
+The [v0.9.0 production readiness specification](production.md) proposes request tracing, private metrics, bounded execution and graceful shutdown. Verify safe recovery, exercise real HTTP clients and publish reproducible performance evidence before claiming production readiness.
 
 ## Release 7 — Serve a local ontology
 
-The [v0.10.0 local serving specification](LOCAL-SERVING-SPEC.md) proposes a synthetic starter, purpose-bound HTTP on loopback and a read-only browser explorer. A developer should fetch the first linked record within two minutes, then connect an MCP client without configuring a shared service.
+The [v0.10.0 local serving specification](local-serving.md) proposes a synthetic starter, purpose-bound HTTP on loopback and a read-only browser explorer. A developer should fetch the first linked record within two minutes, then connect an MCP client without configuring a shared service.
 
 ## Scope and decisions to revisit
 

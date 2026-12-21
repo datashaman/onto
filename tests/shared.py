@@ -19,6 +19,7 @@ import time
 from urllib.parse import parse_qs
 
 ROOT = Path(__file__).resolve().parents[1]
+SPECS = ROOT / "docs" / "specs"
 BIN: Path
 RESOURCE = "https://onto.example.com/mcp"
 pause = threading.Barrier(3)
@@ -1220,7 +1221,7 @@ class Stripe(BaseHTTPRequestHandler):
 
 def sandbox():
     policy = (
-        (ROOT / "EXECUTION-SPEC.md")
+        (SPECS / "execution.md")
         .read_text()
         .split("```yaml\n")[1]
         .split("```")[0]
@@ -1505,7 +1506,7 @@ def fixture(binary, tmp):
             )
         )
         Path("customers.parquet").write_bytes((ROOT / "tests/customers.parquet").read_bytes())
-        yaml = (ROOT / "SECURITY-SPEC.md").read_text().split("```yaml\n")[1].split("```")[0]
+        yaml = (SPECS / "security.md").read_text().split("```yaml\n")[1].split("```")[0]
         yaml = yaml.replace("https://identity.example.com", issuer).replace(
             "postgres://crm/public/customers", "customers.csv"
         )

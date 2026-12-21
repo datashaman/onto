@@ -44,7 +44,7 @@ Use the union of names. Compare effective field decisions using the same evaluat
 
 For an unchanged action and reviewer, recognize only a comparison of the same field with `>` and a nonnegative integer literal on both sides. Raising that threshold expands direct execution. Lowering it reduces direct execution. Show the raw integer units. Other changed predicates are uncertain. Never execute a predicate to guess its meaning.
 
-For [Stripe test refunds](EXECUTION-SPEC.md#request-and-review), effective review is the configured predicate **or** amount above 50,000 USD cents. For simple amount thresholds compare the lower of the configured threshold and 50,000. Raising 50,000 to 500,000 has no effective impact. Raising 10,000 to 60,000 expands direct execution only up to 50,000. Display the mandatory cap in both cases. Invalid provider configurations still fail validation.
+For [Stripe test refunds](execution.md#request-and-review), effective review is the configured predicate **or** amount above 50,000 USD cents. For simple amount thresholds compare the lower of the configured threshold and 50,000. Raising 50,000 to 500,000 has no effective impact. Raising 10,000 to 60,000 expands direct execution only up to 50,000. Display the mandatory cap in both cases. Invalid provider configurations still fail validation.
 
 Compare grants, assignments, tags and conjunctive rule lists independent of ordering and duplicates. Equivalent wildcard and explicit grants on today's fields produce no access change. Report a new wildcard as a future-field warning even when all current fields were already granted. Unknown effects require review. Never let a reduction offset an expansion. Count one finding per distinct affected capability or changed control, with separate informational notices for interface and operational effects.
 
@@ -113,6 +113,6 @@ Maintain a small compatibility table for **Claude Code** and **Codex** with clie
 | Diagnosis | Exercise absent configuration, unreachable databases, excessive source privileges, missing edit schema, failed reload and recovery. Verify no tables, files or audit events are created. |
 | CI and clients | Test clean, reduced, expanded, uncertain and invalid comparisons through the action. Run packaged CLI fixtures on both supported platforms and publish the client evidence table with explicit gaps. |
 
-Keep existing Rust, policy, CLI, shared-service, Compose and release automation checks green. Carry forward the [v0.7.0 manual checklist](VALIDATION.md) for first-use timing, offline report accessibility, upgrade rehearsal and operator-provisioned Stripe sandbox validation. Record each independently as passed, failed or skipped.
+Keep existing Rust, policy, CLI, shared-service, Compose and release automation checks green. Carry forward the [v0.7.0 manual checklist](../../VALIDATION.md) for first-use timing, offline report accessibility, upgrade rehearsal and operator-provisioned Stripe sandbox validation. Record each independently as passed, failed or skipped.
 
 Deliver diff first, then doctor, the action and client evidence. Defer automatic policy rewrites, arbitrary SQL equivalence proofs, hosted review, live payments and an administration UI.

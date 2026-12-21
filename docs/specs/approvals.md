@@ -4,13 +4,13 @@
 
 Alice asks her sales agent to correct north order 42 from 10,000 to 60,000 cents. The agent previews the change and submits it. The order stays at 10,000 until Priya in finance reviews the exact change and approves it. If someone corrects the order while Priya is reading, her approval fails and the newer value stands.
 
-This is the first milestone of [Release 3](SPEC.md#release-3--execute-approved-business-operations). It covers one human decision on one shared Onto edit. **Approval commits the edit in the same transaction.** There is no separate execution permission for the agent. The source stays unchanged. Sandbox refunds, provider calls and reconciliation belong to v0.6.0.
+This is the first milestone of [Release 3](readme.md#release-3--execute-approved-business-operations). It covers one human decision on one shared Onto edit. **Approval commits the edit in the same transaction.** There is no separate execution permission for the agent. The source stays unchanged. Sandbox refunds, provider calls and reconciliation belong to v0.6.0.
 
-Keep the [identity and isolation contract](SECURITY-SPEC.md) and [shared edit guarantees](EDITS-SPEC.md). All new commands, tools and configuration below are proposals.
+Keep the [identity and isolation contract](security.md) and [shared edit guarantees](edits.md). All new commands, tools and configuration below are proposals.
 
 ## Configure one approval rule
 
-Merge the following excerpt into the [sales example](SECURITY-SPEC.md#configuration-contract). Append Priya to the existing assignments, add the finance purpose and replace the action definition. Retain the dataset, issuer, endpoints, other assignments and objects. This example uses an integer amount in USD cents.
+Merge the following excerpt into the [sales example](security.md#configuration-contract). Append Priya to the existing assignments, add the finance purpose and replace the action definition. Retain the dataset, issuer, endpoints, other assignments and objects. This example uses an integer amount in USD cents.
 
 ```yaml
 security:
@@ -130,7 +130,7 @@ The operator's existing `history` and `audit` commands remain inspection-only. N
 
 Use the shared PostgreSQL edit database. Generate an opaque UUID for each approval, separate from request IDs, edit receipts and retry keys. Store the original verified requester context, dataset, tenant, object, key, action, exact normalized arguments including reason, typed before and after values, expected version, policy generation, creation time and absolute expiry. Retain enough restricted source state to detect a changed base row, including private scope fields. Never store bearer tokens or source credentials.
 
-Extend the [v0.4.0 retry namespace](EDITS-SPEC.md#what-the-server-guarantees) across immediate edits and pending submissions. A committed submission consumes the key even if the proposal later expires or is rejected. Enforce uniqueness across both paths, including pre-upgrade committed keys. Concurrent identical submissions create one proposal. Different input with the same scoped key returns `idempotency_mismatch`.
+Extend the [v0.4.0 retry namespace](edits.md#what-the-server-guarantees) across immediate edits and pending submissions. A committed submission consumes the key even if the proposal later expires or is rejected. Enforce uniqueness across both paths, including pre-upgrade committed keys. Concurrent identical submissions create one proposal. Different input with the same scoped key returns `idempotency_mismatch`.
 
 After current authorization, check the binding before version checks or routing. An identical submission retry always returns the original submission result, including the original ID and deadline for a queued request. Use `approval_status` for the current state. No retry extends the deadline or converts an earlier proposal into a direct edit when rules change.
 
@@ -172,4 +172,4 @@ Extend the shared HTTP fixture with a human reviewer client, a second eligible r
 | Break audit storage before submission and before approval, then restore and retry | No unaudited proposal or edit. One durable result after recovery. Audit by approval ID reconstructs both actors without row contents. |
 | Upgrade a populated v0.4.0 store twice and replay an old edit | Same receipt, version and history. Original CLI, stdio and shared suites still pass. |
 
-For the milestone demo, submit seven eligible corrections on separate records. Five commit immediately. Review the remaining two, reject one and approve one. Drop the approval response and retry. Require exactly six edits, one rejection, seven traceable submissions and zero external calls. The [v0.6.0 provider milestone](SPEC.md#release-3--execute-approved-business-operations) repeats this scenario with sandbox refunds.
+For the milestone demo, submit seven eligible corrections on separate records. Five commit immediately. Review the remaining two, reject one and approve one. Drop the approval response and retry. Require exactly six edits, one rejection, seven traceable submissions and zero external calls. The [v0.6.0 provider milestone](readme.md#release-3--execute-approved-business-operations) repeats this scenario with sandbox refunds.

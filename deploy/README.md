@@ -21,7 +21,7 @@ Keep the private directory accessible only to the operator. Provision these file
 
 Compose binds individual files. On Linux the bootstrap file and client files must be readable by their container users. Use mode 0444 inside the private 0700 directory for those three files and mode 0600 for the TLS key. The project directory and YAML must be readable by UID 65534. Keep secrets outside the project. Never commit credentials, copy private files into build inputs or grant agents access to Docker.
 
-Edit the project YAML with the real issuer, HTTPS introspection endpoint and subject/client assignments. For a private identity CA add `deploy/project/oauth-ca.pem`. Register the exact audience `https://localhost:8443/mcp`. Issue support tokens with `onto:use` and finance tokens with both `onto:use` and `onto:review`. Follow the [identity contract](../SECURITY-SPEC.md). The test issuer is confined to the CI fixture.
+Edit the project YAML with the real issuer, HTTPS introspection endpoint and subject/client assignments. For a private identity CA add `deploy/project/oauth-ca.pem`. Register the exact audience `https://localhost:8443/mcp`. Issue support tokens with `onto:use` and finance tokens with both `onto:use` and `onto:review`. Follow the [identity contract](../docs/specs/security.md). The test issuer is confined to the CI fixture.
 
 ## Start and check
 
@@ -124,7 +124,7 @@ Verify the original IDs with `onto approvals list` and `onto approvals unsettled
 
 ## Optional sandbox
 
-Use an independent project directory, Compose project name and fresh volumes. Stop the sample first to free port 8443. Replace the sample ontology with the [refund configuration](../EXECUTION-SPEC.md#configure-a-sandbox), preserving the correct local audience and identity settings. Provision the [charge mirror](../README.md#refund-a-stripe-test-charge) in crm as postgres and grant SELECT on charges to reader. Mount a test key using an operator-only override outside the repository.
+Use an independent project directory, Compose project name and fresh volumes. Stop the sample first to free port 8443. Replace the sample ontology with the [refund configuration](../docs/specs/execution.md#configure-a-sandbox), preserving the correct local audience and identity settings. Provision the [charge mirror](../README.md#refund-a-stripe-test-charge) in crm as postgres and grant SELECT on charges to reader. Mount a test key using an operator-only override outside the repository.
 
 ```yaml
 services:
