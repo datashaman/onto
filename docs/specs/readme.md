@@ -8,7 +8,7 @@ The first release succeeds when a developer can **see a permitted correction and
 
 ## Roadmap
 
-The next releases focus on understanding and correcting changes to existing data. Visual authoring comes before additional connectors so users can model new sources and check permissions without writing YAML by hand.
+The next releases bring more sources into the visual editor. Operators can discover a schema, review relationships and grant access before connecting an agent.
 
 | Version | Status | What users can do |
 |---|---|---|
@@ -16,8 +16,8 @@ The next releases focus on understanding and correcting changes to existing data
 | [v0.13.0 · Temporal ontology](temporal-ontology.md) | Released | Capture source snapshots, inspect record history, query recorded versions, undo eligible edits and follow the event feed. |
 | [v0.14.0 · Source reconciliation](source-reconciliation.md) | Released | Review upstream changes masked by corrections. Keep the correction, accept the source or replace the correction. |
 | [v0.15.0 · Ontology exploration](ontology-exploration.md) | Released | Follow incoming relationships and navigate the graph in both directions. Operators can compare what different purposes may see and do. |
-| [v0.16.0 · Visual ontology authoring](visual-ontology-authoring.md) | In progress | Create and edit objects and relationships visually, validate policies and export YAML for review in Git. |
-| v0.17.0 · Relational sources | Planned | Connect read-only SQLite, MySQL and MariaDB sources and discover tables, keys and relationships. |
+| [v0.16.0 · Visual ontology authoring](visual-ontology-authoring.md) | Released | Create and edit objects and relationships visually, validate policies and export YAML for review in Git. |
+| [v0.17.0 · Relational sources](relational-sources.md) | Draft | Connect read-only SQLite, MySQL and MariaDB sources and discover tables, keys and relationships. |
 | v0.18.0 · Spreadsheet sources | Planned | Use Excel workbooks and Google Sheets as sources. |
 | v0.19.0 · HTTP sources | Planned | Read JSON from REST APIs with authentication, pagination, rate limiting and caching. |
 
