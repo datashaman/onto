@@ -55,7 +55,7 @@ pub async fn connect(url: &str) -> Result<Store> {
 }
 
 pub async fn open() -> Result<Store> {
-    match std::env::var("DATABASE_URL") {
+    match std::env::var(if cfg!(test) { "TEST_DATABASE_URL" } else { "DATABASE_URL" }) {
         Ok(url) => {
             let opts = url.parse::<sqlx::postgres::PgConnectOptions>()?;
             eprintln!(

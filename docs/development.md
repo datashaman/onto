@@ -25,6 +25,13 @@ Tests write real edits. They check that `TEST_DATABASE_URL` connects to a dedica
 named `onto_test` before setting up the schema. If `DATABASE_URL` is set, it must use a different
 database name, even on another server.
 
+The REST tests need Python 3 and OpenSSL 3. They run a disposable HTTPS
+provider on loopback using a binding compiled only into the Rust test binary.
+To exercise Author and Explorer with Chrome and Playwright Core, run
+`python3 -B tests/rest.py <test-binary> --browser` with the executable path
+printed by `cargo test --locked --no-run`. Add `--postgres` to test a join across
+REST, CSV, Excel and a private PostgreSQL cluster, plus PostgreSQL corrections.
+
 ## Release checks
 
 `python3 tests/shared.py target/debug/onto` runs the two-tenant HTTP suite

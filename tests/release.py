@@ -24,6 +24,26 @@ def run(*args, fail=False, **settings):
     return p.stderr if fail else p.stdout
 
 
+def http_sources():
+    url = "https://127.0.0.1/orders"
+    run("init", url, "--alias", "shop", "--auth", "none", SHOP_HTTP_URL=url, fail=True)
+    assert not Path("ontology.yaml").exists()
+    Path("ontology.yaml").write_text("""objects:
+  orders:
+    source: rest://shop
+    key: id
+    http: {auth: bearer, items: data, cursor: {param: after, next: next_cursor}}
+    properties: {id: {type: text}}
+purposes:
+  local: {reads: [orders.id]}
+actions: {}
+""")
+    run("doctor")
+    run("doctor", "--connect", fail=True)
+    run("snapshot", "create", fail=True)
+    assert not Path(".onto/versions").exists()
+
+
 def interactive():
     import pty
 
@@ -516,7 +536,7 @@ def postgres():
         subprocess.run(["pg_ctl", "-D", "pg", "stop"], check=True)
 
 
-for scenario in [offline, interactive, discovery, correction, temporal, spreadsheets] + ([postgres] if "--postgres" in sys.argv else []):
+for scenario in [offline, http_sources, interactive, discovery, correction, temporal, spreadsheets] + ([postgres] if "--postgres" in sys.argv else []):
     with tempfile.TemporaryDirectory() as tmp:
         os.chdir(tmp)
         try:

@@ -173,6 +173,7 @@ fn compare(a: &Ontology, b: &Ontology) -> Result<Report> {
         if let (Some(x), Some(y)) = (old, new) {
             for (kind, changed) in [
                 ("source", x.source != y.source),
+                ("http", x.http != y.http),
                 ("sql", x.sql != y.sql),
                 ("format", x.format != y.format),
                 ("key", x.key != y.key),

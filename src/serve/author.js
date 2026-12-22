@@ -184,6 +184,47 @@ function show(section,key,edge,restore) {
   const target = restore && [...panel.querySelectorAll("label")].find(l => l.textContent === restore)?.querySelector("input");
   (target || (edge && el("relationship")) || heading).focus();
 }
+function httpForm(panel,options) {
+  const section = add(panel,"section","");
+  add(section,"h2","HTTP collection");
+  add(section,"p","Use rest://alias with a fixed HTTPS endpoint in ALIAS_HTTP_URL. Keep credentials outside the project.");
+  field(section,"Authentication",options.auth,["bearer","api_key","none"],v => options.auth=v);
+  field(section,"Array field",options.items || "",null,v => {
+    if (v) options.items=v; else delete options.items;
+  });
+  const number = (parent,label,obj,key,max,min) => {
+    const input = field(parent,label,String(obj[key] ?? ""),null,v => {
+      if (v === "" && !min) delete obj[key]; else obj[key]=v === "" ? "" : Number(v);
+    });
+    input.type = "number"; input.min = min; input.max = max;
+  };
+  number(section,"Cache seconds",options,"cache_seconds",300,0);
+  const modes = ["cursor","offset","next"];
+  const mode = modes.find(k => options[k]) || "";
+  const details = add(section,"div","");
+  function display(k) {
+    details.replaceChildren();
+    if (!k) return;
+    const page = options[k];
+    field(details,"Query parameter",page.param,null,v => page.param=v);
+    if (k === "offset") {
+      field(details,"Limit parameter",page.limit,null,v => page.limit=v);
+      number(details,"Page size",page,"size",1000,1);
+    } else {
+      const key = k === "cursor" ? "next" : "field";
+      field(details,"Continuation field",page[key],null,v => page[key]=v);
+    }
+  }
+  const pagination = field(section,"Pagination",mode,modes,k => {
+    for (const m of modes) delete options[m];
+    if (k) options[k] = {cursor:{param:"after",next:"next_cursor"},offset:{param:"offset",limit:"limit",size:100},next:{param:"after",field:"next"}}[k];
+    display(k);
+  });
+  pagination.options[0].text="Single response";
+  section.append(details);
+  display(mode);
+  return section;
+}
 function objectForm(obj) {
   const original = has(opening.model.objects,name) ? opening.model.objects[name] : undefined;
   const columns = keys(obj.properties);
@@ -199,31 +240,40 @@ function objectForm(obj) {
     const sources = add(panel,"datalist","");
     sources.id = "sources";
     for (const o of Object.values(model.objects)) if (o.source) add(sources,"option",o.source);
-    const source = field(panel,"Source · file, spreadsheet, folder, S3 or database",obj.source,null,v => obj.source=v);
+    const source = field(panel,"Source · file, spreadsheet, REST, folder, S3 or database",obj.source,null,v => obj.source=v);
     source.setAttribute("list","sources");
     const row = add(panel,"div",""); row.className = "bar";
     const format = field(row,"Format",obj.format || "",["json","parquet"],v => {
       if (v) obj.format=v; else delete obj.format;
     });
-    const sheet = () => /^(xlsx|sheets):/.test(obj.source);
+    const typed = () => /^(xlsx|sheets|rest):/.test(obj.source);
+    const options = obj.http || {auth:"bearer"};
+    let http;
+
     const types = new Map();
     const inferred = () => {
-      format.disabled = sheet();
-      format.options[0].text = sheet() ? "Spreadsheet" : obj.source.endsWith(".csv") ? "CSV (.csv)" : "Infer from path";
+      const remote = obj.source.startsWith("rest:");
+      if (remote) {
+        obj.http = options;
+        if (!http) { http = httpForm(panel,options); row.after(http); }
+      } else delete obj.http;
+      if (http) http.hidden = !remote;
+      format.disabled = typed();
+      format.options[0].text = remote ? "HTTP JSON" : typed() ? "Spreadsheet" : obj.source.endsWith(".csv") ? "CSV (.csv)" : "Infer from path";
       for (const [property,select] of types) {
-        select.parentElement.hidden = !sheet();
-        if (sheet() && select.value) property.type = select.value;
+        select.parentElement.hidden = !typed();
+        if (typed() && select.value) property.type = select.value;
         else delete property.type;
       }
     };
     inferred();
     source.addEventListener("input",() => {
-      if (sheet()) { delete obj.format; format.value = ""; }
+      if (typed()) { delete obj.format; format.value = ""; }
       inferred();
     });
     field(row,"Key",obj.key,columns,v => obj.key=v);
     add(panel,"p","Use exact column names. For databases use sqlite://./file.db#table or mysql://alias/schema/table. MariaDB and PostgreSQL use mariadb:// and postgres://.");
-    add(panel,"p","For spreadsheets use xlsx://./file.xlsx#Tab or sheets://alias/tab_id. Choose a permanent text or integer key. Review existing edits before changing the source, key or types.");
+    add(panel,"p","For HTTP use rest://alias. For spreadsheets use xlsx://./file.xlsx#Tab or sheets://alias/tab_id. Choose a permanent text or integer key. Review existing edits before changing the source, key or types.");
     add(panel,"h2","Properties");
     for (const column of columns) {
       const property = obj.properties[column];
@@ -233,7 +283,7 @@ function objectForm(obj) {
         if (v) property.type=v; else delete property.type;
       });
       types.set(property,type);
-      type.parentElement.hidden = !sheet();
+      type.parentElement.hidden = !typed();
       for (const tag of new Set(["identifier","personal",...(property.tags || [])])) {
         check(line,column+" · "+tag,property.tags || [],tag,v => property.tags=v);
       }
@@ -303,7 +353,7 @@ function renderReview() {
   }
   for (const notice of notices) add(report,"p",notice.replace("_"," "));
   for (const c of changes) {
-    const identity = ["source","format","key","type"].includes(c.kind);
+    const identity = ["source","format","key","type","http"].includes(c.kind);
     const msg = add(report,"p",[c.severity,c.kind,c.purpose,c.target].filter(Boolean).join(" · ")+
       (identity ? " — Check record identity. Existing edits and snapshots will not be migrated." : ""));
     if (identity || c.severity === "expand") msg.className = "warning";

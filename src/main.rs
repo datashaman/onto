@@ -47,6 +47,8 @@ mod operator;
 mod inspect;
 mod postgres;
 mod relational;
+mod rest;
+mod typed;
 mod sheet;
 mod storage;
 mod temporal;
@@ -84,6 +86,10 @@ struct Ontology {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Object {
+    #[serde(default, deserialize_with = "security::required_if_present")]
+    http: Option<rest::Config>,
+    #[serde(skip)]
+    remote: Option<Arc<rest::Remote>>,
     #[serde(skip)]
     snapshot_root: Option<std::path::PathBuf>,
     tenant_key: Option<String>,
@@ -131,10 +137,12 @@ impl Object {
 
     async fn register_columns(&self, ctx: &SessionContext, schema_only: bool, predicates: &[(&str, &str)], private: &[String]) -> Result<()> {
         let path = self.source.as_deref().ok_or("derived object has no source")?;
-        if sheet::matches(path) {
-            if !predicates.is_empty() || !private.is_empty() { return Err("spreadsheet requires a local project".into()); }
+        if sheet::matches(path) || self.http.is_some() {
+            if !predicates.is_empty() || !private.is_empty() { return Err("typed source requires a local project".into()); }
             let batch = if schema_only {
-                RecordBatch::new_empty(sheet::schema(self)?)
+                RecordBatch::new_empty(typed::schema(self)?)
+            } else if self.http.is_some() {
+                rest::fresh(self).await?
             } else {
                 sheet::batches(std::path::Path::new("."), std::iter::once((path, self))).await?
                     .remove(path).ok_or("missing worksheet")?
@@ -231,19 +239,20 @@ fn plain(s: &str) -> bool {
 fn load(yaml: &str) -> Result<Ontology> {
     let mut o: Ontology = serde_norway::from_str(yaml)?;
     let check = |ok: bool, msg: String| if ok { Ok(()) } else { Err(msg) };
+    rest::validate(&mut o)?;
     for (name, obj) in &o.objects {
         for field in obj.properties.keys().chain([name]) {
             check(plain(field), format!("invalid name {field:?}"))?;
         }
         check(obj.properties.contains_key(&obj.key), format!("{name}: key {:?} is not a property", obj.key))?;
         check(obj.source.is_some() != obj.sql.is_some(), format!("{name}: needs exactly one of source or sql"))?;
-        if !obj.source.as_deref().is_some_and(sheet::matches) {
-            check(obj.properties.values().all(|p| p.r#type.is_none()), format!("{name}: type requires a spreadsheet"))?;
+        if obj.http.is_none() && !obj.source.as_deref().is_some_and(sheet::matches) {
+            check(obj.properties.values().all(|p| p.r#type.is_none()), format!("{name}: type requires a spreadsheet or REST source"))?;
         }
-        if let Some(src) = &obj.source && sheet::matches(src) {
-            check(o.security.is_none() && obj.format.is_none() && obj.tenant_key.is_none(), format!("{name}: use a local spreadsheet without format or tenant"))?;
-            sheet::source(src)?;
-            sheet::schema(obj)?;
+        if let Some(src) = &obj.source && (sheet::matches(src) || obj.http.is_some()) {
+            check(o.security.is_none() && obj.format.is_none() && obj.tenant_key.is_none(), format!("{name}: use a local source without format or tenant"))?;
+            if obj.http.is_none() { sheet::source(src)?; }
+            typed::schema(obj)?;
         } else if let Some(src) = &obj.source && relational::matches(src) {
             check(o.security.is_none() && obj.format.is_none(), format!("{name}: use a local project without format"))?;
             relational::source(src)?;
@@ -642,11 +651,13 @@ async fn build_objects<'a>(
     let private = new_ctx();
     let mut built: Vec<(&String, DataFrame)> = Vec::new();
     let mut plans = Vec::new();
-    let mut worksheets = if pool.is_some() {
-        sheet::batches(std::path::Path::new("."), o.objects.iter().map(|(n, ob)| (n.as_str(), ob))).await?
-    } else { BTreeMap::new() };
+    let mut batches = BTreeMap::new();
+    if pool.is_some() {
+        batches = sheet::batches(std::path::Path::new("."), o.objects.iter().map(|(n, ob)| (n.as_str(), ob))).await?;
+        batches.extend(rest::batches(o, false).await?);
+    }
     for (obj, ob) in o.objects.iter().filter(|(_, ob)| ob.sql.is_none()) {
-        let df = match (pool, worksheets.remove(obj)) {
+        let df = match (pool, batches.remove(obj)) {
             (Some(pool), Some(batch)) => {
                 let ctx = new_ctx();
                 ctx.register_batch("src", batch)?;
@@ -942,12 +953,15 @@ async fn plan_rule(ctx: &SessionContext, rule: &str) -> Result<DataFrame> {
     Ok(df)
 }
 
-const USAGE: &str = "usage: onto compare <left-purpose> <right-purpose> [--json]\n       onto conflicts <purpose> [<Object> <key>]\n       onto snapshot <create|list>\n       onto events [--after CURSOR] [--follow]\n       onto changes <purpose> <Object> <key> --from VERSION --to VERSION [--impact]\n       onto diff <revision | --from FILE> [--json] [--check]\n       onto doctor [--connect]\n       onto author\n       onto serve [--local [purpose]]\n       onto approvals <list|unsettled>\n       onto approvals <show|approve|reject|reconcile|cancel> <approval-id>\n       onto audit <dataset> <tenant> <request-id-or-receipt-or-approval-id>\n       onto history <dataset> <tenant> <Object> <key>\n       onto demo [--interactive [--output FILE]]\n       onto inspect <dataset> <tenant> --output FILE\n       onto init [--playground]\n       onto init <directory> [Object=key ...]\n       onto init <./FILE.xlsx|sheets://alias> [--sheet NAME ...] [Object=key ...]\n       onto init sqlite://./FILE [--table NAME ...]\n       onto init <postgres|mysql|mariadb>://alias --schema NAME [--table NAME ...]\n       onto test\n       onto explain <purpose> <Object.field>\n       onto history <Object> <key>\n       onto policies\n       onto query <purpose> <sql> [justification] [--at VERSION]\n       onto get <purpose> <Object> <key> [justification] [--at VERSION]\n       onto act <purpose> <Action> <key> <params-json> <reason>\n       onto mcp <purpose>";
+const USAGE: &str = "usage: onto compare <left-purpose> <right-purpose> [--json]\n       onto conflicts <purpose> [<Object> <key>]\n       onto snapshot <create|list>\n       onto events [--after CURSOR] [--follow]\n       onto changes <purpose> <Object> <key> --from VERSION --to VERSION [--impact]\n       onto diff <revision | --from FILE> [--json] [--check]\n       onto doctor [--connect]\n       onto author\n       onto serve [--local [purpose]]\n       onto approvals <list|unsettled>\n       onto approvals <show|approve|reject|reconcile|cancel> <approval-id>\n       onto audit <dataset> <tenant> <request-id-or-receipt-or-approval-id>\n       onto history <dataset> <tenant> <Object> <key>\n       onto demo [--interactive [--output FILE]]\n       onto inspect <dataset> <tenant> --output FILE\n       onto init [--playground]\n       onto init <directory> [Object=key ...]\n       onto init <./FILE.xlsx|sheets://alias> [--sheet NAME ...] [Object=key ...]\n       onto init https://host/path --alias NAME [--auth bearer|api_key|none] [--items FIELD] [--object NAME] [--cursor PARAM FIELD | --offset PARAM LIMIT SIZE | --next FIELD PARAM] [Object=key]\n       onto init sqlite://./FILE [--table NAME ...]\n       onto init <postgres|mysql|mariadb>://alias --schema NAME [--table NAME ...]\n       onto test\n       onto explain <purpose> <Object.field>\n       onto history <Object> <key>\n       onto policies\n       onto query <purpose> <sql> [justification] [--at VERSION]\n       onto get <purpose> <Object> <key> [justification] [--at VERSION]\n       onto act <purpose> <Action> <key> <params-json> <reason>\n       onto mcp <purpose>";
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    let args: Vec<String> = std::env::args().collect();
-    let argv = args.iter().skip(1).map(String::as_str).collect::<Vec<_>>();
+    cli(std::env::args().skip(1).collect()).await
+}
+
+async fn cli(args: Vec<String>) -> Result<()> {
+    let argv = args.iter().map(String::as_str).collect::<Vec<_>>();
     if argv.is_empty() || argv == ["--help"] || argv == ["-h"] {
         println!("{USAGE}");
         return Ok(());
@@ -1016,12 +1030,12 @@ async fn main() -> Result<()> {
         }
         ["policies"] => print!("{}", cedar_policies(&o)),
         ["query", purpose, sql] | ["query", purpose, sql, _] => {
-            let justification = args.get(4).map_or("", String::as_str);
+            let justification = args.get(3).map_or("", String::as_str);
             let out = query(&o, &storage::open().await?, &user, purpose, justification, sql).await?;
             println!("{}", pretty_format_batches(&out)?);
         }
         ["get", purpose, object, key] | ["get", purpose, object, key, _] => {
-            let justification = args.get(5).map_or("", String::as_str);
+            let justification = args.get(4).map_or("", String::as_str);
             let out = get(&o, &storage::open().await?, &user, purpose, justification, object, key).await?;
             println!("{}", serde_json::to_string_pretty(&out)?);
         }

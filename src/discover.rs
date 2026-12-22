@@ -52,6 +52,7 @@ pub fn csv_batch(path: &str) -> Result<RecordBatch> {
 
 #[derive(Default)]
 pub(super) struct Dataset {
+    pub http: Option<Value>,
     pub source: String,
     pub json: bool,
     pub fields: BTreeMap<String, DataType>,
@@ -207,6 +208,7 @@ pub async fn init(dir: &str, keys: &[&str]) -> Result<()> {
     let alias = dir.strip_prefix("postgres://");
     let datasets = match alias {
         Some(alias) => postgres::discover(alias, keys).await?,
+        None if dir.starts_with("https:") => rest::discover(dir, keys).await?,
         None if dir.starts_with("sheets:") || (dir.ends_with(".xlsx") && !Path::new(dir).is_dir()) => sheet::discover(dir, keys).await?,
         None if relational::matches(dir) => relational::discover(dir, keys).await?,
         None => files(dir, keys).await?,
@@ -228,12 +230,13 @@ pub async fn init(dir: &str, keys: &[&str]) -> Result<()> {
                 println!("Possible identifier: {name}.{f}");
             }
             let mut prop = if sensitive { json!({"tags":["identifier"]}) } else { json!({}) };
-            if sheet::matches(&data.source) {
-                prop["type"] = json!(sheet::label(&data.fields[f]));
+            if data.http.is_some() || sheet::matches(&data.source) {
+                prop["type"] = json!(typed::label(&data.fields[f]));
             }
             props.insert(f.clone(), prop);
         }
         let mut object = json!({"source":data.source, "key":data.key, "properties":props});
+        if let Some(http) = &data.http { object["http"] = http.clone(); }
         if !data.links.is_empty() {
             object["links"] = json!(data.links);
         }
@@ -244,7 +247,7 @@ pub async fn init(dir: &str, keys: &[&str]) -> Result<()> {
             yaml += &format!("  {line}\n");
         }
         cases.push(json!({"purpose":"local", "read":format!("{name}.{}",data.key), "expect":"denied"}));
-        if alias.is_some() || relational::matches(dir) || sheet::matches(&data.source) {
+        if data.http.is_some() || alias.is_some() || relational::matches(dir) || sheet::matches(&data.source) {
             continue;
         }
         let mut links = false;

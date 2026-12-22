@@ -14,7 +14,7 @@ Use the same rules from the CLI, the browser explorer or an MCP client.
   rules must pass. Onto records edits in SQLite or PostgreSQL and applies them
   when reading the source. You can inspect who changed a record and why.
 - **Query across sources.** Use [DataFusion SQL](https://datafusion.apache.org/)
-  with Excel, Google Sheets, local CSV, local or S3 Parquet and JSON, and tables from PostgreSQL,
+  with REST APIs, Excel, Google Sheets, local CSV, local or S3 Parquet and JSON, and tables from PostgreSQL,
   SQLite, MySQL and MariaDB.
 
 ## Set up Onto with your AI agent
@@ -58,7 +58,7 @@ a temporary SQLite database. It ignores your project and service settings.
 ## Use your own data
 
 Start in a new directory with your CSV, JSON or Parquet files in a `data`
-subdirectory. For spreadsheets, see [Excel and Google Sheets](docs/usage.md#read-excel-and-google-sheets). For databases, see [SQLite, MySQL and MariaDB](docs/usage.md#read-sqlite-mysql-and-mariadb)
+subdirectory. For APIs, see [REST collections](docs/usage.md#read-rest-collections). For spreadsheets, see [Excel and Google Sheets](docs/usage.md#read-excel-and-google-sheets). For databases, see [SQLite, MySQL and MariaDB](docs/usage.md#read-sqlite-mysql-and-mariadb)
 or the [PostgreSQL guide](docs/usage.md#read-postgresql-and-join-files).
 
 ```sh

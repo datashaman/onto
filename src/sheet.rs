@@ -8,8 +8,7 @@ pub use excel::open as open_file;
 mod google;
 
 const MAX_BYTES: usize = 16 << 20;
-const MAX_CELLS: usize = 500_000;
-const MAX_INTEGER: f64 = 9_007_199_254_740_991.;
+use typed::{Cell, Table, MAX_CELLS};
 
 pub fn matches(s: &str) -> bool {
     s.starts_with("xlsx:") || s.starts_with("sheets:")
@@ -39,56 +38,6 @@ pub fn file(s: &str) -> Option<&str> {
     source(s).ok()?.0.strip_prefix("xlsx://./")
 }
 
-pub fn label(t: &DataType) -> &'static str {
-    match t {
-        DataType::Int64 => "integer",
-        DataType::Float64 => "real",
-        DataType::Boolean => "boolean",
-        _ => "text",
-    }
-}
-
-pub fn schema(ob: &Object) -> Result<Arc<Schema>> {
-    let mut fields = vec![];
-    let mut names = HashSet::new();
-    for (name, p) in &ob.properties {
-        let t = match p.r#type.as_deref() {
-            Some("text") => DataType::Utf8,
-            Some("integer") => DataType::Int64,
-            Some("real") => DataType::Float64,
-            Some("boolean") => DataType::Boolean,
-            _ => return Err(format!("set {name} type to text, integer, real or boolean").into()),
-        };
-        if name == &ob.key && !matches!(t, DataType::Int64 | DataType::Utf8) {
-            return Err("spreadsheet key must be text or integer".into());
-        }
-        if !names.insert(name.to_lowercase()) {
-            return Err("duplicate spreadsheet column".into());
-        }
-        fields.push(Field::new(name, t, true));
-    }
-    Ok(Arc::new(Schema::new(fields)))
-}
-
-#[derive(Default)]
-enum Cell {
-    #[default]
-    Blank,
-    Invalid(&'static str),
-    Literal(DataType, String),
-}
-impl Cell {
-    fn number(n: f64) -> Self {
-        if !n.is_finite() || n.abs() > MAX_INTEGER {
-            Self::Invalid("unsafe number")
-        } else if n.fract() == 0. {
-            Self::Literal(DataType::Int64, (n as i64).to_string())
-        } else {
-            Self::Literal(DataType::Float64, n.to_string())
-        }
-    }
-}
-
 struct Tab {
     name: String,
     source: String,
@@ -103,138 +52,6 @@ struct Selection<'a> {
 impl Selection<'_> {
     fn wants(&self, name: &str, id: &str) -> bool {
         self.tabs.is_empty() || self.tabs.contains(&if self.discovery { name } else { id })
-    }
-}
-
-struct Table {
-    columns: BTreeMap<String, usize>,
-    rows: Vec<Vec<Cell>>,
-}
-
-impl Table {
-    fn parse(rows: Vec<Vec<Cell>>) -> Result<Self> {
-        let mut iter = rows.into_iter();
-        let mut header = iter.next().ok_or("missing header")?;
-        while matches!(header.last(), Some(Cell::Blank)) {
-            header.pop();
-        }
-        if header.is_empty() {
-            return Err("expected a header at A1".into());
-        }
-        let mut columns = BTreeMap::new();
-        let mut names = HashSet::new();
-        for (i, h) in header.into_iter().enumerate() {
-            let Cell::Literal(DataType::Utf8, name) = h else {
-                return Err("expected contiguous literal text headers".into());
-            };
-            if !plain(&name) || !names.insert(name.to_lowercase()) {
-                return Err("rename headers to unique plain names".into());
-            }
-            columns.insert(name, i);
-        }
-        let mut rows = vec![];
-        for row in iter {
-            if let Some(last) = row.iter().rposition(|v| !matches!(v, Cell::Blank)) {
-                if last >= columns.len() {
-                    return Err("populated column without header".into());
-                }
-                rows.push(row);
-            }
-        }
-        if rows.len().saturating_mul(columns.len()) > MAX_CELLS {
-            return Err("worksheet too large".into());
-        }
-        Ok(Self { columns, rows })
-    }
-
-    fn column(&self, i: usize) -> impl Iterator<Item = &Cell> {
-        self.rows.iter().map(move |r| r.get(i).unwrap_or(&Cell::Blank))
-    }
-
-    fn infer(&self, i: usize) -> std::result::Result<DataType, &'static str> {
-        let mut ty = None;
-        for v in self.column(i) {
-            match v {
-                Cell::Blank => (),
-                Cell::Invalid(reason) => return Err(reason),
-                Cell::Literal(t, _) => match &ty {
-                    None => ty = Some(t.clone()),
-                    Some(old) if t == old => (),
-                    Some(old) if t.is_numeric() && old.is_numeric() => ty = Some(DataType::Float64),
-                    _ => return Err("mixed types"),
-                },
-            }
-        }
-        ty.ok_or("empty column")
-    }
-
-    fn unique(&self, i: usize) -> bool {
-        let mut seen = HashSet::new();
-        self.column(i).all(
-            |v| matches!(v,Cell::Literal(DataType::Utf8|DataType::Int64,s) if !s.trim().is_empty() && seen.insert(s)),
-        )
-    }
-
-    fn inspect(self, name: &str, source: String, key: Option<&str>) -> Result<Dataset> {
-        if self.rows.is_empty() {
-            return Err("no data to verify a key".into());
-        }
-        let mut data = Dataset { source, ..Default::default() };
-        let mut candidates = vec![];
-        for (field, &i) in &self.columns {
-            match self.infer(i) {
-                Ok(t) => {
-                    if self.unique(i) {
-                        candidates.push(field.as_str());
-                    }
-                    data.fields.insert(field.clone(), t);
-                }
-                Err(reason) => eprintln!("Skipped {name}.{field}: {reason}"),
-            }
-        }
-        println!("{name}: verified candidates {candidates:?}");
-        let mut ids = candidates.iter().copied().filter(|f| f.to_lowercase().ends_with("_id"));
-        let selected = key
-            .or_else(|| candidates.iter().copied().find(|f| f.eq_ignore_ascii_case("id")))
-            .or_else(|| ids.next().filter(|_| ids.next().is_none()));
-        data.key = selected
-            .filter(|f| candidates.contains(f))
-            .ok_or_else(|| format!("retry with {name}=<verified key>"))?
-            .into();
-        println!("{name}: selected key {}", data.key);
-        Ok(data)
-    }
-
-    fn batch(&self, ob: &Object) -> Result<RecordBatch> {
-        let schema = schema(ob)?;
-        let mut cols = vec![];
-        for field in schema.fields() {
-            let name = field.name();
-            let &i = self.columns.get(name).ok_or_else(|| format!("missing column {name}"))?;
-            if name == &ob.key && !self.unique(i) {
-                return Err(format!("blank, ambiguous or invalid key {name}").into());
-            }
-            let mut values = vec![];
-            for v in self.column(i) {
-                values.push(match v {
-                    Cell::Blank => None,
-                    Cell::Literal(t, s)
-                        if t == field.data_type()
-                            || (*t == DataType::Int64 && field.data_type() == &DataType::Float64) =>
-                    {
-                        serve::limits::reserve(64 + 2 * s.len())?;
-                        Some(s.clone())
-                    }
-                    _ => {
-                        return Err(
-                            format!("incompatible cell in {name}, check literal values and declared type").into()
-                        );
-                    }
-                });
-            }
-            cols.push(values);
-        }
-        postgres::cast(cols, schema)
     }
 }
 

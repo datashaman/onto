@@ -5,6 +5,7 @@ Run commands from that directory or set `ONTO_DIR` to its absolute path.
 If you already have an ontology, skip discovery and [check its permissions](#verify-and-inspect).
 
 For a new project, run `onto init ./data` against a directory of [supported files](reference.md#sources),
+[read REST collections](#read-rest-collections),
 [read Excel or Google Sheets](#read-excel-and-google-sheets),
 [connect SQLite, MySQL or MariaDB](#read-sqlite-mysql-and-mariadb)
 or [discover PostgreSQL tables](#read-postgresql-and-join-files). Discovery creates a purpose called
@@ -233,7 +234,7 @@ version. The operator history includes the original edit, evidence and reason.
 Decisions appear once in `onto events` as `keep`, `accept` or `replace`. Undo cannot
 reverse a decision. To override a released value again, make a fresh correction.
 
-Onto v0.18.0 can read v0.13.0, v0.14.0, v0.15.0, v0.16.0 and v0.17.0 snapshots. Back up the project and upgrade all readers
+Onto v0.19.0 can read snapshots from v0.13.0 through v0.18.0. Back up the project and upgrade all readers
 and writers together before recording decisions. Older binaries cannot interpret
 release entries. Reviews use the same database and snapshot backups as history.
 
@@ -272,6 +273,69 @@ Copies retain sensitive values even after upstream deletion. Protect them like t
 originals. Identical bytes are stored once. Replay needs temporary space for a full
 input set per endpoint. There is no automatic pruning. Failed captures can leave
 unreferenced copies. Never delete individual files from the store.
+
+## Read REST collections
+
+Start in an empty directory. Choose a read-only account and put its bearer token
+in `SHOP_ACCESS_TOKEN` through your secret manager. Bind the endpoint separately.
+For an API returning `{"data":[{"id":"001","amount":120}],"next_cursor":null}`, run
+
+```sh
+export SHOP_HTTP_URL=https://api.example.com/orders
+onto init "$SHOP_HTTP_URL" --alias shop --items data --cursor after next_cursor
+onto test
+onto author
+```
+
+Use your own public HTTPS hostname and fixed path on port 443. IP literals,
+private addresses, redirects, query strings, fragments, escaped paths and
+proxy settings are unsupported. The discovery URL must match the environment.
+Only the alias and collection settings go into the project. Keep each alias
+bound to one account and collection so existing corrections still refer to
+the right records. Use a new project when the identity space changes.
+
+For `--auth api_key`, set `SHOP_API_KEY` for the X-API-Key header. Use
+`--auth none` for a public collection. Omit `--items` for a top-level array.
+Choose one pagination mode and verify that the service sorts records consistently.
+
+| Option | How Onto finds the end |
+|---|---|
+| No pagination | One response must contain every row. |
+| `--cursor after next_cursor` | Send the next string as `after` until `next_cursor` is explicitly null. |
+| `--next next after` | Read `next` until null. Links must keep the same origin and path with only the `after` parameter. |
+| `--offset offset limit 100` | Start at zero and stop on a short page. The provider must honor the page size (1–1,000). |
+
+Review the generated types and key. Use `--object orders` to override the
+last path segment and append `orders=id` to select a verified key. Onto
+skips nested, mixed, unsafe and all-null fields during discovery. A missing
+member becomes null. Duplicate or blank keys, incompatible values and a
+declared field missing from every row of a nonempty collection fail the read.
+
+Author works offline. Grant only the fields you need, download the YAML,
+replace the project file and update your policy tests. For example, grant
+`local` reads on `orders.id` and `orders.amount`. Then run
+
+```sh
+onto test
+onto doctor --connect
+onto query local 'SELECT SUM(amount) FROM orders'
+onto serve --local
+```
+
+Connected doctor reports requests, bytes and rows per alias. A read can fetch
+every configured collection even with SQL LIMIT. Each operation allows 10 GETs,
+10,000 records and 16 MiB of bodies across aliases within 15 seconds. Shorter
+server deadlines and memory limits still apply. A failed page fails the read.
+Onto never retries automatically. HTTP 429 pauses the alias in this process for
+Retry-After or 60 seconds by default.
+
+To reuse validated pages in the local server or stdio MCP, set
+`cache_seconds: 30` under the object's `http` block (default 0, maximum 300).
+Use identical options for all objects sharing an alias. Permissions and local
+edits apply on every read. Previews, confirmations and direct writes recheck
+the provider. Corrections stay in SQLite or PostgreSQL. Separate CLI commands
+always start cold. Shared serving, snapshots and source reconciliation are
+unavailable for projects with REST sources. See the [customer join walkthrough](specs/http-sources.md#1-walkthrough).
 
 ## Read Excel and Google Sheets
 
@@ -473,7 +537,7 @@ Run `onto doctor` for offline checks of configuration, file access, required env
 
 ### Check pull requests
 
-The [GitHub Action](../action.yml) uses a verified v0.18.0 Linux x86-64 archive. Obtain the reviewed release commit and archive SHA-256 independently of the candidate branch. In a consumer repository, set `ONTO_ACTION_COMMIT` to that full 40-character commit and `ONTO_ARCHIVE_SHA256` to the 64 lowercase hex digits for `onto-linux-x86_64.tar.gz`. Set `ONTO_CHECKOUT` to your trusted Onto checkout at that commit and render the [workflow template](../examples/github/policy-review.yml).
+The [GitHub Action](../action.yml) uses a verified v0.19.0 Linux x86-64 archive. Obtain the reviewed release commit and archive SHA-256 independently of the candidate branch. In a consumer repository, set `ONTO_ACTION_COMMIT` to that full 40-character commit and `ONTO_ARCHIVE_SHA256` to the 64 lowercase hex digits for `onto-linux-x86_64.tar.gz`. Set `ONTO_CHECKOUT` to your trusted Onto checkout at that commit and render the [workflow template](../examples/github/policy-review.yml).
 
 ```sh
 mkdir -p .github/workflows

@@ -6,7 +6,7 @@ pub(super) struct Editor {
     original: Ontology,
 }
 
-// The local schema uses string leaves. Refuse implicit YAML conversions before a browser round trip.
+// Only HTTP page size and cache lifetime accept numeric leaves.
 fn document(yaml: &str) -> Result<Value> {
     fn supported(v: &Value) -> bool {
         match v {
@@ -17,7 +17,15 @@ fn document(yaml: &str) -> Result<Value> {
         }
     }
     let Unique(model) = serde_norway::from_str(yaml)?;
-    if !supported(&model) {
+    let mut check = model.clone();
+    if let Some(objects) = check["objects"].as_object_mut() {
+        for obj in objects.values_mut() {
+            for path in ["/http/cache_seconds", "/http/offset/size"] {
+                if let Some(v) = obj.pointer_mut(path) && v.is_u64() { *v = json!(""); }
+            }
+        }
+    }
+    if !supported(&check) {
         return Err("quote non-string scalars before authoring".into());
     }
     Ok(model)

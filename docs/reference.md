@@ -13,6 +13,8 @@ onto init                                              # read-only synthetic sta
 onto init --playground                                 # synthetic starter with price corrections
 onto init <directory> [Object=key ...]
 onto init <./FILE.xlsx|sheets://alias> [--sheet NAME ...] [Object=key ...]
+onto init https://host/path --alias NAME [--auth bearer|api_key|none] [--items FIELD] [--object NAME]
+    [--cursor PARAM FIELD | --offset PARAM LIMIT SIZE | --next FIELD PARAM] [Object=key]
 onto init sqlite://./FILE [--table NAME ...]
 onto init <postgres|mysql|mariadb>://alias --schema NAME [--table NAME ...]
 onto explain <purpose> <Object.field>
@@ -102,6 +104,7 @@ identifier.
 
 | Source | Read as |
 |---|---|
+| `rest://shop` | [REST collection](usage.md#read-rest-collections) with an `http` block and typed properties, local projects only |
 | `xlsx://./operations.xlsx#orders` | project-relative [Excel workbook](usage.md#read-excel-and-google-sheets) and exact worksheet name |
 | `sheets://sales/42` | [Google spreadsheet](usage.md#read-excel-and-google-sheets) alias and numeric tab ID |
 | `sqlite://./business.db#orders` | existing project-relative SQLite table |
@@ -131,6 +134,8 @@ column types per file, and scans use the listed sizes instead of a request per f
 | `<ALIAS>_SPREADSHEET_ID` | Google document ID for the alias |
 | `<ALIAS>_ACCESS_TOKEN` | short-lived read-only Google Sheets OAuth token |
 | `<ALIAS>_DATABASE_URL` | PostgreSQL, MySQL or MariaDB source connection, for example `CRM_DATABASE_URL` |
+| `<ALIAS>_HTTP_URL` | Exact public HTTPS collection endpoint for the uppercase alias |
+| `<ALIAS>_ACCESS_TOKEN`, `<ALIAS>_API_KEY` | REST bearer token or X-API-Key, selected by `http.auth` |
 | `DATABASE_URL` | PostgreSQL edit log, required for shared projects |
 | `ONTO_STRIPE_TEST_KEY` | Server-only Stripe test key for sandbox refund actions |
 | `ONTO_SERVER`, `ONTO_SERVER_CA` | HTTPS origin for the reviewer CLI and optional private CA PEM file |

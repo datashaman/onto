@@ -21,6 +21,17 @@ async function check(browser,width) {
   await enter("Open project");
   if (scenario) {
     await page.locator("#sidebar").getByText("orders",{exact:true}).press("Enter");
+    if (scenario === "rest") {
+      assert.equal(await page.getByRole("combobox",{name:"Authentication"}).inputValue(),"bearer");
+      assert.equal(await input("Array field").inputValue(),"data");
+      await page.getByRole("combobox",{name:"Pagination"}).selectOption("offset");
+      assert.equal(await input("Page size").inputValue(),"100");
+      await page.getByRole("combobox",{name:"Pagination"}).selectOption("cursor");
+      assert.equal(await input("Continuation field").inputValue(),"next_cursor");
+      await input("Cache seconds").fill("301");
+      await page.locator("#message.error").waitFor();
+      await input("Cache seconds").fill("30");
+    }
     if (scenario === "sheet") {
       const select = name => page.getByRole("combobox",{name,exact:true});
       assert.equal(await select("id · type").inputValue(),"text");

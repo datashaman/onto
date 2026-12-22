@@ -80,7 +80,11 @@ pub async fn run(args: &[&str]) -> Result<bool> {
             Err(_) => check(false, "spreadsheet sources", "Check connection and workbook size"),
         }
     }
+    if connect && let Err(e) = rest::batches(&o, true).await {
+        check(false, "HTTP sources", &e.to_string());
+    }
     for (name, ob) in &o.objects {
+        if ob.http.is_some() { continue; }
         let Some(path) = &ob.source else { continue };
         if sheet::matches(path) { continue; }
         if path.starts_with("s3://") {

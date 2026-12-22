@@ -27,7 +27,7 @@ mod author;
 use metrics::{Metrics, Trace, log};
 
 // serde_json::Value normally keeps the last occurrence of a duplicate key.
-struct Unique(Value);
+pub(crate) struct Unique(pub Value);
 
 impl<'de> Deserialize<'de> for Unique {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {

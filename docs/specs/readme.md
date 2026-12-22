@@ -19,7 +19,7 @@ The next releases bring more sources into the visual editor. Operators can disco
 | [v0.16.0 · Visual ontology authoring](visual-ontology-authoring.md) | Released | Create and edit objects and relationships visually, validate policies and export YAML for review in Git. |
 | [v0.17.0 · Relational sources](relational-sources.md) | Released | Connect read-only SQLite, MySQL and MariaDB sources and discover tables, keys and relationships. |
 | [v0.18.0 · Spreadsheet sources](spreadsheet-sources.md) | Released | Discover Excel and Google Sheets tabs, confirm stable keys and keep corrections attached when rows move. |
-| [v0.19.0 · HTTP sources](http-sources.md) | Draft | Join read-only REST collections to existing objects with bounded pagination, rate limits and optional caching. |
+| [v0.19.0 · HTTP sources](http-sources.md) | In progress | Join read-only REST collections to existing objects with bounded pagination, rate limits and optional caching. |
 
 ## Who chooses Onto and why
 
