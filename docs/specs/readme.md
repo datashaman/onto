@@ -185,6 +185,10 @@ The [v0.10.0 local serving specification](local-serving.md) proposes a synthetic
 
 The [v0.11.0 explorer specification](explorer.md) makes records the default view. Find a record without SQL, follow a relationship, return to the same filtered page and see the objects and links available to the current purpose.
 
+## Release 9 — Preview and confirm local actions
+
+The [v0.12.0 action playground specification](action-playground.md) adds an opt-in editable starter. Preview a correction, see which checks pass, compare values and explicitly confirm one local edit from the explorer.
+
 ## Scope and decisions to revisit
 
 Keep YAML in Git, SQL for queries and rules, and MCP as the agent interface. No embedded model, hosted account or graph database is required. Keep decisions in the authenticated reviewer CLI. The proposed inspector is read-only.
