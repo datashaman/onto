@@ -156,7 +156,7 @@ actions:
         let edit = |action| act(&o, &pool, "test", "test", action, "1", params.as_object().unwrap(), "correction");
         assert!(edit("Broken").await.unwrap_err().to_string().contains("one boolean"));
         let reads = store.gets.load(Ordering::SeqCst);
-        let id = edit("Rename").await.unwrap();
+        let id = edit("Rename").await.unwrap().id;
         assert_eq!(store.gets.load(Ordering::SeqCst) - reads, 1, "both rules reuse the fetched row");
         let edits = pool.history(&object, "1").await.unwrap();
         assert_eq!(edits.iter().find(|e| e["id"] == id).unwrap()["before"]["label"], "A");

@@ -189,6 +189,10 @@ The [v0.11.0 explorer specification](explorer.md) makes records the default view
 
 The [v0.12.0 action playground specification](action-playground.md) adds an opt-in editable starter. Preview a correction, see which checks pass, compare values and explicitly confirm one local edit from the explorer.
 
+## Release 10 — Reconstruct recorded versions
+
+The [v0.13.0 temporal ontology specification](temporal-ontology.md) combines opt-in source snapshots with the edit log. Compare historical records, trace derived changes, undo an eligible correction and resume a local event feed.
+
 ## Scope and decisions to revisit
 
 Keep YAML in Git, SQL for queries and rules, and MCP as the agent interface. No embedded model, hosted account or graph database is required. Keep decisions in the authenticated reviewer CLI. The proposed inspector is read-only.

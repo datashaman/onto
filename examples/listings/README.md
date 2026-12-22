@@ -3,9 +3,9 @@
 Run `onto demo` from any directory for an isolated tour. To replay the
 [recording](demo.cast), run `asciinema play examples/listings/demo.cast` from the repository root.
 
-The two browser exercises each start in a fresh directory with synthetic CSVs.
+The browser exercises each start in a fresh directory with synthetic CSVs.
 The [CLI walkthrough](#correct-a-listing-price) uses this repository's Parquet and JSON files.
-For all three, use [Onto](../../README.md#installation) on your PATH and keep the
+For each exercise, use [Onto](../../README.md#installation) on your PATH and keep the
 [local server private](../../docs/agents.md#token-and-session-safety).
 
 ## Explore a local project
@@ -73,6 +73,39 @@ starting another preview requires a new review. If the record changes, reread
 it and preview again. If a reply is lost, check history before repeating an
 edit. If a receipt is visible but the record failed to refresh, **Retry** only
 repeats the read.
+
+## Compare and undo a correction
+
+Use v0.13.0 in a fresh directory. Capture the starting price before editing.
+
+```sh
+unset ONTO_DIR DATABASE_URL
+onto init --playground
+A=$(onto snapshot create)
+onto serve --local
+```
+
+Open Listing **1** and confirm **CorrectPrice** twice, first to `125000` and
+then to `130000`. Copy the full version from each receipt. In **Timeline**,
+compare the snapshot and latest correction. Select the middle version to see
+`125000` and follow the agent link. Return to **Current**, open **Timeline** again,
+choose **Undo**, enter a reason and confirm the restoration to `125000`.
+
+Stop the server with Ctrl-C. In the same shell, set `B` and `C` to the two
+correction handles you copied. The final command shows three edits.
+
+```sh
+onto get local Listing 1 --at "$B"
+onto query local "SELECT listing_id, price FROM listing ORDER BY listing_id" --at "$C"
+onto changes local Listing 1 --from "$A" --to "$C"
+onto history Listing 1
+```
+
+For downstream impact, use the repository project below. Capture a snapshot before
+correcting the price and compare it with the edit version using
+`onto changes listing-maintenance Listing 1 --from "$baseline" --to "$version" --impact`.
+On fresh data, StreetStats for street 10 changes from 330000 to 335000 in total price.
+The listing count stays the same.
 
 ## Correct a listing price
 

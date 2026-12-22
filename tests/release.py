@@ -270,6 +270,50 @@ purposes:""").replace("reads: []", "reads: [orders.*, customers.id, customers.na
     assert "read-only" in run("query", "local", "SELECT * FROM orders", fail=True, **settings)
 
 
+def temporal():
+    shutil.copytree(LISTINGS, ".", dirs_exist_ok=True, ignore=shutil.ignore_patterns(".onto", "audit.log"))
+    def edit(price):
+        return run("act", "listing-maintenance", "CorrectPrice", "1", json.dumps({"price":price}), "verified")
+
+    edit(121000)
+    a = run("snapshot", "create").strip()
+    assert len(run("events").splitlines()) == 1
+    assert json.loads(run("get","owner","Listing","1","--at",a))["price"] == 121000
+    b = edit(125000).split()[-1]
+    args = ("changes","owner","Listing","1","--from",a,"--to",b,"--impact")
+    result = json.loads(run(*args))
+    changes = result["impact"]["StreetStats"]["observed_changes"]
+    assert list(changes) == ["10"] and set(changes["10"]) == {"total_price","avg_price_per_m2"}
+    assert changes["10"]["total_price"] == {"before":"331000","after":"335000"}
+    assert "phone" not in run("get","owner","Listing","1","--at",a)
+    assert "phone" in run("get","owner","Listing","1","reason","--at",a)
+    assert "reason" in Path("audit.log").read_text()
+    with sqlite3.connect(".onto/edits.sqlite") as db:
+        db.execute("CREATE TRIGGER fail BEFORE INSERT ON onto_versions BEGIN SELECT RAISE(ABORT,'test'); END;")
+        run("act","listing-maintenance","CorrectPrice","1",'{"price":122000}',"rollback",fail=True)
+        assert db.execute("SELECT COUNT(*) FROM edits").fetchone() == (2,)
+        db.execute("DROP TRIGGER fail")
+    assert len(run("events").splitlines()) == 2
+    config = Path("ontology.yaml")
+    yaml = config.read_text()
+    config.write_text(yaml.replace("sum(l.price)", "max(l.price)"))
+    assert "definitions changed" in run(*args, fail=True)
+    config.write_text(yaml.replace("sum(l.price)", "random()"))
+    assert "nondeterministic" in run("snapshot","create",fail=True)
+    config.write_text(yaml.replace("data/agents.json","s3://example/agents.json"))
+    run("snapshot","create",fail=True)
+    config.write_text(yaml)
+    Path("data/agents.json").rename("real.json")
+    Path("data/agents.json").symlink_to("../real.json")
+    assert "symlink" in run("snapshot","create",fail=True)
+    assert len(run("events").splitlines()) == 2
+    Path(".onto/edits.sqlite").rename("backup.sqlite")
+    run("get","owner","Listing","1","--at",b,fail=True)
+    Path("data/agents.json").unlink()
+    Path("real.json").rename("data/agents.json")
+    assert "mismatch" in run("snapshot","create",fail=True)
+
+
 def postgres():
     subprocess.run(["initdb", "-D", "pg", "-U", "onto", "-A", "trust"], check=True)
     socket = str(Path.cwd())
@@ -282,6 +326,10 @@ def postgres():
         with tempfile.TemporaryDirectory() as project:
             exercise(BINARY, Path(project), playground=True,
                      DATABASE_URL="postgres://onto@localhost/playground?host=" + quote(socket, safe=""))
+        subprocess.run(["createdb", "-h", socket, "-U", "onto", "temporal"], check=True)
+        with tempfile.TemporaryDirectory() as project:
+            exercise(BINARY, Path(project), temporal=True,
+                     DATABASE_URL="postgres://onto@localhost/temporal?host=" + quote(socket, safe=""))
         Path("source").mkdir()
         os.chdir("source")
         try:
@@ -292,7 +340,7 @@ def postgres():
         subprocess.run(["pg_ctl", "-D", "pg", "stop"], check=True)
 
 
-for scenario in [offline, interactive, discovery, correction] + ([postgres] if "--postgres" in sys.argv else []):
+for scenario in [offline, interactive, discovery, correction, temporal] + ([postgres] if "--postgres" in sys.argv else []):
     with tempfile.TemporaryDirectory() as tmp:
         os.chdir(tmp)
         try:

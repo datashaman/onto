@@ -26,9 +26,11 @@ with tempfile.TemporaryDirectory() as tmp:
     editable.mkdir()
     env = {"PATH": os.environ["PATH"]}
     subprocess.run([binary, "init", "--playground"], cwd=editable, env=env, check=True)
+    subprocess.run([binary, "snapshot", "create"], cwd=editable, env=env, check=True)
     check(editable, "local", "playground")
     history = subprocess.check_output([binary, "history", "Listing", "1"], cwd=editable, env=env)
     assert len(json.loads(history)) == 2
+    check(editable, "local", "timeline")
     shutil.rmtree(editable)
     subprocess.run([binary, "init"], cwd=project, env={"PATH": os.environ["PATH"]}, check=True)
     check(project, "local")
@@ -57,5 +59,10 @@ actions: {}
     listings = project / "listings"
     shutil.copytree(ROOT / "examples/listings", listings, ignore=shutil.ignore_patterns(".onto", "audit.log"))
     check(listings, "listing-maintenance")
+    subprocess.run([binary, "snapshot", "create"], cwd=listings, env=env, check=True)
+    subprocess.run([binary, "act", "listing-maintenance", "CorrectPrice", "1", '{"price":125000}', "impact"],
+                   cwd=listings, env=env, check=True)
+    check(listings, "listing-maintenance", "impact")
+    check(listings, "listing-maintenance", "impact-limit", ONTO_MAX_RESULT_ROWS="1")
     check(listings, "agent-outreach")
     assert (listings / "audit.log").read_text().count("contact") == 1

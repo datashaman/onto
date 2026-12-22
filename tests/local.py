@@ -2,6 +2,7 @@
 
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
+import hashlib
 import http.client
 import json
 import os
@@ -54,7 +55,7 @@ def serve(binary, project, *purpose, **settings):
             assert token not in output and "private-555" not in output
 
 
-def exercise(binary, project, playground=False, **store):
+def exercise(binary, project, playground=False, temporal=False, **store):
     def cli(*args, fail=False, **settings):
         p = subprocess.run(
             [binary, *args],
@@ -115,6 +116,118 @@ def exercise(binary, project, playground=False, **store):
 
     def call(name, status=200, **args):
         return request("tools/call", dict(name=name, arguments=args), status, session=sid)
+
+    if temporal:
+        def run(*args, **kw):
+            return cli(*args, **store, **kw).strip()
+
+        def events(*args):
+            return [json.loads(line) for line in run("events", *args).splitlines()]
+
+        def get(version):
+            return json.loads(run("get", "local", "Listing", "1", "--at", version))
+
+        def correction(price):
+            return run("act", "local", "CorrectPrice", "1", json.dumps({"price": price}), "private reason")
+
+        def compare(start, end):
+            return json.loads(run("changes", "local", "Listing", "1", "--from", start, "--to", end))
+
+        cli("init", "--playground")
+        csv = project / "data/Listing.csv"
+        original = csv.read_bytes()
+        a = run("snapshot", "create")
+        with serve(binary, project, **store) as (url, token, _, _):
+            sid = request()
+
+            def change(name, **args):
+                return call(name, **args)["structuredContent"]
+
+            def confirm(p):
+                return change("confirm_CorrectPrice", preview_id=p["preview_id"])
+
+            def save(price):
+                p = change("preview_CorrectPrice", key="1", price=price, reason="correct")
+                return confirm(p)["version"]
+
+            b, c = save("125000"), save("130000")
+            record = dict(object="Listing", key="1")
+            assert change("undo_preview", **record, version=b, reason="stale")["status"] == "unavailable"
+            undo = change("undo_preview", **record, version=c, reason="restore")
+            assert undo["changes"]["price"] == {"before": "130000", "after": "125000"}
+            d = confirm(undo)["version"]
+            assert confirm(undo)["status"] == "unavailable"
+            assert call("get_at", **record, version=b)["isError"] is False
+            assert "private reason" not in str(call("timeline", **record))
+        assert [get(v)["price"] for v in [a,b,c,d]] == ["120000","125000","130000","125000"]
+        assert csv.read_bytes() == original
+        history = json.loads(run("history", "Listing", "1"))
+        assert len(history) == 3 and history[-1]["compensates"] == c
+        assert [e["cursor"] for e in events()] == [a,b,c,d]
+        assert events("--after",b) == events()[2:]
+        # Read the backlog, race distinct writes with a snapshot, then disconnect and resume.
+        import select
+        with subprocess.Popen(
+            [binary,"events","--after",b,"--follow"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            env=dict(PATH=os.environ["PATH"], ONTO_DIR=str(project), **store), bufsize=0
+        ) as feed:
+            def line():
+                assert select.select([feed.stdout],[],[],10)[0]
+                return json.loads(feed.stdout.readline())
+            try:
+                assert [line()["cursor"],line()["cursor"]] == [c,d]
+                with ThreadPoolExecutor() as pool:
+                    snap = pool.submit(run,"snapshot","create")
+                    jobs = [pool.submit(run,"act","local","CorrectPrice",key,'{"price":"133000"}',"race")
+                            for key in ("2","3")]
+                    handles = {snap.result(), *(j.result().split()[-1] for j in jobs)}
+                received = [line(),line()]
+            finally:
+                feed.terminate()
+                feed.wait(timeout=5)
+        resumed = received + events("--after",received[-1]["cursor"])
+        assert resumed == events("--after",d) and {r["cursor"] for r in resumed} == handles
+        run("events","--after","invalid",fail=True)
+        assert "130000" in run("query","local","SELECT price FROM listing","--at",c)
+        assert compare(a,c)["effective"]["price"]["after"] == "130000"
+        csv.write_bytes(original.replace(b"120000", b"166000"))
+        assert "uncovered" in correction("140000")
+        gap = events()[-1]
+        assert gap["kind"] == "gap" and "version" not in gap
+        run("get","local","Listing","1","--at",gap["cursor"],fail=True)
+        assert get(a)["price"] == "120000"
+        e = run("snapshot","create")
+        assert not compare(d,e)["complete"] and get(e)["price"] == "140000"
+        assert compare(d,e)["source"]["price"]["after"] == "166000"
+        config = project / "ontology.yaml"
+        yaml = config.read_text()
+        config.write_text(yaml.replace("Listing.price, ", ""))
+        assert "price" not in get(c) and not compare(a,c)["effective"]
+        with serve(binary, project, **store) as (url, token, _, _):
+            sid = request()
+            page = json.loads(call("timeline", **record)["content"][0]["text"])
+            assert [r["version"] for r in page["entries"]] == [a], page
+        config.write_text(yaml)
+        rows = csv.read_bytes().splitlines(keepends=True)
+        csv.write_bytes(b"".join(rows[:1]+rows[2:]))
+        removed = run("snapshot","create")
+        assert compare(e,removed)["status"] == "removed"
+        csv.write_bytes(original)
+        run("snapshot","create",fail=True)
+        assert events()[-1]["cursor"] == removed
+        assert json.loads(run("get","local","Listing","1"))["price"] == "120000"
+        run("act","local","CorrectPrice","1",'{"price":"145000"}',"reused",fail=True)
+        assert all(set(r) <= {"kind","time","event_id","cursor","version","covered","action","object"} for r in events())
+        blob = project / ".onto/versions" / hashlib.sha256(original).hexdigest()
+        blob.chmod(0o600)
+        blob.write_bytes(b"corrupt")
+        run("get","local","Listing","1","--at",a,fail=True)
+        versions = project / ".onto/versions"
+        versions.rename(project / "offline")
+        assert "uncovered" in run("act","local","CorrectPrice","2",'{"price":"154000"}',"offline")
+        assert json.loads(run("get","local","Listing","2"))["price"] == "154000"
+        print("Snapshot replay, compensation, coverage, policy, deletion and corruption passed")
+        return
 
     if playground:
         cli("init", "--playground")
@@ -319,3 +432,5 @@ if __name__ == "__main__":
         exercise(Path(sys.argv[1]).resolve(), project)
         with tempfile.TemporaryDirectory() as folder:
             exercise(Path(sys.argv[1]).resolve(), Path(folder), playground=True)
+        with tempfile.TemporaryDirectory() as folder:
+            exercise(Path(sys.argv[1]).resolve(), Path(folder), temporal=True)

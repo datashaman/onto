@@ -107,6 +107,55 @@ impl OntoMcp {
             )
             .annotate(read_only.clone()),
         ];
+        if self.local_http && temporal::tracked(&self.pool).await? {
+            for (name, description, required, optional) in [
+                (
+                    "timeline",
+                    "Visible recorded versions, newest first.",
+                    &[][..],
+                    &["before"][..],
+                ),
+                (
+                    "get_at",
+                    "Read a record and its links at one version.",
+                    &["version"],
+                    &["justification"],
+                ),
+                (
+                    "changes",
+                    "Compare visible fields between versions.",
+                    &["from", "to"],
+                    &[],
+                ),
+                (
+                    "impact",
+                    "Compare independently readable derived results.",
+                    &["from", "to"],
+                    &[],
+                ),
+                (
+                    "undo_preview",
+                    "Preview compensation of the latest eligible correction.",
+                    &["version", "reason"],
+                    &[],
+                ),
+            ] {
+                let keys: Vec<_> = ["object", "key"].into_iter().chain(required.iter().copied()).collect();
+                let props = keys
+                    .iter()
+                    .chain(optional)
+                    .map(|k| (k.to_string(), json!({"type":"string"})))
+                    .collect::<Map<_, _>>();
+                tools.push(
+                    Tool::new(
+                        name,
+                        description,
+                        schema(json!({"type":"object","properties":props,"required":keys})),
+                    )
+                    .annotate(read_only.clone()),
+                );
+            }
+        }
         let actions = self.allowed_actions()?;
         if actions.iter().any(|(_, a)| a.approval.is_some()) {
             tools.push(Tool::new("approval_status", "Check a submission. Only recorded confirms an edit. Only refunded confirms a sandbox refund.",
@@ -227,6 +276,38 @@ impl OntoMcp {
     /// Tool dispatch, kept free of MCP types so tests can call it directly.
     pub async fn call(&self, name: &str, args: &Map<String, Value>) -> Result<String> {
         let text = |k: &str| args.get(k).and_then(Value::as_str).unwrap_or("");
+        if self.local_http && matches!(name, "timeline" | "get_at" | "changes" | "impact") {
+            let reader = temporal::Reader {
+                o: &self.o,
+                db: &self.pool,
+                user: &self.user,
+                purpose: &self.purpose,
+                obj: text("object"),
+                key: text("key"),
+            };
+            let data = match name {
+                "get_at" => reader.get(text("version"), text("justification")).await?,
+                "timeline" => {
+                    let mut result = reader.timeline(text("before")).await?;
+                    if text("before").is_empty()
+                        && let Some(version) = result["entries"][0]["version"].as_str()
+                        && let Ok((action, before, _)) =
+                            temporal::undo_target(&self.o, &self.pool, reader.obj, reader.key, version).await
+                        && before.values().all(Value::is_string)
+                        && self
+                            .tools()
+                            .await?
+                            .iter()
+                            .any(|t| t.name == format!("preview_{action}"))
+                    {
+                        result["undo"] = json!({"action":action,"version":version});
+                    }
+                    result
+                }
+                _ => reader.compare(text("from"), text("to"), name == "impact").await?,
+            };
+            return Ok(serde_json::to_string_pretty(&data)?);
+        }
         match name {
             "describe" => Ok(serde_json::to_string_pretty(&self.describe()?)?),
             "get" => {
@@ -246,8 +327,8 @@ impl OntoMcp {
             _ => {
                 let action = name.strip_prefix("act_").ok_or(format!("unknown tool {name:?}"))?;
                 let params: Map<_, _> = args.iter().filter(|(k, _)| *k != "key" && *k != "reason").map(|(k, v)| (k.clone(), v.clone())).collect();
-                let id = act(&self.o, &self.pool, &self.user, &self.purpose, action, text("key"), &params, text("reason")).await?;
-                Ok(format!("edit {id} recorded"))
+                let receipt = act(&self.o, &self.pool, &self.user, &self.purpose, action, text("key"), &params, text("reason")).await?;
+                Ok(receipt.to_string())
             }
         }
     }

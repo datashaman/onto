@@ -33,20 +33,74 @@ async function check(browser, width) {
   await page.fill("#token",token);
   await page.keyboard.press("Enter");
   await wait("#workspace");
-  if (purpose === "limited") {
+  if (purpose === "limited" || purpose === "impact-limit") {
     await wait("#notice:has-text('result_rows')");
     await click("#retry");
     await wait("#notice:has-text('result_rows')");
-    await click("#query");
-    await page.fill("#sql","SELECT price FROM listing LIMIT 1");
-    await click("#run");
-    await wait("pre:has-text('120000')");
+    if (purpose === "limited") {
+      await click("#query");
+      await page.fill("#sql","SELECT price FROM listing LIMIT 1");
+      await click("#run");
+      await wait("pre:has-text('120000')");
+    } else {
+      await page.fill("#search","54");
+      await page.keyboard.press("Enter");
+      await wait("#row-0");
+    }
   } else if (purpose === "empty") {
     await wait("#status:has-text('No visible fields')");
     assert(!calls.some(c => c.name === "query"));
   } else {
     await wait("tbody tr");
     await fits();
+  }
+  if (purpose.startsWith("impact")) {
+    await click("#row-0");
+    await click("#timeline-open");
+    await click("#impact");
+    if (purpose === "impact-limit") {
+      await wait("#notice:has-text('result_rows')");
+      assert(!await page.locator("#result table").count());
+    } else {
+      await result("StreetStats depends on Listing");
+      await result("330000");
+      await result("335000");
+      assert(!(await page.content()).includes("phone"));
+    }
+  }
+  if (purpose === "timeline") {
+    await enter("#row-0");
+    await wait("#timeline-open");
+    await enter("#timeline-open");
+    await wait("#compare");
+    await fits();
+    await enter("#compare");
+    await result("120000");
+    await result(width === 390 ? "125000" : "126000");
+    await enter("#back");
+    await wait("#timeline");
+    await enter("#timeline li:last-child button");
+    await result("120000");
+    assert.equal(await page.locator("#playground").count(),0);
+    await enter("#link-agent");
+    await result("Ana Pop");
+    await wait("#current");
+    await enter("#back");
+    await wait("#current");
+    await enter("#current");
+    await wait("#timeline-open");
+    await enter("#timeline-open");
+    await wait("#playground");
+    await enter("#playground button");
+    await page.fill("#playground input","Reverse last correction");
+    await page.keyboard.press("Enter");
+    await wait("#review button");
+    await fits();
+    await enter("#review button");
+    await wait("#receipt:has-text('Version')");
+    await result(width === 390 ? "126000" : "125000");
+    assert(!calls.some(c => c.name.startsWith("act_")));
+    assert(!await page.evaluate(() => JSON.stringify(sessionStorage).includes("Reverse last")));
   }
   if (purpose === "playground") {
     const price = "#playground input:first-of-type";
@@ -252,6 +306,8 @@ async function check(browser, width) {
   await click("#disconnect");
   assert(await page.evaluate(() => !sessionStorage.length));
   assert(calls.every(c => ["describe","query","get"].includes(c.name) ||
+    purpose.startsWith("impact") && ["timeline","impact"].includes(c.name) ||
+    purpose === "timeline" && ["timeline","get_at","changes","undo_preview","confirm_CorrectPrice"].includes(c.name) ||
     purpose === "listing-maintenance" && c.name === "preview_CorrectPrice" ||
     purpose === "playground" && ["preview_CorrectPrice","confirm_CorrectPrice"].includes(c.name)));
   assert.deepEqual(errors,[]);
@@ -263,6 +319,6 @@ async function check(browser, width) {
   const browser = await chromium.launch({channel:"chrome"});
   try {
     await check(browser,1200);
-    if (["local","playground"].includes(purpose)) await check(browser,390);
+    if (["local","playground","timeline"].includes(purpose)) await check(browser,390);
   } finally { await browser.close(); }
 })().catch(e => { console.error(e); process.exitCode = 1; });

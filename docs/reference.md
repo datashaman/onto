@@ -14,10 +14,14 @@ onto init <directory> [Object=key ...]
 onto init postgres://alias --schema NAME [--table NAME ...]
 onto explain <purpose> <Object.field>
 onto test
+onto snapshot create                                   # print a new baseline version
+onto snapshot list                                     # published snapshots as JSON lines
+onto changes <purpose> <Object> <key> --from <version> --to <version> [--impact]
+onto events [--after <cursor>] [--follow]              # private operator feed
 onto history <Object> <key>
 onto policies                                          # print the generated Cedar policies
-onto query <purpose> <sql> [justification]
-onto get <purpose> <Object> <key> [justification]      # one object, links followed one step
+onto query <purpose> <sql> [justification] [--at <version>]
+onto get <purpose> <Object> <key> [justification] [--at <version>]
 onto act <purpose> <Action> <key> <params-json> <reason>
 onto mcp <purpose>                                     # MCP server over stdio
 onto serve --local [purpose]                            # local HTTP MCP and explorer
@@ -27,6 +31,8 @@ onto approvals <show|approve|reject|reconcile|cancel> <approval-id>
 onto history <dataset> <tenant> <Object> <key>         # shared operator history
 onto audit <dataset> <tenant> <request-id-or-receipt-or-approval-id>  # shared operator decisions
 ```
+
+See [recorded versions](usage.md#recorded-versions) for capture requirements, coverage gaps and backups.
 
 ## The ontology
 

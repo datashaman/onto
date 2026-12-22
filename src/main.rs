@@ -33,6 +33,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use sqlx::types::Json;
 use storage::Store;
+use temporal::append_edit;
 #[cfg(test)]
 use storage::connect;
 
@@ -46,6 +47,7 @@ mod operator;
 mod inspect;
 mod postgres;
 mod storage;
+mod temporal;
 mod security;
 mod serve;
 mod approvals;
@@ -62,6 +64,8 @@ const FORBID_UNJUSTIFIED_IDENTIFIERS: &str = r#"forbid(principal, action, resour
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Ontology {
+    #[serde(skip)]
+    revision: String,
     #[serde(default, deserialize_with = "security::required_if_present")]
     security: Option<security::Security>,
     objects: BTreeMap<String, Object>,
@@ -253,6 +257,7 @@ fn load(yaml: &str) -> Result<Ontology> {
             check(o.purposes.contains_key(p), format!("{name}: unknown purpose {p:?}"))?;
         }
     }
+    o.revision = temporal::hash(yaml.as_bytes());
     o.policies = PolicySet::from_str(&cedar_policies(&o))?;
     o.entities = field_entities(&o)?;
     security::validate(&o)?;
@@ -622,6 +627,7 @@ async fn build_objects<'a>(
         for (obj, sql) in pending.iter().copied() {
             match private.sql_with_options(sql, read_only()).await {
                 Ok(df) => {
+                    if matches!(pool,Some(Store::Replay(..))){ temporal::deterministic(df.logical_plan())?; }
                     // Keep the SQL's column order; drop undeclared columns, like source columns are dropped.
                     let props = &o.objects[obj].properties;
                     let cols: Vec<String> = df.schema().fields().iter().map(|f| f.name().clone()).filter(|n| props.contains_key(n)).collect();
@@ -686,6 +692,7 @@ async fn report_reads(pool: &Store, s: &Session, user: &str, purpose: &str, just
             audit(user, purpose, justification, field)?;
         }
     }
+    if matches!(pool, Store::Replay(..)) { return Ok(()); }
     for (name, from) in lineage::derivations(inputs, &s.derived) {
         lineage::emit(lineage::event(&format!("derive.{name}"), user, purpose, &from, &[name], json!({}))).await;
     }
@@ -742,12 +749,12 @@ async fn get(o: &Ontology, pool: &Store, user: &str, purpose: &str, justificatio
 }
 
 /// Run an action: check Cedar, the parameters and the rules, then append to the edit log.
-/// Returns the id of the new edit.
+/// Returns the committed edit and its recorded version when covered.
 #[allow(clippy::too_many_arguments)]
 async fn act(
     o: &Ontology, pool: &Store, user: &str, purpose: &str,
     action: &str, key: &str, params: &Map<String, Value>, reason: &str,
-) -> Result<i64> {
+) -> Result<temporal::Receipt> {
     let object = &o.actions.get(action).ok_or("unknown action")?.on;
     let revision = pool.revision(object, key).await?;
     let (before, after) = match validate(o, Input::Store(pool), user, purpose, action, key, params, reason).await? {
@@ -755,35 +762,8 @@ async fn act(
         Validation::Rejected(rule) => return Err(format!("rule failed: {rule}").into()),
         Validation::Accepted(before, after, _) => (before, after),
     };
-    append_edit(pool, user, purpose, action, object, key, reason, revision, before, after).await?
+    append_edit(o, None, pool, user, purpose, action, object, key, reason, revision, before, after).await?
         .ok_or_else(|| "record changed, reread before editing".into())
-}
-
-#[allow(clippy::too_many_arguments)]
-async fn append_edit(pool: &Store, user: &str, purpose: &str, action: &str, object: &str, key: &str,
-                     reason: &str, revision: i64, before: Map<String,Value>, after: Map<String,Value>) -> Result<Option<i64>> {
-    // Compare under the writer lock so an intervening edit (even a change back) invalidates validation.
-    const INSERT: &str = "INSERT INTO edits (actor, purpose, reason, action, object, key, before, after)
-        SELECT $1,$2,$3,$4,$5,$6,$7,$8 WHERE
-        (SELECT COALESCE(MAX(id),0) FROM edits WHERE object=$5 AND key=$6)=$9 RETURNING id";
-    let id: Option<i64> = match pool {
-        Store::Shared(_) => return Err("shared edits require a version and retry key".into()),
-        Store::Postgres(p) => {
-            let mut tx = p.begin().await?;
-            sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
-                .bind(format!("{object}:{key}")).execute(&mut *tx).await?;
-            let id = sqlx::query_scalar(INSERT).bind(user).bind(purpose).bind(reason).bind(action)
-                .bind(object).bind(key).bind(Json(before)).bind(Json(after)).bind(revision).fetch_optional(&mut *tx).await?;
-            tx.commit().await?;
-            id
-        }
-        Store::Local(p) => sqlx::query_scalar(INSERT).bind(user).bind(purpose).bind(reason).bind(action)
-            .bind(object).bind(key).bind(Json(before)).bind(Json(after)).bind(revision).fetch_optional(p).await?,
-    };
-    let Some(id) = id else { return Ok(None) };
-    let object = vec![object.to_lowercase()];
-    lineage::emit(lineage::event(&format!("{purpose}.{action}"), user, purpose, &object, &object, json!({ "editId": id }))).await;
-    Ok(Some(id))
 }
 
 enum Input<'a> { Store(&'a Store), Fixture(DataFrame) }
@@ -902,7 +882,7 @@ async fn plan_rule(ctx: &SessionContext, rule: &str) -> Result<DataFrame> {
     Ok(df)
 }
 
-const USAGE: &str = "usage: onto diff <revision | --from FILE> [--json] [--check]\n       onto doctor [--connect]\n       onto serve [--local [purpose]]\n       onto approvals <list|unsettled>\n       onto approvals <show|approve|reject|reconcile|cancel> <approval-id>\n       onto audit <dataset> <tenant> <request-id-or-receipt-or-approval-id>\n       onto history <dataset> <tenant> <Object> <key>\n       onto demo [--interactive [--output FILE]]\n       onto inspect <dataset> <tenant> --output FILE\n       onto init [--playground]\n       onto init <directory> [Object=key ...]\n       onto init postgres://alias --schema NAME [--table NAME ...]\n       onto test\n       onto explain <purpose> <Object.field>\n       onto history <Object> <key>\n       onto policies\n       onto query <purpose> <sql> [justification]\n       onto get <purpose> <Object> <key> [justification]\n       onto act <purpose> <Action> <key> <params-json> <reason>\n       onto mcp <purpose>";
+const USAGE: &str = "usage: onto snapshot <create|list>\n       onto events [--after CURSOR] [--follow]\n       onto changes <purpose> <Object> <key> --from VERSION --to VERSION [--impact]\n       onto diff <revision | --from FILE> [--json] [--check]\n       onto doctor [--connect]\n       onto serve [--local [purpose]]\n       onto approvals <list|unsettled>\n       onto approvals <show|approve|reject|reconcile|cancel> <approval-id>\n       onto audit <dataset> <tenant> <request-id-or-receipt-or-approval-id>\n       onto history <dataset> <tenant> <Object> <key>\n       onto demo [--interactive [--output FILE]]\n       onto inspect <dataset> <tenant> --output FILE\n       onto init [--playground]\n       onto init <directory> [Object=key ...]\n       onto init postgres://alias --schema NAME [--table NAME ...]\n       onto test\n       onto explain <purpose> <Object.field>\n       onto history <Object> <key>\n       onto policies\n       onto query <purpose> <sql> [justification] [--at VERSION]\n       onto get <purpose> <Object> <key> [justification] [--at VERSION]\n       onto act <purpose> <Action> <key> <params-json> <reason>\n       onto mcp <purpose>";
 
 #[tokio::main]
 async fn main() -> Result<()> {
@@ -952,6 +932,7 @@ async fn main() -> Result<()> {
         }
     }
     let user = std::env::var("USER").unwrap_or_else(|_| "unknown".into());
+    if temporal::cli(&o, &user, &argv).await? { return Ok(()); }
     match argv[..] {
         ["explain", purpose, field] => operator::explain(&o, purpose, field)?,
         ["test"] => operator::test(&o, &std::fs::read_to_string("onto.tests.yaml")?).await?,
@@ -972,8 +953,9 @@ async fn main() -> Result<()> {
         }
         ["act", purpose, action, key, params, reason] => {
             let params: Map<String, Value> = serde_json::from_str(params)?;
-            let id = act(&o, &storage::open().await?, &user, purpose, action, key, &params, reason).await?;
-            println!("edit {id} recorded");
+            let db = storage::open().await?;
+            let receipt = act(&o, &db, &user, purpose, action, key, &params, reason).await?;
+            println!("{receipt}");
         }
         ["mcp", purpose] => {
             // stdout carries the protocol; nothing else may print to it on this path.
@@ -1030,7 +1012,7 @@ mod tests {
     async fn correct_price(purpose: &str, key: &str, price: Value, reason: &str) -> Result<i64> {
         let (o, pool) = setup().await;
         let params = json!({ "price": price }).as_object().unwrap().clone();
-        act(&o, &pool, "test", purpose, "CorrectPrice", key, &params, reason).await
+        act(&o, &pool, "test", purpose, "CorrectPrice", key, &params, reason).await.map(|r| r.id)
     }
 
     #[tokio::test]
@@ -1396,7 +1378,9 @@ mod tests {
     #[tokio::test]
     async fn edit_log_is_append_only() {
         let (_, Store::Postgres(pool)) = setup().await else { unreachable!() };
-        for sql in ["UPDATE edits SET reason = 'rewritten'", "DELETE FROM edits", "TRUNCATE edits"] {
+        assert!(sqlx::query("TRUNCATE edits").execute(&pool).await.is_err());
+        for sql in ["UPDATE edits SET reason = 'rewritten'", "DELETE FROM edits", "TRUNCATE edits, onto_versions",
+                    "UPDATE onto_versions SET covered = true", "DELETE FROM onto_versions", "TRUNCATE onto_versions"] {
             let err = sqlx::query(sql).execute(&pool).await.err().unwrap().to_string();
             assert!(err.contains("append-only"), "{sql}: {err}");
         }

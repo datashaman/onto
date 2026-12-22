@@ -6,6 +6,7 @@ use uuid::Uuid;
 pub(crate) struct Proposal {
     pub id: Uuid,
     pub action: String,
+    undo: Option<String>,
     created: Instant,
     args: Map<String, Value>,
     revision: i64,
@@ -36,6 +37,54 @@ impl OntoMcp {
             }
         }
         Ok(true)
+    }
+
+    pub(crate) async fn undo(
+        &self,
+        args: &Map<String, Value>,
+        id: Uuid,
+        tools: &[Tool],
+    ) -> Result<(Value, Option<Proposal>)> {
+        let text = |k: &str| args[k].as_str().ok_or("missing argument");
+        let version = text("version")?;
+        let key = text("key")?;
+        let (action, before, revision) =
+            temporal::undo_target(&self.o, &self.pool, text("object")?, key, version).await?;
+        // Use only an advertised preview. Never accept restoration values from the client.
+        let tool = tools
+            .iter()
+            .find(|t| t.name == format!("preview_{action}"))
+            .ok_or("unavailable")?;
+        let fields = &self.o.actions[&action].set;
+        if fields.len() != before.len() {
+            return Err("incompatible action".into());
+        }
+        let mut params = Map::new();
+        for f in fields {
+            let v = before.get(f).and_then(Value::as_str).ok_or("unsupported restoration")?;
+            let value = match tool.input_schema["properties"][f]["type"].as_str() {
+                Some("string") => json!(v),
+                Some("integer" | "number" | "boolean") => serde_json::from_str(v)?,
+                _ => return Err("unsupported restoration".into()),
+            };
+            params.insert(f.clone(), value);
+        }
+        params.insert("key".into(), json!(key));
+        params.insert("reason".into(), args["reason"].clone());
+        let (mut result, mut proposal) = self.propose(&action, &params, id, None).await?;
+        if let Some(p) = &mut proposal {
+            if p.revision != revision
+                || p.changes
+                    .as_object()
+                    .is_none_or(|c| c.iter().any(|(f, v)| v["after"] != before[f]))
+            {
+                return Err("stale or lossy restoration".into());
+            }
+            p.undo = Some(version.to_owned());
+            result["action"] = json!(action);
+            result["undo"] = json!(version);
+        }
+        Ok((result, proposal))
     }
 
     // Both passes validate a single materialized source record, including values masked by prior edits.
@@ -91,10 +140,7 @@ impl OntoMcp {
             if !valid {
                 return Ok(reject());
             }
-            let text = v
-                .as_str()
-                .map(String::from)
-                .unwrap_or_else(|| v.to_string());
+            let text = v.as_str().map(String::from).unwrap_or_else(|| v.to_string());
             let Ok(typed) = ScalarValue::Utf8(Some(text)).cast_to(ty) else {
                 return Ok(reject());
             };
@@ -139,6 +185,8 @@ impl OntoMcp {
                         return Ok(conflict());
                     }
                     let edit = append_edit(
+                        &self.o,
+                        p.undo.as_deref(),
                         &self.pool,
                         &self.user,
                         &self.purpose,
@@ -152,7 +200,16 @@ impl OntoMcp {
                     )
                     .await?;
                     return Ok(match edit {
-                        Some(n) => (json!({"status":"recorded","edit_id":n.to_string()}), None),
+                        Some(n) => {
+                            let mut receipt = json!({"status":"recorded","edit_id":n.id.to_string()});
+                            if let Some(version) = n.version {
+                                receipt["version"] = json!(version)
+                            }
+                            if n.uncovered {
+                                receipt["covered"] = json!(false)
+                            }
+                            (receipt, None)
+                        }
                         None => conflict(),
                     });
                 }
@@ -163,6 +220,7 @@ impl OntoMcp {
                 let proposal = Proposal {
                     id,
                     action: action.into(),
+                    undo: None,
                     created: Instant::now(),
                     args: args.clone(),
                     revision,
@@ -184,6 +242,7 @@ fn preview_expires_after_five_minutes() {
     let mut p = Proposal {
         id: Uuid::new_v4(),
         action: "Fix".into(),
+        undo: None,
         created: Instant::now(),
         args: Map::new(),
         revision: 0,

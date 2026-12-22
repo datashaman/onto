@@ -93,6 +93,86 @@ onto history <Object> <key>
 The CLI writes immediately when validation passes. If the response is lost, check history
 before repeating the command. The source stays unchanged. See the [worked example](../examples/listings/README.md#confirm-and-record-the-correction).
 
+## Recorded versions
+
+Tracking is optional. Use one local project per SQLite or PostgreSQL edit store.
+All source paths must be relative to the project and point to local CSV, JSON
+or Parquet inputs. Supported part folders and deterministic SQL objects work too.
+Shared projects, remote sources, symlinks and paths outside the project are excluded.
+
+Stop upstream writers and use the same Onto version for every writer. Confirm that keys
+are unique, stable and never reassigned. Run the following commands in the project directory.
+
+```sh
+baseline=$(onto snapshot create)
+onto snapshot list
+```
+
+Capture reports the source byte count and destination before copying. It holds the
+publication lock while it checks the inputs. Independent files cannot be frozen
+atomically. Keep them stable throughout capture. The first version includes earlier
+corrections. Earlier audit entries remain available through `onto history`, but you
+cannot reconstruct earlier sources.
+
+A covered edit receipt includes a version. Use the complete handle with
+`get` or `query` to pin every object and link to the same point in history.
+Omit `--at` for live data. See the [price correction example](../examples/listings/README.md#compare-and-undo-a-correction).
+Historical reads use current permissions. Supply any required justification
+before `--at`. A different object definition, incompatible reader, missing copy
+or failed integrity check makes replay unavailable. Onto never substitutes live files.
+
+### Compare and undo
+
+Open **Timeline** on a record in the [local explorer](agents.md#explore-a-local-project).
+Choose a version to inspect it, follow a link at that version or select **Current**
+to return to live data. **Compare** separates source changes from effective changes.
+An override can hide a source change. **Trace impact** recomputes readable dependent
+objects at both endpoints. Other edits in that interval may contribute to the result.
+Comparisons omit fields requiring justification and preserve non-null scalar values as text.
+
+**Undo** is available for the latest eligible correction after the latest snapshot.
+Enter a fresh reason, review the proposed restoration and confirm once. This appends
+a new correction referencing the original version. The restored value remains an
+override and may mask future upstream changes. Nulls and values the action cannot
+restore exactly are ineligible. If confirmation loses its reply, inspect operator
+history before retrying.
+
+### Coverage and subscriptions
+
+If files or configuration drift, a subsequent live edit can still succeed. A gap
+event records the first uncovered edit. Later uncovered events have a cursor but
+no version. Stabilize the inputs, check keys and schemas, then run `onto snapshot create`
+again. A comparison across a gap reports `complete: false`. Onto can detect a key
+that disappeared at a snapshot and later returned. Reuse between observations is
+undetectable. Resolve identity or schema changes before capturing again.
+
+```sh
+onto events
+onto events --after "$baseline" --follow
+```
+
+Keep this feed with the operator. It emits one JSON object per committed position,
+in order, including object and action names when applicable. Without `--follow` it
+stops at the head observed on entry. Checkpoint `cursor` only after processing a
+complete line. Resume strictly after that cursor and deduplicate by `event_id`.
+OpenLineage delivery is independent.
+
+### Back up and restore
+
+1. Stop servers and writers. Record the Onto version and last processed cursor.
+2. Back up the entire project including hidden `.onto/versions`, configuration,
+   sources and audit files. Include the stopped SQLite database and any sidecar
+   files, or take a matching PostgreSQL backup with `pg_dump -Fc` while writers stay stopped.
+3. Restore into an isolated directory. For PostgreSQL, use `pg_restore` into an empty
+   database and point `DATABASE_URL` there. Use the matching Onto binary.
+4. Verify `onto snapshot list`, replay a known version, check `onto history` and
+   compare the last event with the saved cursor before restarting writers.
+
+Copies retain sensitive values even after upstream deletion. Protect them like the
+originals. Identical bytes are stored once. Replay needs temporary space for a full
+input set per endpoint. There is no automatic pruning. Failed captures can leave
+unreferenced copies. Never delete individual files from the store.
+
 ## Read PostgreSQL and join files
 
 Give a dedicated login schema usage and SELECT on the tables or columns it
@@ -169,7 +249,7 @@ Run `onto doctor` for offline checks of configuration, file access, required env
 
 ### Check pull requests
 
-The [GitHub Action](../action.yml) uses a verified v0.12.0 Linux x86-64 archive. Obtain the reviewed release commit and archive SHA-256 independently of the candidate branch. In a consumer repository, set `ONTO_ACTION_COMMIT` to that full 40-character commit and `ONTO_ARCHIVE_SHA256` to the 64 lowercase hex digits for `onto-linux-x86_64.tar.gz`. Set `ONTO_CHECKOUT` to your trusted Onto checkout at that commit and render the [workflow template](../examples/github/policy-review.yml).
+The [GitHub Action](../action.yml) uses a verified v0.13.0 Linux x86-64 archive. Obtain the reviewed release commit and archive SHA-256 independently of the candidate branch. In a consumer repository, set `ONTO_ACTION_COMMIT` to that full 40-character commit and `ONTO_ARCHIVE_SHA256` to the 64 lowercase hex digits for `onto-linux-x86_64.tar.gz`. Set `ONTO_CHECKOUT` to your trusted Onto checkout at that commit and render the [workflow template](../examples/github/policy-review.yml).
 
 ```sh
 mkdir -p .github/workflows

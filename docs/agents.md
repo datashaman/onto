@@ -47,6 +47,19 @@ ordinary read access to the key and every edited field. Actions requiring
 approval or provider execution stay outside the playground. See the
 [action contract](specs/action-playground.md) for error handling.
 
+## Recorded versions
+
+After [snapshot creation](usage.md#recorded-versions), reconnect to refresh the tool list.
+Local HTTP adds `timeline`, `get_at`, `changes`, `impact` and `undo_preview`.
+Each takes `object` and `key`. Pass the returned `next` as `before` for the next
+page of up to ten visible versions. Use `version` with `get_at` and supply a fresh
+`justification` for identifier access. Compare using `from` and `to`.
+
+For an eligible edit, send its `version` and a new `reason` to `undo_preview`.
+Review the returned values and use the named action’s existing confirmation tool
+with the single-use `preview_id`. Historical reads never invoke an action.
+The full event stream and operator history remain CLI-only.
+
 ## Connect a local HTTP client
 
 To connect an agent, run the printed `export ONTO_LOCAL_TOKEN` command in a

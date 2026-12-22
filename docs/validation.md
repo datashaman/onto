@@ -59,3 +59,18 @@ python3 -B tests/benchmark.py --binary target/release/onto --output /tmp/onto-ca
 ```
 
 Repeat the second command with the v0.8.0 binary and a separate output path. Compare the binary hashes against the intended builds. The policy hash normalizes the ephemeral issuer port. The full run uses 10,000 orders per tenant and measures gets, ordered masked joins, derived totals and paired preview/submission operations. Each combination runs 20 warmups and three samples of 200 operations at concurrency 1 or 8. Results include raw milliseconds, percentiles, successful operations per second, error classes and Linux process peak RSS. The smoke run checks correctness and JSON structure only. Follow the [reference host and release gates](specs/production.md#5-publish-reproducible-performance-evidence) before reporting release performance.
+
+## Temporal ontology
+
+Run the [recorded correction](../examples/listings/README.md#compare-and-undo-a-correction)
+and the [release gates](specs/temporal-ontology.md#release-gates). The local and
+PostgreSQL release suites exercise the same compensation, coverage, concurrent
+publication and reconnect checks. The explorer suite runs the keyboard journey
+at 1200 and 390 pixels.
+
+On 22 December 2026, a macOS ARM64 debug build with SQLite captured the fresh
+12-listing playground in 71 ms. The 263 source bytes took 2,325 logical bytes
+under `.onto/versions`, including the manifest and identity, excluding SQLite.
+After one correction the median of 11 separate `onto get local Listing 1 --at`
+processes was 35.3 ms including startup. A restored copy reproduced the baseline.
+These measurements cover only the small local fixture.

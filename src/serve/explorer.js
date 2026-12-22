@@ -174,24 +174,100 @@ function browse() {
   });
 }
 
-let editable = [], expiry;
+let editable = [], expiry, tracked;
 
-function playground(row) {
+function changesTable(parent, changes) {
+  const table = add(parent,"table","");
+  const header = table.createTHead().insertRow();
+  for (const label of ["Field","Before","After"]) add(header,"th",label);
+  for (const [field,change] of Object.entries(changes)) {
+    const tr = table.insertRow();
+    for (const v of [field,change.before,change.after]) tr.insertCell().textContent = v === "" ? "(empty)" : v ?? "NULL";
+  }
+}
+
+function timeline(data) {
+  const {entries,covered,next,undo} = JSON.parse(data);
+  const {name,key} = view;
+  const panel = add("result","section","");
+  panel.id = "timeline";
+  button(panel,"Current",() => { view = {mode:"detail",name,key}; render(); });
+  add(panel,"p",covered ? "Recorded versions · newest first" : "Coverage gap · ask the operator for a new snapshot");
+  const list = add(panel,"ul","");
+  for (const e of entries) {
+    const li = add(list,"li","");
+    const label = e.snapshot ? "Snapshot" : "Correction";
+    const b = button(li,label + " · " + e.version.slice(0,8),() => go(name,"detail",key,{at:e}));
+    b.id = "version-" + e.version;
+    b.disabled = !e.present;
+    add(li,"span",new Date(e.time).toISOString() + (e.present ? "" : " · Removed"));
+    if (e.changes && Object.keys(e.changes).length) changesTable(li,e.changes);
+  }
+  if (next) button(panel,"Older versions",() => go(name,"timeline",key,{before:next,end:view.end || entries[0]})).id = "older";
+  const options = [...entries].reverse();
+  if (view.end) options.push(view.end);
+  if (options.length > 1) {
+    add(panel,"h2","Compare versions");
+    const bar = add(panel,"div","");
+    bar.className = "bar";
+    const [from,to] = ["From","To"].map(label => {
+      const select = add(add(bar,"label",label),"select","");
+      for (const e of options) select.add(new Option(e.version.slice(0,8),e.version));
+      return select;
+    });
+    to.selectedIndex = options.length - 1;
+    const compare = impact => go(name,"comparison",key,{from:from.value,to:to.value,impact});
+    button(bar,"Compare",() => compare(false)).id = "compare";
+    button(bar,"Trace impact",() => compare(true)).id = "impact";
+  }
+  if (undo) playground({},undo);
+  else if (!view.before) add(panel,"p","Undo requires the latest covered edit, unchanged sources and an action that can restore all values.");
+}
+
+function comparison(data) {
+  const d = JSON.parse(data);
+  add("result","p",d.from + " → " + d.to);
+  if (!d.complete) add("result","strong","Incomplete history between these versions.");
+  if (d.status !== "present") add("result","p","Record " + d.status);
+  for (const [label,fields] of [["Effective values",d.effective],["Source values",d.source]]) {
+    add("result","h2",label);
+    if (Object.keys(fields).length) changesTable("result",fields);
+    else add("result","p","No visible changes.");
+  }
+  if (d.impact) {
+    add("result","h2","Downstream impact");
+    add("result","p","These results compare both endpoints. Other changes may contribute.");
+    if (!Object.keys(d.impact).length) add("result","p","No visible dependent objects.");
+    for (const [name,item] of Object.entries(d.impact)) {
+      add("result","h3",name + " depends on " + item.depends_on);
+      if (!Object.keys(item.observed_changes).length) add("result","p","No visible changes.");
+      for (const [key,fields] of Object.entries(item.observed_changes)) {
+        add("result","p",name + " " + key);
+        changesTable("result",fields);
+      }
+    }
+  }
+  button("result","Current",() => { view = {name:view.name,mode:"detail",key:view.key}; render(); });
+}
+
+
+function playground(row,undo) {
   const {name, key} = view;
-  const actions = editable.filter(a => a.on === name);
+  const actions = editable.filter(a => a.on === name && (!undo || a.name === undo.action));
   if (!actions.length) return;
   const panel = add("result","section","");
   panel.id = "playground";
   add(panel,"h2","Actions");
   const choices = add(panel,"div","");
   for (const action of actions) {
-    const open = button(choices,action.name,() => {
+    const open = button(choices,undo ? "Undo" : action.name,() => {
       choices.hidden = true;
       text("receipt","");
       const form = add(panel,"form","");
       form.autocomplete = "off";
       add(form,"h3",action.name + " · " + name + " " + key);
-      const inputs = action.set.map(field => {
+      if (undo) add(form,"p","Undo " + undo.version + ". This new override may mask future source changes.");
+      const inputs = (undo ? [] : action.set).map(field => {
         const type = action.properties[field].type;
         const label = add(form,"label","New " + field + " (" + type + ")");
         const input = add(label,type === "boolean" ? "select" : "input","");
@@ -223,7 +299,7 @@ function playground(row) {
         submit.disabled = false;
       }
       form.oninput = invalidate;
-      inputs[0].input.focus();
+      (inputs[0]?.input || reason).focus();
       form.onsubmit = async event => {
         event.preventDefault();
         invalidate();
@@ -254,7 +330,8 @@ function playground(row) {
         const started = Date.now();
         let preview;
         try {
-          preview = JSON.parse(await call("preview_" + action.name,args));
+          preview = JSON.parse(undo ? await call("undo_preview",{...args,object:name,version:undo.version}) :
+            await call("preview_" + action.name,args));
         } catch (error) {
           if (current === attempt) { invalidate(); failure(error); }
           return;
@@ -271,13 +348,7 @@ function playground(row) {
           return;
         }
         add(review,"h3",name + " " + preview.key);
-        const table = add(review,"table","");
-        const header = table.createTHead().insertRow();
-        for (const label of ["Field","Before","After"]) add(header,"th",label);
-        for (const [field,change] of Object.entries(preview.changes)) {
-          const tr = table.insertRow();
-          for (const v of [field,change.before,change.after]) tr.insertCell().textContent = v ?? "NULL";
-        }
+        changesTable(review,preview.changes);
         add(review,"p","Reason · " + preview.reason);
         add(review,"p","This saves an Onto edit. The original source stays unchanged.");
         const expire = () => { invalidate(); review.textContent = "Preview expired. Preview again."; };
@@ -305,7 +376,9 @@ function playground(row) {
           finally { el("layout").inert = false; }
           if (current !== attempt) return;
           if (receipt?.status === "recorded") {
-            text("receipt","Edit " + receipt.edit_id + " recorded in Onto. The source is unchanged.");
+            text("receipt","Edit " + receipt.edit_id + " recorded in Onto. The source is unchanged." +
+              (receipt.version ? " Version " + receipt.version : receipt.covered === false ? " Uncovered. Run onto snapshot create." : ""));
+            if (undo) view = {name,key,mode:"detail"};
             render();
           } else if (receipt?.status === "conflict") {
             render();
@@ -343,25 +416,28 @@ function detail(data) {
     const label = target.fields.name === "readable" && linked.name ? " · " + linked.name : "";
     const protectedKey = target.fields[key] !== "readable";
     button("result", link + " → " + to + " " + id + label, () => {
-      if (!protectedKey) return go(to,"detail",String(id));
+      if (!protectedKey) return go(to,"detail",String(id),{at:view.at});
       go(to,"get");
       el("key").value = String(id);
       el("reason").focus();
     }).id = "link-" + link;
   }
-  if (view.mode === "detail") playground(row);
+  if (view.mode === "detail" && !view.at) {
+    if (tracked) button("result","Timeline",() => go(view.name,"timeline",view.key)).id = "timeline-open";
+    playground(row);
+  }
   const raw = add("result","details","");
   add(raw,"summary","View JSON");
   add(raw,"pre",data);
 }
 
-function go(name, mode = "records", key) {
+function go(name, mode = "records", key, options) {
   text("receipt","");
   if (view) {
     view.focus = document.activeElement.id;
     trail.push(view);
   }
-  view = {name, mode, key};
+  view = {name, mode, key,...options};
   render();
 }
 
@@ -399,6 +475,19 @@ function render() {
   text("title", mode === "graph" ? "Ontology graph" : mode === "detail" ? name + " " + key : name);
   el("title").focus();
   if (mode === "records") return browse();
+  if (mode === "timeline") {
+    text("title",name + " " + key + " · Timeline");
+    return read("timeline",{object:name,key,before:view.before},timeline);
+  }
+  if (mode === "comparison") {
+    text("title",name + " " + key + " · Compare");
+    return read(view.impact ? "impact" : "changes",{object:name,key,from:view.from,to:view.to},comparison);
+  }
+  if (view.at) return read("get_at",{object:name,key,version:view.at.version},data => {
+    add("result","p","Recorded version " + view.at.version + " · " + new Date(view.at.time).toISOString());
+    button("result","Current",() => {view = {mode,name,key};render();}).id = "current";
+    detail(data);
+  });
   if (mode === "detail") return read("get",{object:name,key},detail);
   if (mode === "graph") graph();
   if (mode === "get") el("key").focus();
@@ -498,6 +587,7 @@ function show(description, tools) {
   el("why").hidden = !Object.values(catalog).some(o => Object.values(o.fields).includes("needs justification"));
   const actions = tools.filter(t => t.name.startsWith("act_"));
   const toolsByName = new Map(tools.map(tool => [tool.name,tool]));
+  tracked = toolsByName.has("timeline");
   editable = actions.flatMap(tool => {
     const name = tool.name.slice(4);
     const preview = toolsByName.get("preview_" + name);
