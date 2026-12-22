@@ -37,6 +37,7 @@ explain what's missing and offer a smaller question you can answer.
 | Source | How to start |
 |---|---|
 | Local CSV, JSON or Parquet | Place only approved inputs in `data/` and run `onto init ./data`. [File discovery](usage.md#discover-files) reads whole files. |
+| Excel or Google Sheets | [Select approved worksheets](usage.md#read-excel-and-google-sheets) with `--sheet`. Confirm permanent keys and include hidden rows and columns in the access review. |
 | SQLite, MySQL or MariaDB | [Discover selected tables](usage.md#read-sqlite-mysql-and-mariadb) in a local project. Use a standalone SQLite file or a dedicated SELECT-only account. |
 | PostgreSQL | Use a dedicated read-only login and [discover named tables](usage.md#read-postgresql-and-join-files). Have the user set the source credential in their environment. |
 | Mixed sources or S3 | Initialize once, then add the other [source definitions](reference.md#sources) to the same ontology. |

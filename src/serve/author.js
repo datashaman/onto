@@ -199,22 +199,41 @@ function objectForm(obj) {
     const sources = add(panel,"datalist","");
     sources.id = "sources";
     for (const o of Object.values(model.objects)) if (o.source) add(sources,"option",o.source);
-    const source = field(panel,"Source · file, folder, S3 or database",obj.source,null,v => obj.source=v);
+    const source = field(panel,"Source · file, spreadsheet, folder, S3 or database",obj.source,null,v => obj.source=v);
     source.setAttribute("list","sources");
     const row = add(panel,"div",""); row.className = "bar";
     const format = field(row,"Format",obj.format || "",["json","parquet"],v => {
       if (v) obj.format=v; else delete obj.format;
     });
-    const inferred = () => format.options[0].text = obj.source.endsWith(".csv") ? "CSV (.csv)" : "Infer from path";
+    const sheet = () => /^(xlsx|sheets):/.test(obj.source);
+    const types = new Map();
+    const inferred = () => {
+      format.disabled = sheet();
+      format.options[0].text = sheet() ? "Spreadsheet" : obj.source.endsWith(".csv") ? "CSV (.csv)" : "Infer from path";
+      for (const [property,select] of types) {
+        select.parentElement.hidden = !sheet();
+        if (sheet() && select.value) property.type = select.value;
+        else delete property.type;
+      }
+    };
     inferred();
-    source.addEventListener("input",inferred);
+    source.addEventListener("input",() => {
+      if (sheet()) { delete obj.format; format.value = ""; }
+      inferred();
+    });
     field(row,"Key",obj.key,columns,v => obj.key=v);
     add(panel,"p","Use exact column names. For databases use sqlite://./file.db#table or mysql://alias/schema/table. MariaDB and PostgreSQL use mariadb:// and postgres://.");
+    add(panel,"p","For spreadsheets use xlsx://./file.xlsx#Tab or sheets://alias/tab_id. Choose a permanent text or integer key. Review existing edits before changing the source, key or types.");
     add(panel,"h2","Properties");
     for (const column of columns) {
       const property = obj.properties[column];
       const line = add(panel,"section",""); line.className = "bar";
       add(line,"strong",column);
+      const type = field(line,column+" · type",property.type || "",["text","integer","real","boolean"],v => {
+        if (v) property.type=v; else delete property.type;
+      });
+      types.set(property,type);
+      type.parentElement.hidden = !sheet();
       for (const tag of new Set(["identifier","personal",...(property.tags || [])])) {
         check(line,column+" · "+tag,property.tags || [],tag,v => property.tags=v);
       }
@@ -284,7 +303,7 @@ function renderReview() {
   }
   for (const notice of notices) add(report,"p",notice.replace("_"," "));
   for (const c of changes) {
-    const identity = ["source","format","key"].includes(c.kind);
+    const identity = ["source","format","key","type"].includes(c.kind);
     const msg = add(report,"p",[c.severity,c.kind,c.purpose,c.target].filter(Boolean).join(" · ")+
       (identity ? " — Check record identity. Existing edits and snapshots will not be migrated." : ""));
     if (identity || c.severity === "expand") msg.className = "warning";

@@ -53,7 +53,7 @@ pub fn csv_batch(path: &str) -> Result<RecordBatch> {
 #[derive(Default)]
 pub(super) struct Dataset {
     pub source: String,
-    json: bool,
+    pub json: bool,
     pub fields: BTreeMap<String, DataType>,
     pub links: Map<String, Value>,
     pub key: String,
@@ -207,6 +207,7 @@ pub async fn init(dir: &str, keys: &[&str]) -> Result<()> {
     let alias = dir.strip_prefix("postgres://");
     let datasets = match alias {
         Some(alias) => postgres::discover(alias, keys).await?,
+        None if dir.starts_with("sheets:") || (dir.ends_with(".xlsx") && !Path::new(dir).is_dir()) => sheet::discover(dir, keys).await?,
         None if relational::matches(dir) => relational::discover(dir, keys).await?,
         None => files(dir, keys).await?,
     };
@@ -226,7 +227,11 @@ pub async fn init(dir: &str, keys: &[&str]) -> Result<()> {
             if sensitive {
                 println!("Possible identifier: {name}.{f}");
             }
-            props.insert(f.clone(), if sensitive { json!({"tags":["identifier"]}) } else { json!({}) });
+            let mut prop = if sensitive { json!({"tags":["identifier"]}) } else { json!({}) };
+            if sheet::matches(&data.source) {
+                prop["type"] = json!(sheet::label(&data.fields[f]));
+            }
+            props.insert(f.clone(), prop);
         }
         let mut object = json!({"source":data.source, "key":data.key, "properties":props});
         if !data.links.is_empty() {
@@ -239,7 +244,7 @@ pub async fn init(dir: &str, keys: &[&str]) -> Result<()> {
             yaml += &format!("  {line}\n");
         }
         cases.push(json!({"purpose":"local", "read":format!("{name}.{}",data.key), "expect":"denied"}));
-        if alias.is_some() || relational::matches(dir) {
+        if alias.is_some() || relational::matches(dir) || sheet::matches(&data.source) {
             continue;
         }
         let mut links = false;

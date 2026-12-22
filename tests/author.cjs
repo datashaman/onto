@@ -19,8 +19,19 @@ async function check(browser,width) {
   await page.goto(url);
   await input("Operator token").fill(token);
   await enter("Open project");
-  if (scenario === "database") {
+  if (scenario) {
     await page.locator("#sidebar").getByText("orders",{exact:true}).press("Enter");
+    if (scenario === "sheet") {
+      const select = name => page.getByRole("combobox",{name,exact:true});
+      assert.equal(await select("id · type").inputValue(),"text");
+      assert.equal(await select("amount · type").inputValue(),"integer");
+      await select("id · type").selectOption("boolean");
+      await page.locator("#message.error").waitFor();
+      await select("id · type").selectOption("text");
+      await create("Relationship","buyer");
+      await select("buyer · via").selectOption("buyer_id");
+      await select("buyer · to").selectOption("customers");
+    }
     await enter("Open customers · key id");
     await enter("orders.buyer → customers");
     await enter("local");

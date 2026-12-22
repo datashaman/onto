@@ -24,6 +24,19 @@ def check(project, purpose, scenario=None, **settings):
 binary = Path(sys.argv[1]).resolve()
 with tempfile.TemporaryDirectory() as tmp:
     project = Path(tmp)
+    workbook = project / "operations.xlsx"
+    shutil.copyfile(ROOT / "tests/operations.xlsx", workbook)
+    subprocess.run([binary, "init", "./operations.xlsx"], cwd=project, env={"PATH": os.environ["PATH"]}, check=True)
+    output = project / "export.yaml"
+    workbook.unlink()
+    with serve(binary, project, author=True) as (url, token, _, _):
+        subprocess.run(["node", ROOT / "tests/author.cjs", url, output, "sheet"],
+                       input=token, text=True, check=True, timeout=60)
+    output.replace(project / "ontology.yaml")
+    shutil.copyfile(ROOT / "tests/operations.xlsx", workbook)
+    check(project, "local", "sheet")
+with tempfile.TemporaryDirectory() as tmp:
+    project = Path(tmp)
     db = sqlite3.connect(project / "business.db")
     db.executescript(schema)
     db.close()

@@ -69,6 +69,11 @@ pub(super) fn inputs(o: &Ontology) -> Result<BTreeMap<PathBuf, u64>> {
     let mut files = BTreeMap::new();
     for ob in o.objects.values() {
         if let Some(src) = &ob.source {
+            if let Some(file) = sheet::file(src) {
+                let f = sheet::open_file(Path::new("."), file)?;
+                files.insert(file.into(), f.metadata()?.len());
+                continue;
+            }
             if src.contains("://") || src.contains(['*', '?', '[', ']']) {
                 return Err("snapshots require local files".into());
             }
@@ -149,7 +154,7 @@ pub(super) fn manifest(id: &str) -> Result<Manifest> {
         return Err("manifest digest mismatch".into());
     }
     let m: Manifest = serde_json::from_slice(&data)?;
-    if !matches!(m.reader.as_str(), READER | "0.13.0" | "0.14.0" | "0.15.0" | "0.16.0") || m.project != project()? {
+    if !matches!(m.reader.as_str(), READER | "0.13.0" | "0.14.0" | "0.15.0" | "0.16.0" | "0.17.0") || m.project != project()? {
         return Err("incompatible reader or project".into());
     }
     Ok(m)
@@ -201,7 +206,11 @@ impl Manifest {
         }
         for ob in captured.objects.values_mut() {
             if let Some(src) = &mut ob.source {
-                *src = format!("{}/{}", dir.path().display(), src);
+                if sheet::file(src).is_some() {
+                    ob.snapshot_root = Some(dir.path().to_owned());
+                } else {
+                    *src = format!("{}/{}", dir.path().display(), src);
+                }
             }
         }
         Ok((captured, dir))
@@ -217,6 +226,9 @@ pub(super) async fn capture(
 ) -> Result<(String, String)> {
     let files = inputs(o)?;
     let (_, objects) = definitions(o)?;
+    if o.objects.values().any(|ob| ob.source.as_deref().and_then(sheet::file).is_some()) {
+        eprintln!("Private snapshots include entire workbooks, including hidden and unselected tabs and cells.");
+    }
     eprintln!("Capturing {} bytes in {ROOT}", files.values().sum::<u64>());
     if !Path::new(".onto").try_exists()? {
         fs::DirBuilder::new().mode(0o700).create(".onto")?;

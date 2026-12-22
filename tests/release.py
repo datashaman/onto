@@ -286,9 +286,153 @@ purposes:
     with session("local", **inventory) as rpc:
         result = rpc("tools/call", dict(name="get", arguments={"object":"stock","key":"10"}), 2)
         assert json.loads(result["content"][0]["text"])["qty"] == 9
+    shutil.copyfile(ROOT / "tests/operations.xlsx", "operations.xlsx")
+    Path("shipping.csv").write_text("id,fee,external_id\n10,3,001\n")
+    config.write_text(yaml.replace("fee: {}", "fee: {}, external_id: {}").replace("  totals:", """  sheet_orders:
+    source: xlsx://./operations.xlsx#orders
+    key: id
+    properties: {id: {type: text}, amount: {type: integer}}
+  totals:""").replace("shipping.*, totals.*", "shipping.*, totals.*, sheet_orders.*"))
+    joined = run("query", "local", "SELECT x.amount + o.amount AS combined FROM orders o "
+                 "JOIN shipping s ON s.id=CAST(o.id AS VARCHAR) JOIN sheet_orders x ON s.external_id=x.id", **settings)
+    assert "140.25" in joined, joined
     config.write_text(yaml)
     sql("GRANT UPDATE ON sales.orders TO reader")
     assert "read-only" in run("query", "local", "SELECT * FROM orders", fail=True, **settings)
+
+
+def spreadsheets(**store):
+    import zipfile
+    from xml.etree import ElementTree as ET
+
+    source = ROOT / "tests/operations.xlsx"
+    path = Path("operations.xlsx")
+    config = Path("ontology.yaml")
+    shutil.copyfile(source, path)
+
+    def cli(*args, **kwargs):
+        return run(*args, **store, **kwargs)
+
+    def change(edit):
+        with zipfile.ZipFile(source) as src, zipfile.ZipFile(path, "w") as dst:
+            for entry in src.namelist():
+                data = src.read(entry)
+                if entry == "xl/worksheets/sheet1.xml":
+                    root = ET.fromstring(data)
+                    rows = root.find("{*}sheetData")
+                    edit(rows)
+                    for i, row in enumerate(rows, 1):
+                        row.set("r", str(i))
+                        for cell in row:
+                            cell.set("r", cell.get("r")[0] + str(i))
+                    data = ET.tostring(root)
+                dst.writestr(entry, data)
+
+    for args in [("--sheet", "private"), ("--sheet", "orders", "--sheet", "missing"), ("orders=buyer_id",)]:
+        cli("init", "./operations.xlsx", *args, fail=True)
+        assert not config.exists() and not Path("onto.tests.yaml").exists()
+    for bad in ["../operations.xlsx", "/missing.xlsx", ".onto/state.xlsx", "sheets://me:secret@host"]:
+        assert "secret" not in cli("init", bad, fail=True)
+    link = Path("alias.xlsx")
+    link.symlink_to(path)
+    cli("init", link.name, fail=True)
+    link.unlink()
+    link.hardlink_to(path)
+    cli("init", link.name, fail=True)
+    link.unlink()
+    path.write_bytes(b"invalid package")
+    cli("init", path.name, fail=True)
+    with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_DEFLATED) as bomb:
+        bomb.writestr("huge", b"x" * (33 << 20))
+    cli("init", path.name, fail=True)
+    shutil.copyfile(source, path)
+    cli("init", path.name, "--sheet", "orders", "orders=id")
+    assert "customers" not in config.read_text()
+    config.unlink()
+    Path("onto.tests.yaml").unlink()
+    cli("init", "./operations.xlsx")
+    initial = config.read_text()
+    assert "identifier" in initial and "type: boolean" in initial and "type: real" in initial
+    for omitted in ["private", "unsafe", "computed", "date:", "mixed:", "ana@example.test", "hidden123"]:
+        assert omitted not in initial
+    cli("init", path.name, fail=True)
+    assert initial == config.read_text()
+    config.unlink()
+    cli("init", path.name)
+    assert config.read_text() == initial
+    path.rename("offline")
+    cli("test")
+    cli("doctor")
+    cli("compare", "local", "local")
+    cli("doctor", "--connect", fail=True)
+    config.write_text(initial.replace("xlsx://./operations.xlsx#orders", "sheets://sales/0"))
+    cli("test")
+    cli("doctor")
+    Path("offline").rename(path)
+    assert "local files" in cli("snapshot", "create", fail=True)
+    assert not Path(".onto/versions").exists()
+    error = cli("get", "local", "orders", "001", fail=True, SALES_SPREADSHEET_ID="../secret", SALES_ACCESS_TOKEN="secret")
+    assert "secret" not in error and "SALES_SPREADSHEET_ID" in error
+    config.write_text(initial.replace("reads: []", "reads: [orders.*, customers.id, customers.name]")
+                      .replace("purposes:", "    links: {buyer: {via: buyer_id, to: customers}}\npurposes:")
+                      .replace("actions: {}", """actions:
+  Correct: {on: orders, set: [amount], rules: ["amount > 0"], purposes: [local]}"""))
+    order = json.loads(cli("get", "local", "orders", "001"))
+    cli("doctor", "--connect")
+    assert order["buyer"] == {"id": "007", "name": "Ana"} and order["approved"] is False
+    assert "memo" not in order and order["ratio"] == 1.25
+    assert json.loads(cli("get", "local", "orders", "002"))["memo"] == "  A & B  "
+    with session("local", **store) as rpc:
+        reply = rpc("tools/call", dict(name="get", arguments=dict(object="orders", key="001")), 2)
+        assert json.loads(reply["content"][0]["text"]) == order
+    masked = cli("query", "local", "SELECT email, amount FROM orders JOIN customers ON buyer_id=customers.id", "reason")
+    assert "ana@example.test" not in masked and "120" in masked
+    restricted = config.read_text()
+    config.write_text(restricted.replace("customers.name]", "customers.name, customers.email]"))
+    assert "email" not in cli("get", "local", "customers", "007")
+    assert "ana@example.test" in cli("get", "local", "customers", "007", "verify contact")
+    assert "verify contact" in Path("audit.log").read_text()
+    config.write_text(restricted)
+    baseline = cli("snapshot", "create").strip()
+    cli("act", "local", "Correct", "001", '{"amount":125}', "verified")
+    assert path.read_bytes() == source.read_bytes()
+    change(lambda rows: rows.append(rows[1]))
+    cli("get", "local", "orders", "001", fail=True)
+    cli("snapshot", "create", fail=True)
+    change(lambda rows: rows.remove(rows[1]))
+    cli("get", "local", "orders", "001", fail=True)
+    change(lambda rows: rows[1][2].set("t", "e"))
+    cli("doctor", "--connect", fail=True)
+    def duplicate_header(rows):
+        rows[0][2].find(".//{*}t").text = "ID"
+
+    change(duplicate_header)
+    cli("doctor", "--connect", fail=True)
+
+    def sort(rows):
+        rows[1], rows[2] = rows[2], rows[1]
+
+    change(sort)
+    cli("snapshot", "create")
+    assert json.loads(cli("conflicts", "local"))["total"] == 0
+    assert json.loads(cli("get", "local", "orders", "001"))["amount"] == 125
+    assert len(json.loads(cli("history", "orders", "001"))) == 1
+    total = ("query", "local", "SELECT SUM(amount) FROM orders")
+    assert "275" in cli(*total)
+
+    def upstream(rows):
+        rows[1][2].find("{*}v").text = "130"
+        sort(rows)
+
+    change(upstream)
+    cli("snapshot", "create")
+    review, = json.loads(cli("conflicts", "local"))["items"]
+    assert review["source"] == "130" and review["correction"] == "125"
+    from local import exercise
+    exercise(BINARY, Path.cwd(), sheet_review=review["snapshot"], **store)
+    assert "280" in cli(*total)
+    path.unlink()
+    assert "270" in cli(*total, "--at", baseline)
 
 
 def temporal():
@@ -355,6 +499,13 @@ def postgres():
         with tempfile.TemporaryDirectory() as project:
             exercise(BINARY, Path(project), reconcile=True,
                      DATABASE_URL="postgres://onto@localhost/reconcile?host=" + quote(socket, safe=""))
+        subprocess.run(["createdb", "-h", socket, "-U", "onto", "sheets"], check=True)
+        with tempfile.TemporaryDirectory() as project:
+            os.chdir(project)
+            try:
+                spreadsheets(DATABASE_URL="postgres://onto@localhost/sheets?host=" + quote(socket, safe=""))
+            finally:
+                os.chdir(socket)
         Path("source").mkdir()
         os.chdir("source")
         try:
@@ -365,7 +516,7 @@ def postgres():
         subprocess.run(["pg_ctl", "-D", "pg", "stop"], check=True)
 
 
-for scenario in [offline, interactive, discovery, correction, temporal] + ([postgres] if "--postgres" in sys.argv else []):
+for scenario in [offline, interactive, discovery, correction, temporal, spreadsheets] + ([postgres] if "--postgres" in sys.argv else []):
     with tempfile.TemporaryDirectory() as tmp:
         os.chdir(tmp)
         try:

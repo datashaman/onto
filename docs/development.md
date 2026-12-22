@@ -33,7 +33,11 @@ It requires no Stripe account or network access outside loopback. Put OpenSSL 3 
 PostgreSQL server tools on PATH and run as a non-root user.
 
 `python3 tests/release.py target/debug/onto` exercises the CLI and real stdio MCP
-sessions in temporary directories. Add `--postgres` with PostgreSQL server tools
+sessions in temporary directories. It checks Excel discovery, sorting, edits,
+reconciliation and snapshot replay with [a synthetic workbook](../tests/operations.xlsx).
+Rust tests use synthetic Google responses. Before release, repeat the
+[walkthrough](specs/spreadsheet-sources.md#1-walkthrough) with a private
+Google spreadsheet and a disposable viewer account. Add `--postgres` with PostgreSQL server tools
 on PATH to check edits, source discovery and file joins in a private cluster.
 Verify a downloaded archive with `shasum -a 256 -c <archive>.sha256`.
 

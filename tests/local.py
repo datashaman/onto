@@ -55,7 +55,7 @@ def serve(binary, project, *purpose, author=False, **settings):
             assert token not in output and "private-555" not in output
 
 
-def exercise(binary, project, playground=False, temporal=False, reconcile=False, **store):
+def exercise(binary, project, playground=False, temporal=False, reconcile=False, sheet_review=None, **store):
     def cli(*args, fail=False, **settings):
         p = subprocess.run(
             [binary, *args],
@@ -116,6 +116,17 @@ def exercise(binary, project, playground=False, temporal=False, reconcile=False,
 
     def call(name, status=200, **args):
         return request("tools/call", dict(name=name, arguments=args), status, session=sid)
+
+    if sheet_review:
+        with serve(binary, project, "local", **store) as (url, token, _, _):
+            sid = request()
+            draft = call("reconcile_preview", object="orders", key="001", field="amount",
+                         snapshot=sheet_review, decision="accept", action="Correct", reason="upstream fixed")
+            preview = draft["structuredContent"]
+            assert preview["status"] == "ready", preview
+            result = call("reconcile_confirm", preview_id=preview["preview_id"])
+            assert result["structuredContent"]["status"] == "recorded", result
+        return
 
     if reconcile:
         def run(*args, **kw):

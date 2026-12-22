@@ -1,6 +1,6 @@
 [package]
 name = "onto"
-version = "0.17.0"
+version = "0.18.0"
 edition = "2024"
 license = "MIT"
 
@@ -27,6 +27,8 @@ object_store = { version = "0.14", features = ["aws"] }
 futures = "0.3"
 async-trait = "0.1"
 csv = "1"
+zip = { version = "6", default-features = false, features = ["deflate-flate2"] }
+roxmltree = "0.21"
 tempfile = "3"
 
 # DataFusion with full debug info made target/ ~14 GB; line tables keep backtraces readable.

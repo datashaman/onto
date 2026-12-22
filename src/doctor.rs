@@ -72,8 +72,17 @@ pub async fn run(args: &[&str]) -> Result<bool> {
     if !connect {
         println!("SKIP connectivity. Use --connect only for a trusted project")
     }
+    if connect && o.objects.values().any(|ob| ob.source.as_deref().is_some_and(sheet::matches)) {
+        let objects = o.objects.iter().map(|(n, ob)| (n.as_str(), ob));
+        match tokio::time::timeout(LIMIT, sheet::batches(dir, objects)).await {
+            Ok(Ok(_)) => check(true, "spreadsheet columns and keys", ""),
+            Ok(Err(e)) => check(false, "spreadsheet sources", &e.to_string()),
+            Err(_) => check(false, "spreadsheet sources", "Check connection and workbook size"),
+        }
+    }
     for (name, ob) in &o.objects {
         let Some(path) = &ob.source else { continue };
+        if sheet::matches(path) { continue; }
         if path.starts_with("s3://") {
             println!("SKIP {name} S3 connectivity");
             continue;

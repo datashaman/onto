@@ -193,6 +193,10 @@ fn compare(a: &Ontology, b: &Ontology) -> Result<Report> {
         let fields: BTreeSet<_> = old.into_iter().chain(new).flat_map(|obj| obj.properties.keys()).collect();
         for f in fields {
             let target = format!("{name}.{f}");
+            if let (Some(x),Some(y)) = (old.and_then(|o| o.properties.get(f)),new.and_then(|o| o.properties.get(f)))
+                && x.r#type != y.r#type {
+                out.control("type", "uncertain", "", &target);
+            }
             if new.is_none_or(|o| !o.properties.contains_key(f)) {
                 out.notices.insert(format!("removed_field {target}"));
             }

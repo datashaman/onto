@@ -5,6 +5,7 @@ Run commands from that directory or set `ONTO_DIR` to its absolute path.
 If you already have an ontology, skip discovery and [check its permissions](#verify-and-inspect).
 
 For a new project, run `onto init ./data` against a directory of [supported files](reference.md#sources),
+[read Excel or Google Sheets](#read-excel-and-google-sheets),
 [connect SQLite, MySQL or MariaDB](#read-sqlite-mysql-and-mariadb)
 or [discover PostgreSQL tables](#read-postgresql-and-join-files). Discovery creates a purpose called
 `local` with no grants. Review the generated objects before allowing reads.
@@ -152,8 +153,8 @@ before repeating the command. The source stays unchanged. See the [worked exampl
 ## Recorded versions
 
 Tracking is optional. Use one local project per SQLite or PostgreSQL edit store.
-All source paths must be relative to the project and point to local CSV, JSON
-or Parquet inputs. Supported part folders and deterministic SQL objects work too.
+All source paths must be relative to the project and point to local CSV, JSON,
+Excel or Parquet inputs. Supported part folders and deterministic SQL objects work too.
 Shared projects, remote sources, symlinks and paths outside the project are excluded.
 
 Stop upstream writers and use the same Onto version for every writer. Confirm that keys
@@ -232,7 +233,7 @@ version. The operator history includes the original edit, evidence and reason.
 Decisions appear once in `onto events` as `keep`, `accept` or `replace`. Undo cannot
 reverse a decision. To override a released value again, make a fresh correction.
 
-Onto v0.17.0 can read v0.13.0, v0.14.0, v0.15.0 and v0.16.0 snapshots. Back up the project and upgrade all readers
+Onto v0.18.0 can read v0.13.0, v0.14.0, v0.15.0, v0.16.0 and v0.17.0 snapshots. Back up the project and upgrade all readers
 and writers together before recording decisions. Older binaries cannot interpret
 release entries. Reviews use the same database and snapshot backups as history.
 
@@ -271,6 +272,64 @@ Copies retain sensitive values even after upstream deletion. Protect them like t
 originals. Identical bytes are stored once. Replay needs temporary space for a full
 input set per endpoint. There is no automatic pruning. Failed captures can leave
 unreferenced copies. Never delete individual files from the store.
+
+## Read Excel and Google Sheets
+
+Start in an empty local project. Use one table per visible worksheet with
+unique text headers starting at A1. Use letters, digits, underscores and
+hyphens for tab and column names. Hidden rows and columns and rows hidden
+by filters still count. Only grants control what an agent can read.
+
+For Excel, close the workbook and place it inside the project. To try the
+[example workbook](../tests/operations.xlsx), download it into the project and run
+
+```sh
+onto init ./operations.xlsx
+onto test
+onto author
+```
+
+For Google Sheets, give a dedicated viewer access to the spreadsheet. Set
+`SALES_SPREADSHEET_ID` to the document ID between `/d/` and `/edit` in the
+spreadsheet URL. Supply a short-lived OAuth access token with the
+[Sheets read-only scope](https://developers.google.com/workspace/sheets/api/scopes)
+through `SALES_ACCESS_TOKEN`. Keep both outside the project. In a new project run
+`onto init sheets://sales`. Refresh expired tokens externally and restart Onto.
+The alias identifies one document. Never repoint it at another workbook with
+existing edits. The numeric tab ID in YAML survives a tab rename.
+
+By default discovery inspects every visible grid. Repeat `--sheet` to limit it.
+For example, `onto init ./operations.xlsx --sheet orders orders=id` selects one
+tab and verifies the key across all records. A unique `id` takes precedence
+over a single eligible `*_id`. Otherwise specify the key explicitly. Check that
+it will never change or be reused. Sorting rows and moving named columns is safe.
+A duplicate, blank or incompatible key blocks the read.
+
+In Author, review the proposed types and identifier tags. Link `orders.buyer_id`
+to `customers.id` as `buyer`. Grant `local` only `orders.id`, `orders.buyer_id`,
+`orders.amount`, `customers.id` and `customers.name`. Download and review the
+YAML, replace the configuration and update the generated denial cases for
+the grants. Add an explicit denial for `customers.email`. Run `onto test`,
+`onto doctor --connect` and `onto get local orders 001`. Expect Ana as the
+buyer and no email. Author and offline checks use the declared schema alone.
+
+Spreadsheet properties require `type: text`, `integer`, `real` or `boolean`.
+Keys must be text or integer. Format IDs as text **before** entering values
+like `001`. Number formatting alone cannot preserve leading zeroes. Missing
+cells become null. Store dates, exact decimals and long IDs as literal text.
+Discovery omits formula, error, date, mixed-type, unsafe-number and empty
+columns. Declare an empty column manually if needed. An incompatible cell in
+a declared column fails the read. Flatten merged cells and paste formula
+results as values in a separate copy.
+
+Use small, unencrypted, macro-free `.xlsx` files without links in the file
+path. Limits include 16 MiB per workbook or Google response, 2,048 archive
+entries, 32 MiB of expanded workbook parts and 500,000 cell slots. Service
+budgets can lower these limits. Corrections only change Onto. Google Sheets
+uses live reads and supports edit history. Projects containing remote sheets
+cannot capture snapshots or review upstream changes. For Excel,
+[recorded versions](#recorded-versions) include the **whole workbook**,
+even hidden and unselected tabs. Keep snapshot backups private.
 
 ## Read SQLite, MySQL and MariaDB
 
@@ -414,7 +473,7 @@ Run `onto doctor` for offline checks of configuration, file access, required env
 
 ### Check pull requests
 
-The [GitHub Action](../action.yml) uses a verified v0.17.0 Linux x86-64 archive. Obtain the reviewed release commit and archive SHA-256 independently of the candidate branch. In a consumer repository, set `ONTO_ACTION_COMMIT` to that full 40-character commit and `ONTO_ARCHIVE_SHA256` to the 64 lowercase hex digits for `onto-linux-x86_64.tar.gz`. Set `ONTO_CHECKOUT` to your trusted Onto checkout at that commit and render the [workflow template](../examples/github/policy-review.yml).
+The [GitHub Action](../action.yml) uses a verified v0.18.0 Linux x86-64 archive. Obtain the reviewed release commit and archive SHA-256 independently of the candidate branch. In a consumer repository, set `ONTO_ACTION_COMMIT` to that full 40-character commit and `ONTO_ARCHIVE_SHA256` to the 64 lowercase hex digits for `onto-linux-x86_64.tar.gz`. Set `ONTO_CHECKOUT` to your trusted Onto checkout at that commit and render the [workflow template](../examples/github/policy-review.yml).
 
 ```sh
 mkdir -p .github/workflows

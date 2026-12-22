@@ -12,6 +12,7 @@ onto inspect <dataset> <tenant> --output <file>
 onto init                                              # read-only synthetic starter
 onto init --playground                                 # synthetic starter with price corrections
 onto init <directory> [Object=key ...]
+onto init <./FILE.xlsx|sheets://alias> [--sheet NAME ...] [Object=key ...]
 onto init sqlite://./FILE [--table NAME ...]
 onto init <postgres|mysql|mariadb>://alias --schema NAME [--table NAME ...]
 onto explain <purpose> <Object.field>
@@ -101,6 +102,8 @@ identifier.
 
 | Source | Read as |
 |---|---|
+| `xlsx://./operations.xlsx#orders` | project-relative [Excel workbook](usage.md#read-excel-and-google-sheets) and exact worksheet name |
+| `sheets://sales/42` | [Google spreadsheet](usage.md#read-excel-and-google-sheets) alias and numeric tab ID |
 | `sqlite://./business.db#orders` | existing project-relative SQLite table |
 | `mysql://shop/sales/orders` | MySQL table via `SHOP_DATABASE_URL` |
 | `mariadb://shop/sales/orders` | MariaDB table via `SHOP_DATABASE_URL` |
@@ -125,6 +128,8 @@ column types per file, and scans use the listed sizes instead of a request per f
 
 | Variable | Purpose |
 |---|---|
+| `<ALIAS>_SPREADSHEET_ID` | Google document ID for the alias |
+| `<ALIAS>_ACCESS_TOKEN` | short-lived read-only Google Sheets OAuth token |
 | `<ALIAS>_DATABASE_URL` | PostgreSQL, MySQL or MariaDB source connection, for example `CRM_DATABASE_URL` |
 | `DATABASE_URL` | PostgreSQL edit log, required for shared projects |
 | `ONTO_STRIPE_TEST_KEY` | Server-only Stripe test key for sandbox refund actions |

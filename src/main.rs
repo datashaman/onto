@@ -47,6 +47,7 @@ mod operator;
 mod inspect;
 mod postgres;
 mod relational;
+mod sheet;
 mod storage;
 mod temporal;
 mod security;
@@ -83,6 +84,8 @@ struct Ontology {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Object {
+    #[serde(skip)]
+    snapshot_root: Option<std::path::PathBuf>,
     tenant_key: Option<String>,
     source: Option<String>,
     /// `parquet` or `json` (newline-delimited). Only needed for a folder of JSON part files: folders
@@ -128,6 +131,17 @@ impl Object {
 
     async fn register_columns(&self, ctx: &SessionContext, schema_only: bool, predicates: &[(&str, &str)], private: &[String]) -> Result<()> {
         let path = self.source.as_deref().ok_or("derived object has no source")?;
+        if sheet::matches(path) {
+            if !predicates.is_empty() || !private.is_empty() { return Err("spreadsheet requires a local project".into()); }
+            let batch = if schema_only {
+                RecordBatch::new_empty(sheet::schema(self)?)
+            } else {
+                sheet::batches(std::path::Path::new("."), std::iter::once((path, self))).await?
+                    .remove(path).ok_or("missing worksheet")?
+            };
+            ctx.register_batch("src", batch)?;
+            return Ok(());
+        }
         if relational::matches(path) {
             if !predicates.is_empty() || !private.is_empty() { return Err("database source requires a local project".into()); }
             ctx.register_batch("src", relational::batch(std::path::Path::new("."), path, self, schema_only).await?)?;
@@ -166,6 +180,8 @@ impl Object {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Property {
+    #[serde(default, deserialize_with = "security::required_if_present")]
+    r#type: Option<String>,
     #[serde(default)]
     tags: Vec<String>,
 }
@@ -221,7 +237,14 @@ fn load(yaml: &str) -> Result<Ontology> {
         }
         check(obj.properties.contains_key(&obj.key), format!("{name}: key {:?} is not a property", obj.key))?;
         check(obj.source.is_some() != obj.sql.is_some(), format!("{name}: needs exactly one of source or sql"))?;
-        if let Some(src) = &obj.source && relational::matches(src) {
+        if !obj.source.as_deref().is_some_and(sheet::matches) {
+            check(obj.properties.values().all(|p| p.r#type.is_none()), format!("{name}: type requires a spreadsheet"))?;
+        }
+        if let Some(src) = &obj.source && sheet::matches(src) {
+            check(o.security.is_none() && obj.format.is_none() && obj.tenant_key.is_none(), format!("{name}: use a local spreadsheet without format or tenant"))?;
+            sheet::source(src)?;
+            sheet::schema(obj)?;
+        } else if let Some(src) = &obj.source && relational::matches(src) {
             check(o.security.is_none() && obj.format.is_none(), format!("{name}: use a local project without format"))?;
             relational::source(src)?;
         } else if let Some(src) = &obj.source && (src.starts_with("postgres://") || src.starts_with("postgresql://")) {
@@ -619,10 +642,18 @@ async fn build_objects<'a>(
     let private = new_ctx();
     let mut built: Vec<(&String, DataFrame)> = Vec::new();
     let mut plans = Vec::new();
+    let mut worksheets = if pool.is_some() {
+        sheet::batches(std::path::Path::new("."), o.objects.iter().map(|(n, ob)| (n.as_str(), ob))).await?
+    } else { BTreeMap::new() };
     for (obj, ob) in o.objects.iter().filter(|(_, ob)| ob.sql.is_none()) {
-        let df = match pool {
-            Some(pool) => current(obj, ob, pool).await?,
-            None => serve::validate_source(o, obj, ob).await?,
+        let df = match (pool, worksheets.remove(obj)) {
+            (Some(pool), Some(batch)) => {
+                let ctx = new_ctx();
+                ctx.register_batch("src", batch)?;
+                overlay(obj, ob, ctx, pool.latest(obj).await?).await?
+            }
+            (Some(pool), None) => current(obj, ob, pool).await?,
+            (None, _) => serve::validate_source(o, obj, ob).await?,
         };
         plans.push((obj.to_lowercase(), df.logical_plan().clone()));
         private.register_table(obj.to_lowercase(), df.clone().into_view())?;
@@ -911,7 +942,7 @@ async fn plan_rule(ctx: &SessionContext, rule: &str) -> Result<DataFrame> {
     Ok(df)
 }
 
-const USAGE: &str = "usage: onto compare <left-purpose> <right-purpose> [--json]\n       onto conflicts <purpose> [<Object> <key>]\n       onto snapshot <create|list>\n       onto events [--after CURSOR] [--follow]\n       onto changes <purpose> <Object> <key> --from VERSION --to VERSION [--impact]\n       onto diff <revision | --from FILE> [--json] [--check]\n       onto doctor [--connect]\n       onto author\n       onto serve [--local [purpose]]\n       onto approvals <list|unsettled>\n       onto approvals <show|approve|reject|reconcile|cancel> <approval-id>\n       onto audit <dataset> <tenant> <request-id-or-receipt-or-approval-id>\n       onto history <dataset> <tenant> <Object> <key>\n       onto demo [--interactive [--output FILE]]\n       onto inspect <dataset> <tenant> --output FILE\n       onto init [--playground]\n       onto init <directory> [Object=key ...]\n       onto init sqlite://./FILE [--table NAME ...]\n       onto init <postgres|mysql|mariadb>://alias --schema NAME [--table NAME ...]\n       onto test\n       onto explain <purpose> <Object.field>\n       onto history <Object> <key>\n       onto policies\n       onto query <purpose> <sql> [justification] [--at VERSION]\n       onto get <purpose> <Object> <key> [justification] [--at VERSION]\n       onto act <purpose> <Action> <key> <params-json> <reason>\n       onto mcp <purpose>";
+const USAGE: &str = "usage: onto compare <left-purpose> <right-purpose> [--json]\n       onto conflicts <purpose> [<Object> <key>]\n       onto snapshot <create|list>\n       onto events [--after CURSOR] [--follow]\n       onto changes <purpose> <Object> <key> --from VERSION --to VERSION [--impact]\n       onto diff <revision | --from FILE> [--json] [--check]\n       onto doctor [--connect]\n       onto author\n       onto serve [--local [purpose]]\n       onto approvals <list|unsettled>\n       onto approvals <show|approve|reject|reconcile|cancel> <approval-id>\n       onto audit <dataset> <tenant> <request-id-or-receipt-or-approval-id>\n       onto history <dataset> <tenant> <Object> <key>\n       onto demo [--interactive [--output FILE]]\n       onto inspect <dataset> <tenant> --output FILE\n       onto init [--playground]\n       onto init <directory> [Object=key ...]\n       onto init <./FILE.xlsx|sheets://alias> [--sheet NAME ...] [Object=key ...]\n       onto init sqlite://./FILE [--table NAME ...]\n       onto init <postgres|mysql|mariadb>://alias --schema NAME [--table NAME ...]\n       onto test\n       onto explain <purpose> <Object.field>\n       onto history <Object> <key>\n       onto policies\n       onto query <purpose> <sql> [justification] [--at VERSION]\n       onto get <purpose> <Object> <key> [justification] [--at VERSION]\n       onto act <purpose> <Action> <key> <params-json> <reason>\n       onto mcp <purpose>";
 
 #[tokio::main]
 async fn main() -> Result<()> {
