@@ -33,6 +33,16 @@ The HTTP fixture separately verifies that a restart rejects old tokens and
 sessions. If a client cannot reference an environment variable safely, use
 [stdio](../README.md#agents-mcp). Never put a literal token in client settings.
 
+### Local action previews in v0.12.0
+
+Checked on 22 December 2026 UTC on macOS ARM64 using the working build
+based on `f816d60`. Codex CLI 0.179.0 discovered the confirmation tool,
+previewed a valid string amount over local HTTP, then used the existing direct
+action to record one change and verified it after restart. The stdio regression
+also passed. The Chrome and HTTP tests exercised confirmation separately.
+Claude Code 2.1.346 connected over stdio and connected twice over local HTTP.
+Claude Code tool calls and Codex confirmation remain unverified.
+
 ## Reproduce locally
 
 Install the desired client separately. Run from the checkout on a Unix host. The Codex check uses its experimental app server protocol.

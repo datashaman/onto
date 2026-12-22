@@ -48,6 +48,56 @@ async function check(browser, width) {
     await wait("tbody tr");
     await fits();
   }
+  if (purpose === "playground") {
+    const price = "#playground input:first-of-type";
+    const reason = "#playground input";
+    const confirm = "#review button";
+    await enter("#row-0");
+    await wait("#playground");
+    await enter("#playground button");
+    await page.locator(price).first().fill("-1");
+    await page.locator(reason).last().fill("Correct advertised price");
+    await page.keyboard.press("Enter");
+    await wait("#review .failed");
+    assert.equal(await page.locator(confirm).count(),0);
+    const target = width === 390 ? "126000" : "125000";
+    await page.locator(price).first().fill(target);
+    await page.keyboard.press("Enter");
+    await wait(confirm);
+    await fits();
+    await page.locator(reason).last().fill("Changed reason");
+    assert.equal(await page.locator(confirm).count(),0);
+    await enter("#playground form button:has-text('Cancel')");
+    assert(!await page.locator("#review").count());
+    await enter("#playground button");
+    await page.locator(price).first().fill(target);
+    await page.locator(reason).last().fill("Verified price");
+    await page.keyboard.press("Enter");
+    await wait(confirm);
+    assert.equal(calls.filter(c => c.name.startsWith("confirm_")).length,0);
+    if (width === 390) {
+      await page.route("**/mcp",async route => {
+        await route.fetch();
+        await route.abort();
+      },{times:1});
+    } else {
+      await page.route("**/mcp", route => route.request().postDataJSON().params.name === "get" ?
+        route.abort() : route.continue(), {times:2});
+    }
+    await enter(confirm);
+    if (width === 390) await wait("#review:has-text('Outcome unknown')");
+    else {
+      await wait("#notice:has-text('Could not refresh')");
+      await wait("#receipt:has-text('recorded')");
+      await click("#retry");
+      await result(target);
+      await click("#back");
+      await result(target);
+    }
+    assert.equal(calls.filter(c => c.name === "confirm_CorrectPrice").length,1);
+    assert(!calls.some(c => c.name.startsWith("act_")));
+    assert(await page.evaluate(() => !JSON.stringify(sessionStorage).includes("Verified price")));
+  }
   if (purpose === "local") {
     await focus("#search");
     await page.keyboard.type("120000");
@@ -167,6 +217,13 @@ async function check(browser, width) {
     if (purpose === "listing-maintenance") {
       await click("#map .selected");
       await click("#row-0");
+      await click("#playground button");
+      await page.locator("#playground input").first().fill("125000");
+      await page.locator("#playground input").last().fill("Numeric correction");
+      await click("#playground .primary");
+      await wait("#review button");
+      assert.equal(calls.at(-1).arguments.price,125000);
+      await click("#playground form button:has-text('Cancel')");
       await click("#link-agent");
       await result("Ana Pop");
       assert(!(await page.content()).includes("phone"));
@@ -194,7 +251,9 @@ async function check(browser, width) {
   }
   await click("#disconnect");
   assert(await page.evaluate(() => !sessionStorage.length));
-  assert(calls.every(c => ["describe","query","get"].includes(c.name)));
+  assert(calls.every(c => ["describe","query","get"].includes(c.name) ||
+    purpose === "listing-maintenance" && c.name === "preview_CorrectPrice" ||
+    purpose === "playground" && ["preview_CorrectPrice","confirm_CorrectPrice"].includes(c.name)));
   assert.deepEqual(errors,[]);
   await page.close();
   console.log(purpose, width, "passed");
@@ -204,6 +263,6 @@ async function check(browser, width) {
   const browser = await chromium.launch({channel:"chrome"});
   try {
     await check(browser,1200);
-    if (purpose === "local") await check(browser,390);
+    if (["local","playground"].includes(purpose)) await check(browser,390);
   } finally { await browser.close(); }
 })().catch(e => { console.error(e); process.exitCode = 1; });

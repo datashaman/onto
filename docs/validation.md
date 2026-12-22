@@ -27,6 +27,18 @@ NODE_PATH="$driver/node_modules" python3 -B tests/explorer.py target/debug/onto
 - [ ] Compare Graph with the accessible list. Switch purposes by restarting the server. Verify the previous catalog, records and reasons are gone.
 - [ ] With a low result limit, verify the explorer offers retry and still permits a narrower SQL query.
 
+### Action playground
+
+Follow the [playground walkthrough](../README.md#preview-and-save-a-local-correction) in a new directory. The browser suite above covers desktop and narrow layouts, rejected proposals, cancellation, invalidated drafts, lost responses and failed refreshes. Run both edit stores on an isolated host with PostgreSQL tools on PATH.
+
+```sh
+python3 -B tests/local.py target/debug/onto
+python3 -B tests/release.py target/debug/onto --postgres
+```
+
+- [ ] Verify a stale preview after a CLI edit cannot save. Confirm one fresh correction and check history after restarting.
+- [ ] Check keyboard focus and announced rule outcomes. Double-click confirmation and verify a single receipt. Inspect network and storage against the [release gates](specs/action-playground.md#release-gates).
+
 ## Operator-only Stripe test
 
 Run only with an explicitly provisioned dedicated sandbox and the candidate binary. Skip and record **unverified** if unavailable. Keep keys on the server. Do not use live charges or share secrets with agents.

@@ -82,6 +82,15 @@ pub async fn local(path: &Path) -> Result<Store> {
 }
 
 impl Store {
+    pub async fn revision(&self, object: &str, key: &str) -> Result<i64> {
+        const SQL: &str = "SELECT COALESCE(MAX(id),0) FROM edits WHERE object=$1 AND key=$2";
+        Ok(match self {
+            Self::Shared(_) => return Err("expected local edit store".into()),
+            Self::Postgres(p) => sqlx::query_scalar(SQL).bind(object).bind(key).fetch_one(p).await?,
+            Self::Local(p) => sqlx::query_scalar(SQL).bind(object).bind(key).fetch_one(p).await?,
+        })
+    }
+
     pub async fn latest(&self, name: &str) -> Result<Vec<(String, String, String)>> {
         Ok(match self {
             Self::Shared(scope) => scope.latest(name).await?,

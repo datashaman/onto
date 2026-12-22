@@ -254,7 +254,7 @@ pub async fn init(dir: &str, keys: &[&str]) -> Result<()> {
     Ok(())
 }
 
-pub fn starter() -> Result<()> {
+pub fn starter(playground: bool) -> Result<()> {
     use std::fs;
     if std::env::var_os("DATABASE_URL").is_some() {
         return Err("unset DATABASE_URL before running onto init and onto serve --local".into());
@@ -262,9 +262,18 @@ pub fn starter() -> Result<()> {
     if fs::read_dir(".")?.next().is_some() {
         return Err("onto init needs an empty directory. To discover existing files use onto init ./data".into());
     }
+    let mut listings = String::from("listing_id,price,agent_id\n1,120000,7\n2,150000,7\n");
+    let mut agents = String::from("agent_id,name,phone\n7,Ana Pop,private-555-0101\n");
+    if playground {
+        println!("Playground: clients with the token can edit listing prices.");
+        agents.push_str("8,Kim Park,private-555-0102\n9,Sam Roy,private-555-0103\n");
+        for i in 3..=12 {
+            listings.push_str(&format!("{i},{},{}\n", 150000 + 5000*i, 7 + i%3));
+        }
+    }
     let files = [
-        ("data/Listing.csv", "listing_id,price,agent_id\n1,120000,7\n2,150000,7\n"),
-        ("data/Agent.csv", "agent_id,name,phone\n7,Ana Pop,private-555-0101\n"),
+        ("data/Listing.csv", listings.as_str()),
+        ("data/Agent.csv", agents.as_str()),
         ("ontology.yaml", "objects:
   Listing:
     source: data/Listing.csv
@@ -278,7 +287,6 @@ pub fn starter() -> Result<()> {
 purposes:
   local:
     reads: [Listing.listing_id, Listing.price, Listing.agent_id, Agent.agent_id, Agent.name]
-actions: {}
 "),
         ("onto.tests.yaml", "cases:
   - {purpose: local, read: Listing.listing_id, expect: allowed}
@@ -293,7 +301,25 @@ actions: {}
     for (path, contents) in files {
         if let Err(err) = fs::File::create_new(path).and_then(|mut file| {
             created.push(path);
-            file.write_all(contents.as_bytes())
+            file.write_all(contents.as_bytes())?;
+            let extra = match (path, playground) {
+                ("ontology.yaml", false) => "actions: {}\n",
+                ("ontology.yaml", true) => r#"actions:
+  CorrectPrice:
+    on: Listing
+    set: [price]
+    purposes: [local]
+    rules: ["regexp_like(price, '^[0-9]+$') AND try_cast(price AS BIGINT) > 0", "try_cast(price AS BIGINT) < 100000000"]
+"#,
+                ("onto.tests.yaml", true) => r#"  - {purpose: local, action: CorrectPrice, key: "1", set: {price: "0"}, reason: lower, expect: rule_rejected}
+  - {purpose: local, action: CorrectPrice, key: "1", set: {price: "100000000"}, reason: upper, expect: rule_rejected}
+  - {purpose: local, action: CorrectPrice, key: "1", set: {price: "125000"}, reason: correction, expect: allowed}
+fixtures:
+  Listing: [{listing_id: "1", price: "120000", agent_id: "7"}]
+"#,
+                _ => "",
+            };
+            file.write_all(extra.as_bytes())
         }) {
             for name in created { let _ = fs::remove_file(name); }
             let _ = fs::remove_dir("data");

@@ -92,3 +92,10 @@ td button {padding:5px 12px;white-space:pre-wrap}
   #result dt,#result dd {padding:8px 5px}
   #map svg {max-width:100%;height:auto}
 }
+#playground {border-top:1px solid #ccd5cf;margin-top:20px}
+#playground button {margin:12px 8px 0 0}
+#playground button.primary {color:white}
+#review:not(:empty),#receipt:not(:empty) {margin-top:18px;padding:16px;background:#edf5ef;border-left:4px solid #256a56}
+#review span {display:inline-block;font-size:14px;margin-right:14px}
+#review .failed {color:#923415;font-weight:700}
+#review td,#review p {white-space:pre-wrap}

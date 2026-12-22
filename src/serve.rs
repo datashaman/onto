@@ -124,9 +124,25 @@ pub async fn validate_source(o: &Ontology, name: &str, ob: &Object) -> Result<Da
     Ok(df)
 }
 
+struct SessionState {
+    identity: Option<Assignment>,
+    started: Instant,
+    generation: Uuid,
+    proposal: Option<mcp::Proposal>,
+}
+
+impl SessionState {
+    fn active(&mut self) -> bool {
+        if self.proposal.as_ref().is_some_and(|p| !p.valid()) {
+            self.proposal = None;
+        }
+        self.started.elapsed() < Duration::from_secs(3600)
+    }
+}
+
 struct Service {
     backend: Backend,
-    sessions: Mutex<BTreeMap<String, (Option<Assignment>, Instant)>>,
+    sessions: Mutex<BTreeMap<String, SessionState>>,
 }
 
 enum Backend {
@@ -303,8 +319,8 @@ impl Service {
             }
             if let Some(id) = &sid {
                 let mut sessions = self.sessions.lock().unwrap();
-                sessions.retain(|_, (_, ts)| ts.elapsed() < Duration::from_secs(3600));
-                if !sessions.get(id).is_some_and(|(a, _)| a == &identity) {
+                sessions.retain(|_, s| s.active());
+                if !sessions.get(id).is_some_and(|s| s.identity == identity) {
                     return Err(Status::FORBIDDEN);
                 }
                 if req.method() == "DELETE" {
@@ -364,6 +380,14 @@ impl Service {
                 return Err(Status::BAD_REQUEST);
             }
             let params = &rpc["params"];
+            let mut generation = Uuid::nil();
+            if shared.is_none() && method == "tools/call" && params["name"].as_str().is_some_and(|n| n.starts_with("preview_")) {
+                let mut sessions = self.sessions.lock().unwrap();
+                let state = sessions.get_mut(sid.as_deref().ok_or(Status::FORBIDDEN)?).ok_or(Status::FORBIDDEN)?;
+                state.proposal = None;
+                generation = Uuid::new_v4();
+                state.generation = generation;
+            }
             for obj in [&rpc, params, &params["arguments"], &params["_meta"]] {
                 if ["tenant", "tenant_id", "purpose", "actor", "subject", "client_id", "issuer", "dataset", "identity", "user"]
                     .iter()
@@ -400,11 +424,11 @@ impl Service {
                         let key = Uuid::new_v4().to_string();
                         res.headers_mut().insert("mcp-session-id", key.parse().unwrap());
                         let mut sessions = self.sessions.lock().unwrap();
-                        sessions.retain(|_, (_, ts)| ts.elapsed() < Duration::from_secs(3600));
+                        sessions.retain(|_, s| s.active());
                         if sessions.len() >= 10000 {
                             return Err(Status::SERVICE_UNAVAILABLE);
                         }
-                        sessions.insert(key, (identity, Instant::now()));
+                        sessions.insert(key, SessionState {identity,started:Instant::now(),generation:Uuid::nil(),proposal:None});
                         Ok(res)
                     }
                     "notifications/initialized" | "notifications/cancelled" => {
@@ -443,7 +467,7 @@ impl Service {
                             "get" => "get",
                             "describe" => "describe",
                             _ if name.starts_with("preview_") => "preview",
-                            _ if name.starts_with("act_") => "action",
+                            _ if name.starts_with("act_") || name.starts_with("confirm_") => "action",
                             _ => "unknown",
                         };
                         if tool
@@ -454,6 +478,33 @@ impl Service {
                             || args.iter().any(|(k, v)| tool.input_schema["properties"][k]["type"] == "string" && !v.is_string())
                         {
                             return Err(Status::BAD_REQUEST);
+                        }
+                        if shared.is_none() && (name.starts_with("preview_") || name.starts_with("confirm_")) {
+                            let session = sid.as_deref().ok_or(Status::FORBIDDEN)?;
+                            let data = if let Some(action) = name.strip_prefix("preview_") {
+                                let (data, proposal) = server.propose(action,args,generation,None).await
+                                    .unwrap_or_else(|_| (json!({"status":"unavailable"}),None));
+                                let mut sessions = self.sessions.lock().unwrap();
+                                let state = sessions.get_mut(session).filter(|s| s.generation == generation).ok_or(Status::CONFLICT)?;
+                                if !state.active() { return Err(Status::FORBIDDEN); }
+                                state.proposal = proposal;
+                                data
+                            } else {
+                                let proposal = {
+                                    let mut sessions = self.sessions.lock().unwrap();
+                                    let state = sessions.get_mut(session).ok_or(Status::FORBIDDEN)?;
+                                    if !state.active() { return Err(Status::FORBIDDEN); }
+                                    if state.proposal.as_ref().is_some_and(|p| name.strip_prefix("confirm_") == Some(&p.action)
+                                        && args["preview_id"] == p.id.to_string() && p.valid()) {
+                                        state.proposal.take()
+                                    } else { None }
+                                };
+                                match proposal {
+                                    Some(p) => server.confirm(p).await.map_err(|_| Status::SERVICE_UNAVAILABLE)?,
+                                    None => json!({"status":"unavailable"}),
+                                }
+                            };
+                            return Ok(success(json!({"structuredContent":data,"content":[{"type":"text","text":data.to_string()}]})));
                         }
                         let mut version = None;
                         let snapshot;

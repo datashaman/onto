@@ -61,6 +61,9 @@ env = {{ ONTO_DIR = {json.dumps(str(d))} }}
         assert item["amount"] == "100" and "secret" not in item
         if local_config:
             assert tool("get", object="Item", key="missing")["isError"]
+            assert "confirm_Fix" in server["tools"] and "preview_Hidden" not in server["tools"]
+            preview = tool("preview_Fix", key="1", amount="250", reason="test")
+            assert json.loads(preview["content"][0]["text"])["status"] == "ready"
         try:
             denied = tool("act_Hidden", key="1", amount="300" if local_config else 300, reason="test")
         except AssertionError as error:

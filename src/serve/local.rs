@@ -41,7 +41,8 @@ impl Local {
         eprintln!("Opening {backend} edit store");
         let pool = storage::open().await.map_err(|_| "cannot open edit store, check DATABASE_URL or .onto permissions")?;
         let user = std::env::var("USER").unwrap_or_else(|_| "unknown".into());
-        let server = mcp::OntoMcp::new(o, pool, &user, &purpose);
+        let mut server = mcp::OntoMcp::new(o, pool, &user, &purpose);
+        server.local_http = true;
         let tools = server.tools().await.map_err(|_| "cannot load tool schemas, check sources")?;
         let names = tools.iter().map(|t| t.name.as_ref()).collect::<Vec<&str>>();
         let writes = if names.iter().any(|n| n.starts_with("act_")) { "enabled" } else { "disabled" };

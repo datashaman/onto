@@ -277,6 +277,11 @@ def postgres():
     try:
         subprocess.run(["createdb", "-h", socket, "-U", "onto", "onto_test"], check=True)
         correction(DATABASE_URL="postgres://onto@localhost/onto_test?host=" + quote(socket, safe=""))
+        from local import exercise
+        subprocess.run(["createdb", "-h", socket, "-U", "onto", "playground"], check=True)
+        with tempfile.TemporaryDirectory() as project:
+            exercise(BINARY, Path(project), playground=True,
+                     DATABASE_URL="postgres://onto@localhost/playground?host=" + quote(socket, safe=""))
         Path("source").mkdir()
         os.chdir("source")
         try:

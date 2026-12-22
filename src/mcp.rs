@@ -4,6 +4,8 @@
 //! Cedar checks, masking, rules and edit log as the CLI.
 
 use super::*;
+mod playground;
+pub(crate) use playground::Proposal;
 use rmcp::{
     ErrorData, RoleServer, ServerHandler,
     model::{
@@ -18,6 +20,7 @@ pub struct OntoMcp {
     pool: Store,
     user: String,
     purpose: String,
+    pub(crate) local_http: bool,
 }
 
 fn schema(v: Value) -> Arc<Map<String, Value>> {
@@ -42,11 +45,11 @@ async fn json_type(ob: &Object, field: &str) -> Result<Option<&'static str>> {
 impl OntoMcp {
     pub fn new(o: Ontology, pool: Store, user: &str, purpose: &str) -> Self {
         // Every agent edit and identifier read is attributed to the human and marked as agent-made.
-        Self { o: Arc::new(o), pool, user: format!("{user} via mcp"), purpose: purpose.into() }
+        Self { local_http: false, o: Arc::new(o), pool, user: format!("{user} via mcp"), purpose: purpose.into() }
     }
 
     pub fn shared(o: Arc<Ontology>, scope: Arc<security::Scope>) -> Self {
-        Self { o, user: scope.identity.subject.clone(), purpose: scope.identity.purpose.clone(), pool: Store::Shared(scope) }
+        Self { local_http: false, o, user: scope.identity.subject.clone(), purpose: scope.identity.purpose.clone(), pool: Store::Shared(scope) }
     }
 
     fn can(&self, action: &str, resource: EntityUid, justification: &str) -> Result<bool> {
@@ -125,6 +128,14 @@ impl OntoMcp {
                 props.insert("amount".into(), json!({"type":"integer","minimum":1,"description":"Refund amount in USD cents"}));
                 props.insert("currency".into(), json!({"type":"string","enum":["usd"]}));
             }
+            if self.local_http && self.eligible(a, &props)? {
+                tools.push(Tool::new(format!("preview_{name}"), "Validate a correction without saving. Supersedes the previous preview.",
+                    schema(json!({"type":"object","properties":props,"required":props.keys().collect::<Vec<_>>()})))
+                    .annotate(read_only.clone()));
+                tools.push(Tool::new(format!("confirm_{name}"), "Record a single previewed correction after explicit confirmation.",
+                    schema(json!({"type":"object","properties":{"preview_id":{"type":"string"}},"required":["preview_id"]})))
+                    .annotate(ToolAnnotations::new().read_only(false).destructive(true).open_world(false)));
+            }
             if self.o.security.is_some() {
                 props.insert("expected_version".into(), json!({"type":"string","format":"uuid","description":"Use onto/recordVersion from get. On conflict reread and reconsider."}));
                 if a.approval.is_some() {
@@ -137,7 +148,7 @@ impl OntoMcp {
             let required: Vec<_> = props.keys().cloned().collect();
             let rules = if a.approval.is_some() {
                 " Pending means awaiting review. Check approval_status. Only recorded means committed.".into()
-            } else if self.o.security.is_some() || a.rules.is_empty() { String::new() } else { format!(" Rules: {}.", a.rules.join("; ")) };
+            } else if self.local_http || self.o.security.is_some() || a.rules.is_empty() { String::new() } else { format!(" Rules: {}.", a.rules.join("; ")) };
             let description = if a.execute.is_some() {
                 "Refund a Stripe test charge. Pending awaits finance. Check approval_status. Only refunded confirms success. Escalate pending_reconciliation or requires_action to finance. Never retry with a new key.".into()
             } else {
@@ -202,11 +213,15 @@ impl OntoMcp {
                 let mut info = json!({ "on": a.on, "set": a.set });
                 if a.execute.is_some() { info["execute"] = json!("stripe_test_refund"); }
                 if a.approval.is_some() { info["may_return_pending"] = json!(true); }
-                if self.o.security.is_none() { info["rules"] = json!(a.rules); }
+                if !self.local_http && self.o.security.is_none() { info["rules"] = json!(a.rules); }
                 (format!("act_{name}"), info)
             })
             .collect();
-        Ok(json!({ "purpose": self.purpose, "objects": objects, "actions": actions }))
+        let mut result = json!({ "purpose": self.purpose, "objects": objects, "actions": actions });
+        if self.local_http {
+            result["edit_store"] = json!(if matches!(self.pool,Store::Local(_)) { "SQLite" } else { "PostgreSQL" });
+        }
+        Ok(result)
     }
 
     /// Tool dispatch, kept free of MCP types so tests can call it directly.

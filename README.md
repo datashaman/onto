@@ -52,7 +52,7 @@ onto query owner "SELECT * FROM streetstats"
 
 ### Explore a local project
 
-This walkthrough uses the v0.11.0 explorer.
+This walkthrough uses the v0.12.0 explorer.
 Start in an empty directory. The starter writes two synthetic CSVs, a linked
 ontology, policy tests and a `.gitignore`. It refuses to overwrite anything.
 
@@ -84,8 +84,9 @@ filtered list. **Clear** restores both listings.
 SELECT listing_id, price FROM listing ORDER BY listing_id LIMIT 2
 ```
 
-The browser only reads. **Agents with the same token can run every advertised
-action.** The starter has none. For an existing project, skip initialization.
+Bare `onto init` creates a read-only project. Try the [action playground](#preview-and-save-a-local-correction)
+to edit a synthetic listing. **Agents with the same token can run advertised
+actions directly, bypassing the browser confirmation step.** For an existing project, skip initialization.
 From the repository root try `ONTO_DIR=examples/listings onto serve --local listing-maintenance`.
 Choose a purpose explicitly when several exist. Discovery with `onto init ./data`
 still grants nothing. Review the grants and run `onto test` before serving.
@@ -117,6 +118,35 @@ Stop local serving before adding a security block. Follow the
 [deployment kit](deploy/README.md) and [security contract](docs/specs/security.md)
 to configure tenant keys, OAuth assignments, HTTPS and a separate PostgreSQL
 edit store. Local identities and edits do not migrate automatically.
+
+### Preview and save a local correction
+
+Use v0.12.0 in a new empty directory. The playground creates 12 synthetic
+listings, three agents and one permitted action. Your existing projects stay unchanged.
+
+```sh
+mkdir onto-playground && cd onto-playground
+unset ONTO_DIR DATABASE_URL
+onto init --playground
+onto test
+onto serve --local
+```
+
+1. Connect to the printed Explorer URL using the private token file. Open Listing **1** and select **CorrectPrice**.
+2. Enter `-1` and a reason, then choose **Preview**. The positive-price check fails. No edit is saved.
+3. Enter `125000` and preview again. Check the change from `120000` to `125000`, both rule results and your reason.
+4. Choose **Confirm price change** once. The receipt identifies the saved edit. Check the updated listing and use **Back** to return to the refreshed records.
+
+The CSV stores prices as text. The playground accepts decimal digits representing
+a whole number from 1 through 99999999. Onto stores corrections in the edit
+log and leaves the CSV untouched. Verify the receipt from the same directory
+with `onto history Listing 1`.
+
+A preview lasts five minutes in the current session. Changing the draft or
+starting another preview requires a new review. If the record changes, reread
+it and preview again. If a reply is lost, check history before repeating an
+edit. If a receipt is visible but the record failed to refresh, **Retry** only
+repeats the read.
 
 ### Walk through a refund offline
 
@@ -252,7 +282,8 @@ and run `onto query management "SELECT * FROM streetstats"`.
 
 ```
 onto demo
-onto init                                              # synthetic starter in an empty directory
+onto init                                              # read-only synthetic starter
+onto init --playground                                 # synthetic starter with price corrections
 onto init <directory> [Object=key ...]
 onto init postgres://alias --schema NAME [--table NAME ...]
 onto explain <purpose> <Object.field>
@@ -413,7 +444,7 @@ claude mcp add onto-listings \
   -- /path/to/onto/target/debug/onto mcp listing-maintenance
 ```
 
-With `listing-maintenance`, the agent can use these four tools:
+With `listing-maintenance` over stdio, the agent can use these four tools:
 
 | Tool | Example request |
 |---|---|
@@ -425,6 +456,13 @@ With `listing-maintenance`, the agent can use these four tools:
 The server enforces the same permissions and action rules as the CLI. Agent edits are logged as
 `<user> via mcp`. Tools carry MCP annotations (read-only vs destructive) so clients can decide
 what needs approval.
+
+Local HTTP also offers `preview_CorrectPrice` with the same inputs as
+`act_CorrectPrice` and `confirm_CorrectPrice` with only the returned
+`preview_id`. Each confirmation consumes one preview. These tools require
+ordinary read access to the key and every edited field. Actions requiring
+approval or provider execution stay outside the playground. See the
+[action contract](docs/specs/action-playground.md) for error handling.
 
 ## Review policy changes
 
@@ -446,7 +484,7 @@ Run `onto doctor` for offline checks of configuration, file access, required env
 
 ### Check pull requests
 
-The [GitHub Action](action.yml) uses a verified v0.11.0 Linux x86-64 archive. Once the release is published, obtain the reviewed release commit and archive SHA-256 independently of the candidate branch. In a consumer repository, set `ONTO_ACTION_COMMIT` to that full 40-character commit and `ONTO_ARCHIVE_SHA256` to the 64 lowercase hex digits for `onto-linux-x86_64.tar.gz`. Set `ONTO_CHECKOUT` to your trusted Onto checkout at that commit and render the [workflow template](examples/github/policy-review.yml).
+The [GitHub Action](action.yml) uses a verified v0.12.0 Linux x86-64 archive. Once the release is published, obtain the reviewed release commit and archive SHA-256 independently of the candidate branch. In a consumer repository, set `ONTO_ACTION_COMMIT` to that full 40-character commit and `ONTO_ARCHIVE_SHA256` to the 64 lowercase hex digits for `onto-linux-x86_64.tar.gz`. Set `ONTO_CHECKOUT` to your trusted Onto checkout at that commit and render the [workflow template](examples/github/policy-review.yml).
 
 ```sh
 mkdir -p .github/workflows
@@ -773,8 +811,11 @@ database name, even on another server.
 ## Limits
 
 Local projects trust the operator to choose the purpose and use `$USER` for attribution.
-Anyone who can launch the local CLI can select any configured purpose. Concurrent local edits to the
-same field can both succeed, with the later edit ID winning.
+Anyone who can launch the local CLI can select any configured purpose. Onto checks the record’s latest edit ID when appending a local correction.
+A competing edit during validation invalidates the write. Direct CLI and agent
+actions still operate on the latest record at validation time. Use preview and
+confirmation to detect intervening changes after review. Onto cannot lock an
+external source file or independent source database atomically with the edit log.
 
 Reads rebuild objects from their sources and re-read the matching edit history.
 Size shared workloads for the filtered rows to fit in memory.

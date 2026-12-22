@@ -54,7 +54,7 @@ def serve(binary, project, *purpose, **settings):
             assert token not in output and "private-555" not in output
 
 
-def exercise(binary, project):
+def exercise(binary, project, playground=False, **store):
     def cli(*args, fail=False, **settings):
         p = subprocess.run(
             [binary, *args],
@@ -115,6 +115,76 @@ def exercise(binary, project):
 
     def call(name, status=200, **args):
         return request("tools/call", dict(name=name, arguments=args), status, session=sid)
+
+    if playground:
+        cli("init", "--playground")
+        cli("test")
+        csv = project / "data/Listing.csv"
+        original = csv.read_bytes()
+
+        def preview(session, price="125000", reason="correction"):
+            args = dict(name="preview_CorrectPrice", arguments=dict(price=price, key="1", reason=reason))
+            return request("tools/call", args, session=session)["structuredContent"]
+
+        def confirm(session, proposal):
+            args = dict(name="confirm_CorrectPrice", arguments=dict(preview_id=proposal["preview_id"]))
+            return request("tools/call", args, session=session)["structuredContent"]["status"]
+
+        def history():
+            return json.loads(cli("history", "Listing", "1", **store))
+
+        with serve(binary, project, **store) as (url, token, output, _):
+            sid, other = request(), request()
+            for price in ("0", "-1", "1.5", "junk", "999999999999999999999999", "100000000"):
+                rejected = preview(sid, price)
+                assert rejected["status"] == "rejected" and "preview_id" not in rejected, rejected
+            assert rejected["checks"] == ["passed", "failed"]
+            assert preview(sid, reason="  ")["status"] == "rejected"
+            assert preview(sid, "120000")["status"] == "unchanged"
+            first = preview(sid)
+            assert first["changes"] == {"price": {"before": "120000", "after": "125000"}}, first
+            assert confirm(other, first) == "unavailable"
+            call("confirm_CorrectPrice", 403, preview_id=first["preview_id"], price="222")
+            preview(sid, "-1")
+            assert confirm(sid, first) == "unavailable" and not history()
+            stale = preview(sid)
+            csv.write_bytes(original.replace(b"120000", b"130000"))
+            assert confirm(sid, stale) == "conflict"
+            csv.write_bytes(original)
+            with ThreadPoolExecutor() as pool:
+                one = preview(sid)
+                assert sorted(pool.map(lambda _: confirm(sid, one), range(2))) == ["recorded", "unavailable"]
+                assert len(history()) == 1
+                left, right = preview(sid, "130000"), preview(other, "140000")
+                assert sorted(pool.map(confirm, [sid, other], [left, right])) == ["conflict", "recorded"]
+            assert len(history()) == 2
+            stale = preview(sid, "180000")
+            for value in ("155000", stale["changes"]["price"]["before"]):
+                cli("act", "local", "CorrectPrice", "1", json.dumps({"price": value}), "cli", **store)
+            assert confirm(sid, stale) == "conflict"
+            expired = preview(sid, "180000")
+            request(session=sid, verb="DELETE", status=204)
+            assert confirm(other, expired) == "unavailable"
+        with serve(binary, project, **store) as (url, token, _, _):
+            sid = request()
+            assert confirm(sid, expired) == "unavailable"
+            assert len(history()) == 4 and csv.read_bytes() == original
+        config = project / "ontology.yaml"
+        yaml = config.read_text()
+        for restricted in (
+            yaml.replace("Listing.price, ", ""),
+            yaml.replace("listing_id: {}", "listing_id: {tags: [identifier]}"),
+            yaml.replace("price: {}", "price: {tags: [identifier]}"),
+        ):
+            config.write_text(restricted)
+            with serve(binary, project, **store) as (url, token, output, _):
+                sid = request()
+                assert "act_CorrectPrice" in output and "preview_CorrectPrice" not in output
+                call("preview_CorrectPrice", 403, key="1", price="155000", reason="test")
+                call("confirm_CorrectPrice", 403, preview_id=expired["preview_id"])
+        assert len(history()) == 4
+        print("Playground validation, session binding, replay and competing edits passed")
+        return
 
     cli("init", fail=True, DATABASE_URL="invalid")
     assert not list(project.iterdir())
@@ -247,3 +317,5 @@ if __name__ == "__main__":
         project = Path(tmp) / "project with spaces"
         project.mkdir()
         exercise(Path(sys.argv[1]).resolve(), project)
+        with tempfile.TemporaryDirectory() as folder:
+            exercise(Path(sys.argv[1]).resolve(), Path(folder), playground=True)

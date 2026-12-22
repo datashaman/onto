@@ -1,0 +1,196 @@
+use super::*;
+use sha2::{Digest, Sha256};
+use std::time::{Duration, Instant};
+use uuid::Uuid;
+
+pub(crate) struct Proposal {
+    pub id: Uuid,
+    pub action: String,
+    created: Instant,
+    args: Map<String, Value>,
+    revision: i64,
+    source: [u8; 32],
+    changes: Value,
+}
+
+impl Proposal {
+    pub fn valid(&self) -> bool {
+        self.created.elapsed() < Duration::from_secs(300)
+    }
+}
+
+impl OntoMcp {
+    pub(super) fn eligible(&self, a: &Action, props: &Map<String, Value>) -> Result<bool> {
+        let ob = &self.o.objects[&a.on];
+        if a.execute.is_some()
+            || a.approval.is_some()
+            || a.set.is_empty()
+            || ob.sql.is_some()
+            || a.set.iter().any(|f| !props[f]["type"].is_string())
+        {
+            return Ok(false);
+        }
+        for f in a.set.iter().chain([&ob.key]) {
+            if !self.can("read", uid("Field", &format!("{}.{f}", a.on))?, "")? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    // Both passes validate a single materialized source record, including values masked by prior edits.
+    pub(crate) async fn propose(
+        &self,
+        action: &str,
+        args: &Map<String, Value>,
+        id: Uuid,
+        prior: Option<&Proposal>,
+    ) -> Result<(Value, Option<Proposal>)> {
+        let a = &self.o.actions[action];
+        let ob = &self.o.objects[&a.on];
+        let key = args["key"].as_str().ok_or("missing key")?;
+        let reason = args["reason"].as_str().ok_or("missing reason")?;
+        let reject = || (json!({"status":"rejected"}), None);
+        let conflict = || (json!({"status":"conflict"}), None);
+        if reason.trim().is_empty() {
+            return Ok(reject());
+        }
+        let revision = self.pool.revision(&a.on, key).await?;
+        if prior.is_some_and(|p| p.revision != revision) {
+            return Ok(conflict());
+        }
+        let ctx = new_ctx();
+        ob.register(&ctx, false, &[]).await?;
+        let Some(raw) = unique_row(ctx.table("src").await?, ob, key).await? else {
+            return Ok((json!({"status":"unavailable"}), None));
+        };
+        let mut digest = Sha256::new();
+        digest.update(raw.schema().to_string());
+        digest.update(json_rows(std::slice::from_ref(&raw))?);
+        let source: [u8; 32] = digest.finalize().into();
+        if prior.is_some_and(|p| p.source != source) {
+            return Ok(conflict());
+        }
+        let ctx = new_ctx();
+        ctx.register_batch("src", raw)?;
+        let df = overlay(&a.on, ob, ctx, self.pool.latest(&a.on).await?).await?;
+        let mut params = Map::new();
+        let mut changes = Map::new();
+        for field in &a.set {
+            let ty = df.schema().field_with_unqualified_name(field)?.data_type();
+            let v = &args[field];
+            let valid = if ty.is_string() {
+                v.is_string()
+            } else if ty.is_integer() {
+                v.is_i64() || v.is_u64()
+            } else if ty.is_numeric() {
+                v.is_number()
+            } else {
+                v.is_boolean()
+            };
+            if !valid {
+                return Ok(reject());
+            }
+            let text = v
+                .as_str()
+                .map(String::from)
+                .unwrap_or_else(|| v.to_string());
+            let Ok(typed) = ScalarValue::Utf8(Some(text)).cast_to(ty) else {
+                return Ok(reject());
+            };
+            if typed.is_null() {
+                return Ok(reject());
+            }
+            changes.insert(field.clone(), json!({"after":typed.to_string()}));
+            params.insert(field.clone(), v.clone());
+        }
+        let decision = validate(
+            &self.o,
+            Input::Fixture(df),
+            &self.user,
+            &self.purpose,
+            action,
+            key,
+            &params,
+            reason,
+        )
+        .await?;
+        let mut checks = vec!["passed"; a.rules.len()];
+        match decision {
+            Validation::Denied => Ok((json!({"status":"unavailable"}), None)),
+            Validation::Rejected(rule) => {
+                if let Some(i) = a.rules.iter().position(|r| *r == rule) {
+                    checks[i] = "failed";
+                    checks[i + 1..].fill("not evaluated");
+                }
+                Ok((json!({"status":"rejected","checks":checks}), None))
+            }
+            Validation::Accepted(before, after, _) => {
+                changes.retain(|field, v| {
+                    v["before"] = before[field].clone();
+                    v["after"] != v["before"]
+                });
+                if changes.is_empty() {
+                    return Ok((json!({"status":"unchanged"}), None));
+                }
+                let changes = Value::Object(changes);
+                if let Some(p) = prior {
+                    if !p.valid() || p.changes != changes {
+                        return Ok(conflict());
+                    }
+                    let edit = append_edit(
+                        &self.pool,
+                        &self.user,
+                        &self.purpose,
+                        action,
+                        &a.on,
+                        key,
+                        reason,
+                        revision,
+                        before,
+                        after,
+                    )
+                    .await?;
+                    return Ok(match edit {
+                        Some(n) => (json!({"status":"recorded","edit_id":n.to_string()}), None),
+                        None => conflict(),
+                    });
+                }
+                if self.pool.revision(&a.on, key).await? != revision {
+                    return Ok(conflict());
+                }
+                let result = json!({"status":"ready","preview_id":id.to_string(),"key":key,"reason":reason,"checks":checks,"changes":changes});
+                let proposal = Proposal {
+                    id,
+                    action: action.into(),
+                    created: Instant::now(),
+                    args: args.clone(),
+                    revision,
+                    source,
+                    changes,
+                };
+                Ok((result, Some(proposal)))
+            }
+        }
+    }
+
+    pub(crate) async fn confirm(&self, p: Proposal) -> Result<Value> {
+        Ok(self.propose(&p.action, &p.args, p.id, Some(&p)).await?.0)
+    }
+}
+
+#[test]
+fn preview_expires_after_five_minutes() {
+    let mut p = Proposal {
+        id: Uuid::new_v4(),
+        action: "Fix".into(),
+        created: Instant::now(),
+        args: Map::new(),
+        revision: 0,
+        source: [0; 32],
+        changes: Value::Null,
+    };
+    assert!(p.valid());
+    p.created -= Duration::from_secs(300);
+    assert!(!p.valid());
+}

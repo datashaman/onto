@@ -743,31 +743,47 @@ async fn get(o: &Ontology, pool: &Store, user: &str, purpose: &str, justificatio
 
 /// Run an action: check Cedar, the parameters and the rules, then append to the edit log.
 /// Returns the id of the new edit.
-// shortcut: local edits have no locking between reading `before` and inserting; two concurrent edits both succeed
-// and the later id wins. Add SELECT ... FOR UPDATE on a per-object row if that matters.
 #[allow(clippy::too_many_arguments)]
 async fn act(
     o: &Ontology, pool: &Store, user: &str, purpose: &str,
     action: &str, key: &str, params: &Map<String, Value>, reason: &str,
 ) -> Result<i64> {
+    let object = &o.actions.get(action).ok_or("unknown action")?.on;
+    let revision = pool.revision(object, key).await?;
     let (before, after) = match validate(o, Input::Store(pool), user, purpose, action, key, params, reason).await? {
         Validation::Denied => return Err(format!("{action} is not permitted for purpose {purpose:?}").into()),
         Validation::Rejected(rule) => return Err(format!("rule failed: {rule}").into()),
         Validation::Accepted(before, after, _) => (before, after),
     };
-    let a = &o.actions[action];
+    append_edit(pool, user, purpose, action, object, key, reason, revision, before, after).await?
+        .ok_or_else(|| "record changed, reread before editing".into())
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn append_edit(pool: &Store, user: &str, purpose: &str, action: &str, object: &str, key: &str,
+                     reason: &str, revision: i64, before: Map<String,Value>, after: Map<String,Value>) -> Result<Option<i64>> {
+    // Compare under the writer lock so an intervening edit (even a change back) invalidates validation.
     const INSERT: &str = "INSERT INTO edits (actor, purpose, reason, action, object, key, before, after)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id";
-    let id: i64 = match pool {
+        SELECT $1,$2,$3,$4,$5,$6,$7,$8 WHERE
+        (SELECT COALESCE(MAX(id),0) FROM edits WHERE object=$5 AND key=$6)=$9 RETURNING id";
+    let id: Option<i64> = match pool {
         Store::Shared(_) => return Err("shared edits require a version and retry key".into()),
-        Store::Postgres(p) => sqlx::query_scalar(INSERT).bind(user).bind(purpose).bind(reason).bind(action)
-            .bind(&a.on).bind(key).bind(Json(before)).bind(Json(after)).fetch_one(p).await?,
+        Store::Postgres(p) => {
+            let mut tx = p.begin().await?;
+            sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
+                .bind(format!("{object}:{key}")).execute(&mut *tx).await?;
+            let id = sqlx::query_scalar(INSERT).bind(user).bind(purpose).bind(reason).bind(action)
+                .bind(object).bind(key).bind(Json(before)).bind(Json(after)).bind(revision).fetch_optional(&mut *tx).await?;
+            tx.commit().await?;
+            id
+        }
         Store::Local(p) => sqlx::query_scalar(INSERT).bind(user).bind(purpose).bind(reason).bind(action)
-            .bind(&a.on).bind(key).bind(Json(before)).bind(Json(after)).fetch_one(p).await?,
+            .bind(object).bind(key).bind(Json(before)).bind(Json(after)).bind(revision).fetch_optional(p).await?,
     };
-    let object = vec![a.on.to_lowercase()];
+    let Some(id) = id else { return Ok(None) };
+    let object = vec![object.to_lowercase()];
     lineage::emit(lineage::event(&format!("{purpose}.{action}"), user, purpose, &object, &object, json!({ "editId": id }))).await;
-    Ok(id)
+    Ok(Some(id))
 }
 
 enum Input<'a> { Store(&'a Store), Fixture(DataFrame) }
@@ -886,7 +902,7 @@ async fn plan_rule(ctx: &SessionContext, rule: &str) -> Result<DataFrame> {
     Ok(df)
 }
 
-const USAGE: &str = "usage: onto diff <revision | --from FILE> [--json] [--check]\n       onto doctor [--connect]\n       onto serve [--local [purpose]]\n       onto approvals <list|unsettled>\n       onto approvals <show|approve|reject|reconcile|cancel> <approval-id>\n       onto audit <dataset> <tenant> <request-id-or-receipt-or-approval-id>\n       onto history <dataset> <tenant> <Object> <key>\n       onto demo [--interactive [--output FILE]]\n       onto inspect <dataset> <tenant> --output FILE\n       onto init\n       onto init <directory> [Object=key ...]\n       onto init postgres://alias --schema NAME [--table NAME ...]\n       onto test\n       onto explain <purpose> <Object.field>\n       onto history <Object> <key>\n       onto policies\n       onto query <purpose> <sql> [justification]\n       onto get <purpose> <Object> <key> [justification]\n       onto act <purpose> <Action> <key> <params-json> <reason>\n       onto mcp <purpose>";
+const USAGE: &str = "usage: onto diff <revision | --from FILE> [--json] [--check]\n       onto doctor [--connect]\n       onto serve [--local [purpose]]\n       onto approvals <list|unsettled>\n       onto approvals <show|approve|reject|reconcile|cancel> <approval-id>\n       onto audit <dataset> <tenant> <request-id-or-receipt-or-approval-id>\n       onto history <dataset> <tenant> <Object> <key>\n       onto demo [--interactive [--output FILE]]\n       onto inspect <dataset> <tenant> --output FILE\n       onto init [--playground]\n       onto init <directory> [Object=key ...]\n       onto init postgres://alias --schema NAME [--table NAME ...]\n       onto test\n       onto explain <purpose> <Object.field>\n       onto history <Object> <key>\n       onto policies\n       onto query <purpose> <sql> [justification]\n       onto get <purpose> <Object> <key> [justification]\n       onto act <purpose> <Action> <key> <params-json> <reason>\n       onto mcp <purpose>";
 
 #[tokio::main]
 async fn main() -> Result<()> {
@@ -916,7 +932,7 @@ async fn main() -> Result<()> {
     if let Ok(dir) = std::env::var("ONTO_DIR") {
         std::env::set_current_dir(dir)?;
     }
-    if argv == ["init"] { return discover::starter(); }
+    if argv == ["init"] || argv == ["init", "--playground"] { return discover::starter(argv.len() == 2); }
     if let ["init", dir, keys @ ..] = argv.as_slice() {
         return discover::init(dir, keys).await;
     }

@@ -55,6 +55,7 @@ function button(parent, label, click) {
 }
 
 function clearRead() {
+  clearTimeout(expiry);
   attempt++;
   for (const id of ["result","status","notice","range"]) text(id, "");
   el("pager").hidden = el("retry").hidden = true;
@@ -77,6 +78,11 @@ async function read(tool, args, display) {
   } catch (error) {
     if (current !== attempt) return;
     clearRead();
+    if (error instanceof TypeError && el("receipt").textContent) {
+      text("notice","Could not refresh. Check the server and retry the read.");
+      el("retry").hidden = false;
+      return;
+    }
     if (error instanceof TypeError || error.message.startsWith("Access refused")) return failure(error);
     text("notice", error.message);
     el("retry").hidden = !["records","detail"].includes(view.mode);
@@ -168,6 +174,153 @@ function browse() {
   });
 }
 
+let editable = [], expiry;
+
+function playground(row) {
+  const {name, key} = view;
+  const actions = editable.filter(a => a.on === name);
+  if (!actions.length) return;
+  const panel = add("result","section","");
+  panel.id = "playground";
+  add(panel,"h2","Actions");
+  const choices = add(panel,"div","");
+  for (const action of actions) {
+    const open = button(choices,action.name,() => {
+      choices.hidden = true;
+      text("receipt","");
+      const form = add(panel,"form","");
+      form.autocomplete = "off";
+      add(form,"h3",action.name + " · " + name + " " + key);
+      const inputs = action.set.map(field => {
+        const type = action.properties[field].type;
+        const label = add(form,"label","New " + field + " (" + type + ")");
+        const input = add(label,type === "boolean" ? "select" : "input","");
+        if (type === "boolean") {
+          for (const v of ["","true","false"]) input.add(new Option(v,v));
+        }
+        if (Object.hasOwn(row,field)) input.value = String(row[field]);
+        input.required = true;
+        return {field,type,input};
+      });
+      const reason = add(add(form,"label","Reason for this change"),"input","");
+      reason.required = true;
+      const submit = add(form,"button","Preview");
+      submit.className = "primary";
+      const cancel = button(form,"Cancel",() => {
+        invalidate();
+        panel.removeChild(form);
+        review.remove();
+        choices.hidden = false;
+        open.focus();
+      });
+      const review = add(panel,"div","");
+      review.id = "review";
+      review.setAttribute("role","status");
+      function invalidate() {
+        clearTimeout(expiry);
+        attempt++;
+        review.replaceChildren();
+        submit.disabled = false;
+      }
+      form.oninput = invalidate;
+      inputs[0].input.focus();
+      form.onsubmit = async event => {
+        event.preventDefault();
+        invalidate();
+        const current = attempt;
+        if (!reason.value.trim()) {
+          review.textContent = "Enter a reason for this change.";
+          return;
+        }
+        const args = Object.create(null);
+        args.key = key;
+        args.reason = reason.value;
+        for (const {field,type,input} of inputs) {
+          const value = input.value;
+          if (type === "string") args[field] = value;
+          else if (type === "boolean") args[field] = value === "true";
+          else {
+            const n = Number(value);
+            if (!Number.isFinite(n) || String(n) !== value ||
+                (type === "integer" || Number.isInteger(n)) && !Number.isSafeInteger(n)) {
+              review.textContent = "Enter an exact " + type + " for " + field + " without extra zeros or rounding.";
+              return;
+            }
+            args[field] = n;
+          }
+        }
+        submit.disabled = true;
+        review.textContent = "Checking proposal…";
+        const started = Date.now();
+        let preview;
+        try {
+          preview = JSON.parse(await call("preview_" + action.name,args));
+        } catch (error) {
+          if (current === attempt) { invalidate(); failure(error); }
+          return;
+        }
+        if (current !== attempt) return;
+        submit.disabled = false;
+        review.replaceChildren();
+        for (const [i,state] of (preview.checks || []).entries()) {
+          add(review,"span","Rule " + (i+1) + " · " + state).className = state === "failed" ? "failed" : "";
+        }
+        if (preview.status !== "ready") {
+          add(review,"p",preview.status === "unchanged" ? "These values are already saved." :
+            preview.status === "rejected" ? "Check the proposed values. Nothing was saved." : "Action unavailable.");
+          return;
+        }
+        add(review,"h3",name + " " + preview.key);
+        const table = add(review,"table","");
+        const header = table.createTHead().insertRow();
+        for (const label of ["Field","Before","After"]) add(header,"th",label);
+        for (const [field,change] of Object.entries(preview.changes)) {
+          const tr = table.insertRow();
+          for (const v of [field,change.before,change.after]) tr.insertCell().textContent = v ?? "NULL";
+        }
+        add(review,"p","Reason · " + preview.reason);
+        add(review,"p","This saves an Onto edit. The original source stays unchanged.");
+        const expire = () => { invalidate(); review.textContent = "Preview expired. Preview again."; };
+        const deadline = started + 300000;
+        expiry = setTimeout(expire,Math.max(0,deadline-Date.now()));
+        const confirm = button(review,"Confirm " + action.set.join(", ") + " change", async () => {
+          if (current !== attempt || confirm.disabled) return;
+          if (Date.now() >= deadline) return expire();
+          clearTimeout(expiry);
+          confirm.disabled = submit.disabled = cancel.disabled = reason.disabled = true;
+          for (const {input} of inputs) input.disabled = true;
+          review.textContent = "Saving…";
+          el("layout").inert = true;
+          let receipt;
+          try {
+            receipt = JSON.parse(await call("confirm_" + action.name,{preview_id:preview.preview_id}));
+          } catch (error) {
+            if (current !== attempt) return;
+            if (error.message.startsWith("Access refused")) {
+              reset();
+              text("status","Access refused. Check history before repeating the change.");
+              return;
+            }
+          }
+          finally { el("layout").inert = false; }
+          if (current !== attempt) return;
+          if (receipt?.status === "recorded") {
+            text("receipt","Edit " + receipt.edit_id + " recorded in Onto. The source is unchanged.");
+            render();
+          } else if (receipt?.status === "conflict") {
+            render();
+            text("receipt","Record changed. Review the latest values and preview again.");
+          } else {
+            const message = "Outcome unknown. Check onto history " + name + " " + key + " before trying again.";
+            review.textContent = message;
+          }
+        });
+        confirm.className = "primary";
+      };
+    });
+  }
+}
+
 function detail(data) {
   // Preserve numeric IDs verbatim. Older browsers cannot recover an unsafe integer.
   const row = JSON.parse(data, (_, v, context) => typeof v === "number" ? context?.source ?? v : v);
@@ -196,12 +349,14 @@ function detail(data) {
       el("reason").focus();
     }).id = "link-" + link;
   }
+  if (view.mode === "detail") playground(row);
   const raw = add("result","details","");
   add(raw,"summary","View JSON");
   add(raw,"pre",data);
 }
 
 function go(name, mode = "records", key) {
+  text("receipt","");
   if (view) {
     view.focus = document.activeElement.id;
     trail.push(view);
@@ -252,7 +407,7 @@ function render() {
   document.getElementById(view.focus)?.focus();
 }
 
-el("back").onclick = () => { view = trail.pop(); render(); };
+el("back").onclick = () => { text("receipt",""); view = trail.pop(); render(); };
 el("retry").onclick = render;
 object.onchange = () => go(object.value);
 for (const mode of ["records","get","query","graph"]) el(mode).onclick = () => go(object.value,mode);
@@ -342,8 +497,15 @@ function show(description, tools) {
   for (const name of names) object.add(new Option(name, name));
   el("why").hidden = !Object.values(catalog).some(o => Object.values(o.fields).includes("needs justification"));
   const actions = tools.filter(t => t.name.startsWith("act_"));
-  text("access", actions.length ? "This page is read-only. Agents using this token can run the actions below." :
-    "Read-only access for this page and connected agents.");
+  const toolsByName = new Map(tools.map(tool => [tool.name,tool]));
+  editable = actions.flatMap(tool => {
+    const name = tool.name.slice(4);
+    const preview = toolsByName.get("preview_" + name);
+    if (!preview || !toolsByName.has("confirm_" + name)) return [];
+    return [{name, ...description.actions[tool.name], properties:preview.inputSchema.properties}];
+  });
+  text("access", description.edit_store + " · " + (editable.length ? "Preview and confirm edits on eligible records." :
+    "Read-only browser.") + (actions.length ? " Agents can run the actions below directly." : " Agents have read-only access."));
   el("actions").hidden = !actions.length;
   if (actions.length) add("actions", "h2", "Agent actions");
   for (const tool of actions) add("actions", "p", tool.name + " · Required inputs: " + tool.inputSchema.required.join(", "));
@@ -369,6 +531,9 @@ function reset(forget = true) {
   }
   clearRead();
   token = session = catalog = view = null;
+  editable = [];
+  el("layout").inert = false;
+  text("receipt","");
   trail.length = 0;
   el("criteria").reset();
   el("field").length = 1;

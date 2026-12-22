@@ -11,10 +11,10 @@ import tempfile
 from local import ROOT, serve
 
 
-def check(project, purpose, **settings):
+def check(project, purpose, scenario=None, **settings):
     with serve(binary, project, purpose, **settings) as (url, token, _, _):
         subprocess.run(
-            ["node", ROOT / "tests/explorer.cjs", "limited" if settings else purpose, url],
+            ["node", ROOT / "tests/explorer.cjs", scenario or ("limited" if settings else purpose), url],
             input=token, text=True, check=True, timeout=60, env=os.environ,
         )
 
@@ -22,6 +22,14 @@ def check(project, purpose, **settings):
 binary = Path(sys.argv[1]).resolve()
 with tempfile.TemporaryDirectory() as tmp:
     project = Path(tmp)
+    editable = project / "editable"
+    editable.mkdir()
+    env = {"PATH": os.environ["PATH"]}
+    subprocess.run([binary, "init", "--playground"], cwd=editable, env=env, check=True)
+    check(editable, "local", "playground")
+    history = subprocess.check_output([binary, "history", "Listing", "1"], cwd=editable, env=env)
+    assert len(json.loads(history)) == 2
+    shutil.rmtree(editable)
     subprocess.run([binary, "init"], cwd=project, env={"PATH": os.environ["PATH"]}, check=True)
     check(project, "local")
     check(project, "local", ONTO_MAX_RESULT_ROWS="1")
