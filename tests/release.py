@@ -341,6 +341,7 @@ purposes:
 
 def spreadsheets(**store):
     import zipfile
+    from copy import deepcopy
     from xml.etree import ElementTree as ET
 
     source = ROOT / "tests/operations.xlsx"
@@ -365,6 +366,32 @@ def spreadsheets(**store):
                             cell.set("r", cell.get("r")[0] + str(i))
                     data = ET.tostring(root)
                 dst.writestr(entry, data)
+
+    def spaced(rows):
+        rows[0][0].find(".//{*}t").text = "User  Story"
+        rows[0][1].find(".//{*}t").text = "Buyer Name"
+
+    change(spaced)
+    args = ("init", path.name, "--sheet", "orders")
+    error = cli(*args, fail=True)
+    assert "orders=User_Story" in error and "orders=amount" in error and "permanent" in error
+    assert not config.exists() and not Path("onto.tests.yaml").exists()
+    assert "column 1 maps to User_Story" in cli(*args, "orders=User_Story")
+    assert "Buyer_Name" in config.read_text()
+    config.write_text(config.read_text().replace("reads: []", "reads: [orders.User_Story]"))
+    assert "001" in cli("query", "local", 'SELECT "User_Story" FROM orders')
+    config.unlink()
+    Path("onto.tests.yaml").unlink()
+
+    def collision(rows):
+        spaced(rows)
+        rows[0][1].find(".//{*}t").text = "user_story"
+
+    change(collision)
+    assert "duplicates" in cli(*args, fail=True)
+    change(lambda rows: rows.append(deepcopy(rows[1])))
+    assert "distinct value per row" in cli(*args, fail=True)
+    shutil.copyfile(source, path)
 
     for args in [("--sheet", "private"), ("--sheet", "orders", "--sheet", "missing"), ("orders=buyer_id",)]:
         cli("init", "./operations.xlsx", *args, fail=True)
@@ -434,7 +461,7 @@ def spreadsheets(**store):
     baseline = cli("snapshot", "create").strip()
     cli("act", "local", "Correct", "001", '{"amount":125}', "verified")
     assert path.read_bytes() == source.read_bytes()
-    change(lambda rows: rows.append(rows[1]))
+    change(lambda rows: rows.append(deepcopy(rows[1])))
     cli("get", "local", "orders", "001", fail=True)
     cli("snapshot", "create", fail=True)
     change(lambda rows: rows.remove(rows[1]))

@@ -62,7 +62,7 @@ pub struct Table {
 }
 
 impl Table {
-    pub fn parse(rows: Vec<Vec<Cell>>) -> Result<Self> {
+    pub fn parse(rows: Vec<Vec<Cell>>, discovery: Option<&str>) -> Result<Self> {
         let mut iter = rows.into_iter();
         let mut header = iter.next().ok_or("missing header")?;
         while matches!(header.last(), Some(Cell::Blank)) {
@@ -77,8 +77,28 @@ impl Table {
             let Cell::Literal(DataType::Utf8, name) = h else {
                 return Err("expected contiguous literal text headers".into());
             };
-            if !plain(&name) || !names.insert(name.to_lowercase()) {
-                return Err("rename headers to unique plain names".into());
+            let name = if plain(&name) {
+                name
+            } else {
+                let field = name.split_whitespace().collect::<Vec<_>>().join("_");
+                if !plain(&field) {
+                    return Err(format!(
+                        "column {} needs a text header using letters, digits, spaces, _ or -",
+                        i + 1
+                    )
+                    .into());
+                }
+                if let Some(sheet) = discovery {
+                    println!("{sheet}: column {} maps to {field}", i + 1);
+                }
+                field
+            };
+            if !names.insert(name.to_ascii_lowercase()) {
+                return Err(format!(
+                    "column {} duplicates another header after normalization. Rename one of them",
+                    i + 1
+                )
+                .into());
             }
             columns.insert(name, i);
         }
@@ -145,15 +165,24 @@ impl Table {
                 Err(reason) => eprintln!("Skipped {name}.{field}: {reason}"),
             }
         }
-        println!("{name}: verified candidates {candidates:?}");
+        if candidates.is_empty() {
+            return Err(
+                "no unique, nonblank text or integer column. Add a permanent id column with a distinct value per row"
+                    .into(),
+            );
+        }
         let mut ids = candidates.iter().copied().filter(|f| f.to_lowercase().ends_with("_id"));
         let selected = key
             .or_else(|| candidates.iter().copied().find(|f| f.eq_ignore_ascii_case("id")))
             .or_else(|| ids.next().filter(|_| ids.next().is_none()));
         data.key = selected
             .filter(|f| candidates.contains(f))
-            .ok_or_else(|| format!("retry with {name}=<verified key>"))?
+            .ok_or_else(|| {
+                let choices = candidates.iter().map(|f| format!("{name}={f}")).collect::<Vec<_>>().join(" or ");
+                format!("choose a permanent key. Retry with {choices}. These columns are unique now. If their values can change, add a stable id column")
+            })?
             .into();
+        println!("{name}: verified candidates {candidates:?}");
         println!("{name}: selected key {}", data.key);
         Ok(data)
     }

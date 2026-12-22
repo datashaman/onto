@@ -341,7 +341,11 @@ unavailable for projects with REST sources. See the [customer join walkthrough](
 
 Start in an empty local project. Use one table per visible worksheet with
 unique text headers starting at A1. Use letters, digits, underscores and
-hyphens for tab and column names. Hidden rows and columns and rows hidden
+hyphens for tab names. Excel and Google Sheets headers can also contain spaces.
+Onto trims surrounding whitespace and replaces each internal run of whitespace
+with one underscore. For example, `User Story` becomes `User_Story`. Use this
+name in YAML, key overrides and queries. Headers must remain unique ignoring
+case after normalization. Hidden rows and columns and rows hidden
 by filters still count. Only grants control what an agent can read.
 
 For Excel, close the workbook and place it inside the project. To try the
@@ -415,7 +419,11 @@ By default discovery inspects every visible grid. Repeat `--sheet` to limit it.
 For example, `onto init ./operations.xlsx --sheet orders orders=id` selects one
 tab and verifies the key across all records. A unique `id` takes precedence
 over a single eligible `*_id`. Otherwise specify the key explicitly. Check that
-it will never change or be reused. Sorting rows and moving named columns is safe.
+it will never change or be reused. If Onto asks for a key, append one of
+the listed choices to the discovery command, for example
+`onto init sheets://sales Sheet1=Story_Code`. A priority or title may be unique
+today and change later. Add a permanent ID if no listed field is stable.
+Sorting rows and moving named columns is safe.
 A duplicate, blank or incompatible key blocks the read.
 
 In Author, review the proposed types and identifier tags. Link `orders.buyer_id`

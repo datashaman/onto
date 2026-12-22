@@ -90,17 +90,19 @@ pub async fn discover(input: &str, mut args: &[&str]) -> Result<BTreeMap<String,
     eprintln!("Hidden rows and columns are included. Confirm permanent keys before enabling corrections.");
     let mut data = BTreeMap::new();
     let selection = Selection { tabs: tabs.clone(), discovery: true };
-    for tab in read(Path::new("."), &base, selection).await? {
+    let worksheets = read(Path::new("."), &base, selection).await?;
+    let single = worksheets.len() == 1;
+    for tab in worksheets {
         let name = tab.name;
         let key = overrides.remove(name.as_str());
-        let result = tab.rows.and_then(Table::parse).and_then(|t| t.inspect(&name, tab.source, key));
+        let result = tab.rows.and_then(|rows| Table::parse(rows, Some(&name))).and_then(|t| t.inspect(&name, tab.source, key));
         match result {
             Ok(d) => {
                 if data.insert(name, d).is_some() {
                     return Err("duplicate worksheet".into());
                 }
             }
-            Err(e) if !tabs.is_empty() || key.is_some() => {
+            Err(e) if single || !tabs.is_empty() || key.is_some() => {
                 return Err(format!("{name}: {e}").into());
             }
             Err(e) => eprintln!("Skipped {name}: {e}"),
@@ -130,7 +132,7 @@ pub async fn batches<'a>(
         let root = group[0].1.snapshot_root.as_deref().unwrap_or(dir);
         let mut tables = BTreeMap::new();
         for tab in read(root, base, Selection { tabs, discovery: false }).await? {
-            if tables.insert(tab.source, Table::parse(tab.rows?)?).is_some() {
+            if tables.insert(tab.source, Table::parse(tab.rows?, None)?).is_some() {
                 return Err("ambiguous worksheet".into());
             }
         }

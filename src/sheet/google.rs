@@ -265,7 +265,7 @@ mod tests {
         let wanted = select(&doc, "doc", &selection)?;
         let tab = decode(&doc, "doc", "sales", wanted.clone())?.remove(0);
         assert_eq!(tab.source, "sheets://sales/0");
-        let t = Table::parse(tab.rows?)?;
+        let t = Table::parse(tab.rows?, None)?;
         let ob: Object = serde_norway::from_str("key: id\nproperties: {id: {type: text}, amount: {type: integer}}")?;
         let b = t.batch(&ob)?;
         assert_eq!(b.num_rows(), 2);
