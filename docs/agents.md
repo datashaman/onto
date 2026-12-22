@@ -60,6 +60,25 @@ Review the returned values and use the named action’s existing confirmation to
 with the single-use `preview_id`. Historical reads never invoke an action.
 The full event stream and operator history remain CLI-only.
 
+### Source reconciliation tools
+
+Authenticated local HTTP clients can [review source changes](usage.md#review-source-changes)
+after tracking starts. The CLI only lists differences.
+
+1. Call `conflicts` with no arguments or with both `object` and `key`. Each page
+   has up to ten visible items. Pass `next` as a decimal string in `offset`.
+   Proceed only when `status` is `current`. A null `baseline` means unknown.
+2. Send the item's `object`, `key`, `field` and `snapshot` to `reconcile_preview`
+   with an offered `action`, a nonblank `reason` and a `decision` of `keep`,
+   `accept` or `replace`. Only replace takes `value`, a string to preserve exact
+   decimals and leading zeroes. An empty action list means read-only.
+3. Review the result and ask for explicit confirmation. Call `reconcile_confirm`
+   with only `preview_id` in the same session within five minutes. Use
+   `cancel_preview` when discarding a draft. Starting another preview supersedes
+   the previous one, including action and undo previews.
+4. Save the `recorded` receipt. After a conflict, list again and reconsider.
+   After a lost reply, have the operator check history before trying again.
+
 ## Connect a local HTTP client
 
 To connect an agent, run the printed `export ONTO_LOCAL_TOKEN` command in a

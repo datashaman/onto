@@ -10,7 +10,11 @@ pub const SCHEMA: &str =
  seq BIGINT PRIMARY KEY, cursor TEXT UNIQUE NOT NULL, ts TEXT NOT NULL,
  project TEXT NOT NULL, kind TEXT NOT NULL, manifest TEXT NOT NULL,
  cut BIGINT NOT NULL, covered BOOLEAN NOT NULL, edit BIGINT UNIQUE REFERENCES edits(id),
- undo TEXT REFERENCES onto_versions(cursor))";
+ undo TEXT REFERENCES onto_versions(cursor));
+ CREATE TABLE IF NOT EXISTS onto_decisions(
+ version TEXT PRIMARY KEY REFERENCES onto_versions(cursor), original BIGINT NOT NULL REFERENCES edits(id),
+ field TEXT NOT NULL, action TEXT NOT NULL, evidence TEXT NOT NULL);
+ CREATE INDEX IF NOT EXISTS decisions_original ON onto_decisions(original,field)";
 pub fn hash(data: &[u8]) -> String {
     hex(&Sha256::digest(data))
 }
@@ -63,6 +67,7 @@ struct Edit<'a> {
     before: Map<String, Value>,
     after: Map<String, Value>,
     undo: Option<&'a str>,
+    decision: Option<reconcile::Decision>,
 }
 #[derive(Debug)]
 pub struct Receipt {
@@ -113,6 +118,7 @@ pub async fn append_edit(
             before,
             after,
             undo,
+            decision: None,
         }),
     )
     .await?;
@@ -152,7 +158,8 @@ async fn publish(o: &Ontology, db: &Store, edit: Option<Edit<'_>>) -> Result<Opt
                     .fetch_one(&mut *tx)
                     .await?;
                 let baseline = manifest(&source);
-                let retired: String = sqlx::query_scalar("SELECT retired FROM onto_store")
+                let retired: String = sqlx::query_scalar("SELECT retired FROM onto_store WHERE identity_id=$1")
+                    .bind(&identity)
                     .fetch_one(&mut *tx)
                     .await?;
                 if retired_keys(&retired)?.contains(&hash(format!("{}:{}", e.object, e.key).as_bytes())) {
@@ -162,11 +169,11 @@ async fn publish(o: &Ontology, db: &Store, edit: Option<Edit<'_>>) -> Result<Opt
                     && max == cut
                     && project().is_ok_and(|p| p == identity)
                     && baseline.and_then(|m| m.matches(o)).unwrap_or(false);
-                if !valid && e.undo.is_some() {
+                if !valid && (e.undo.is_some() || e.decision.is_some()) {
                     return Ok(None);
                 }
                 if e.undo.is_some() {
-                    const TARGET: &str = "SELECT cursor FROM onto_versions WHERE edit=$1
+                    const TARGET: &str = "SELECT cursor FROM onto_versions WHERE edit=$1 AND kind='edit'
                         AND seq>(SELECT MAX(seq) FROM onto_versions WHERE kind='snapshot')";
                     let target: Option<String> = sqlx::query_scalar(TARGET)
                         .bind(e.revision)
@@ -178,24 +185,44 @@ async fn publish(o: &Ontology, db: &Store, edit: Option<Edit<'_>>) -> Result<Opt
                 }
                 kind = if covered && !valid { "gap" } else { "edit" };
                 covered = valid;
-            } else if e.undo.is_some() {
+                if let Some(d) = &e.decision {
+                    // Keep has no edit ID. Serialize it with other reviews and snapshots too.
+                    let stale: bool = sqlx::query_scalar(
+                        "SELECT EXISTS(
+                      SELECT 1 FROM onto_versions v LEFT JOIN onto_decisions d ON d.version=v.cursor
+                      LEFT JOIN edits e ON e.id=COALESCE(v.edit,d.original) WHERE v.seq>$1
+                      AND (v.kind='snapshot' OR (e.object=$2 AND e.key=$3)))",
+                    )
+                    .bind(d.seq)
+                    .bind(e.object)
+                    .bind(e.key)
+                    .fetch_one(&mut *tx)
+                    .await?;
+                    if stale {
+                        return Ok(None);
+                    }
+                    kind = d.kind;
+                }
+            } else if e.undo.is_some() || e.decision.is_some() {
                 return Ok(None);
             }
-            id = sqlx::query_scalar(INSERT)
-                .bind(e.user)
-                .bind(e.purpose)
-                .bind(e.reason)
-                .bind(e.action)
-                .bind(e.object)
-                .bind(e.key)
-                .bind(Json(&e.before))
-                .bind(Json(&e.after))
-                .bind(e.revision)
-                .fetch_optional(&mut *tx)
-                .await?;
-            let Some(n) = id else { return Ok(None) };
-            cut = n;
-            undo = e.undo;
+            if kind != "keep" {
+                id = sqlx::query_scalar(INSERT)
+                    .bind(e.user)
+                    .bind(e.purpose)
+                    .bind(e.reason)
+                    .bind(e.action)
+                    .bind(e.object)
+                    .bind(e.key)
+                    .bind(Json(&e.before))
+                    .bind(Json(&e.after))
+                    .bind(e.revision)
+                    .fetch_optional(&mut *tx)
+                    .await?;
+                let Some(n) = id else { return Ok(None) };
+                cut = n;
+                undo = e.undo;
+            }
         } else {
             if tracked && project()? != identity {
                 return Err("project or edit store mismatch".into());
@@ -230,6 +257,18 @@ async fn publish(o: &Ontology, db: &Store, edit: Option<Edit<'_>>) -> Result<Opt
                 .bind(covered)
                 .bind(id)
                 .bind(undo)
+                .execute(&mut *tx)
+                .await?;
+        }
+        if let Some(e) = &edit
+            && let Some(d) = &e.decision
+        {
+            sqlx::query("INSERT INTO onto_decisions(version,original,field,action,evidence) VALUES ($1,$2,$3,$4,$5)")
+                .bind(&cursor)
+                .bind(d.original)
+                .bind(&d.field)
+                .bind(e.action)
+                .bind(d.evidence.to_string())
                 .execute(&mut *tx)
                 .await?;
         }
@@ -286,7 +325,9 @@ async fn events(db: &Store, after: Option<&str>, follow: bool, list: bool) -> Re
         type Entry = (i64, String, String, String, bool, Option<String>, Option<String>);
         let page: Vec<Entry> = rows!(
             db,
-            "SELECT v.seq,v.cursor,v.ts,v.kind,v.covered,e.object,e.action FROM onto_versions v LEFT JOIN edits e ON e.id=v.edit WHERE v.seq>$1 AND v.seq<=$2 AND v.project=$3 ORDER BY v.seq LIMIT 64",
+            "SELECT v.seq,v.cursor,v.ts,v.kind,v.covered,e.object,COALESCE(d.action,e.action)
+            FROM onto_versions v LEFT JOIN onto_decisions d ON d.version=v.cursor
+            LEFT JOIN edits e ON e.id=COALESCE(v.edit,d.original) WHERE v.seq>$1 AND v.seq<=$2 AND v.project=$3 ORDER BY v.seq LIMIT 64",
             last,
             end,
             &identity
@@ -323,6 +364,21 @@ async fn events(db: &Store, after: Option<&str>, follow: bool, list: bool) -> Re
 
 pub async fn cli(o: &Ontology, user: &str, args: &[&str]) -> Result<bool> {
     match args {
+        ["conflicts", purpose] | ["conflicts", purpose, _, _] => {
+            let db = storage::open().await?;
+            let reader = Reader {
+                o,
+                db: &db,
+                user,
+                purpose,
+                obj: args.get(2).copied().unwrap_or(""),
+                key: args.get(3).copied().unwrap_or(""),
+            };
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&reader.conflicts(0, usize::MAX).await?)?
+            );
+        }
         ["changes", purpose, obj, key, "--from", from, "--to", to]
         | ["changes", purpose, obj, key, "--from", from, "--to", to, "--impact"] => {
             let db = storage::open().await?;
@@ -387,7 +443,9 @@ pub async fn cli(o: &Ontology, user: &str, args: &[&str]) -> Result<bool> {
 
 mod capture;
 mod read;
+mod reconcile;
 pub use read::Reader;
+pub use reconcile::{Guard, merge_history};
 
 pub async fn tracked(db: &Store) -> Result<bool> {
     let r: Vec<(String,)> = rows!(db, "SELECT project FROM onto_versions LIMIT 1");
@@ -406,7 +464,7 @@ pub async fn undo_target(
     let mut row: Vec<Target> = rows!(
         db,
         "SELECT e.action,e.before,v.manifest FROM edits e JOIN onto_versions v ON e.id=v.edit
-         WHERE e.id=$1 AND v.cursor=$2 AND v.covered AND v.project=$3
+         WHERE e.id=$1 AND v.cursor=$2 AND v.kind='edit' AND v.covered AND v.project=$3
          AND v.seq>(SELECT MAX(seq) FROM onto_versions WHERE kind='snapshot')
          AND (SELECT covered FROM onto_versions ORDER BY seq DESC LIMIT 1)",
         rev,

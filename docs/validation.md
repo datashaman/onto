@@ -74,3 +74,12 @@ under `.onto/versions`, including the manifest and identity, excluding SQLite.
 After one correction the median of 11 separate `onto get local Listing 1 --at`
 processes was 35.3 ms including startup. A restored copy reproduced the baseline.
 These measurements cover only the small local fixture.
+
+## Source reconciliation
+
+Run the local and PostgreSQL suites above for the [reconciliation gates](specs/source-reconciliation.md#release-gates).
+They exercise competing decisions, stale previews, filtered pagination, matching
+and unknown baselines, and release of a nullable field from a multi-field edit.
+Check the operator history and resume the feed at the reviewed snapshot. The
+explorer suite covers keyboard confirmation, draft invalidation, lost replies
+and retrying only the read at desktop and narrow widths.

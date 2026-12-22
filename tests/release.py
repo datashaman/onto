@@ -330,6 +330,10 @@ def postgres():
         with tempfile.TemporaryDirectory() as project:
             exercise(BINARY, Path(project), temporal=True,
                      DATABASE_URL="postgres://onto@localhost/temporal?host=" + quote(socket, safe=""))
+        subprocess.run(["createdb", "-h", socket, "-U", "onto", "reconcile"], check=True)
+        with tempfile.TemporaryDirectory() as project:
+            exercise(BINARY, Path(project), reconcile=True,
+                     DATABASE_URL="postgres://onto@localhost/reconcile?host=" + quote(socket, safe=""))
         Path("source").mkdir()
         os.chdir("source")
         try:

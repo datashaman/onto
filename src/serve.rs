@@ -381,7 +381,7 @@ impl Service {
             }
             let params = &rpc["params"];
             let mut generation = Uuid::nil();
-            if shared.is_none() && method == "tools/call" && params["name"].as_str().is_some_and(|n| n.starts_with("preview_") || n == "undo_preview") {
+            if shared.is_none() && method == "tools/call" && params["name"].as_str().is_some_and(|n| n.starts_with("preview_") || matches!(n, "undo_preview" | "reconcile_preview" | "cancel_preview")) {
                 let mut sessions = self.sessions.lock().unwrap();
                 let state = sessions.get_mut(sid.as_deref().ok_or(Status::FORBIDDEN)?).ok_or(Status::FORBIDDEN)?;
                 state.proposal = None;
@@ -406,7 +406,7 @@ impl Service {
             let success = |result: Value| reply(Status::OK, json!({"jsonrpc":"2.0","id":id,"result":result}));
             let name = params["name"].as_str().unwrap_or_default();
             let read = method == "tools/list" || (method == "tools/call"
-                && (matches!(name, "query" | "get" | "describe" | "timeline" | "changes" | "impact" | "get_at" | "undo_preview") || name.starts_with("preview_")));
+                && (matches!(name, "query" | "get" | "describe" | "timeline" | "changes" | "impact" | "get_at" | "undo_preview" | "conflicts" | "reconcile_preview" | "cancel_preview") || name.starts_with("preview_")));
             let dispatch = async {
                 match method {
                     "initialize" => {
@@ -464,8 +464,9 @@ impl Service {
                         trace.operation = match name {
                             "approval_status" => "status",
                             "query" => "query",
-                            "get" | "timeline" | "get_at" | "changes" | "impact" => "get",
-                            "undo_preview" => "preview",
+                            "get" | "timeline" | "get_at" | "changes" | "impact" | "conflicts" => "get",
+                            "undo_preview" | "reconcile_preview" | "cancel_preview" => "preview",
+                            "reconcile_confirm" => "action",
                             "describe" => "describe",
                             _ if name.starts_with("preview_") => "preview",
                             _ if name.starts_with("act_") || name.starts_with("confirm_") => "action",
@@ -480,11 +481,15 @@ impl Service {
                         {
                             return Err(Status::BAD_REQUEST);
                         }
-                        if shared.is_none() && (name == "undo_preview" || name.starts_with("preview_") || name.starts_with("confirm_")) {
+                        if shared.is_none() && (generation != Uuid::nil() || name == "reconcile_confirm" || name.starts_with("confirm_")) {
                             let session = sid.as_deref().ok_or(Status::FORBIDDEN)?;
-                            let data = if !name.starts_with("confirm_") {
+                            let data = if generation != Uuid::nil() {
                                 let (data, proposal) = if let Some(action) = name.strip_prefix("preview_") {
                                     server.propose(action, args, generation, None).await
+                                } else if name == "reconcile_preview" {
+                                    server.reconcile(args, generation, None).await
+                                } else if name == "cancel_preview" {
+                                    Ok((json!({"status":"cancelled"}),None))
                                 } else {
                                     server.undo(args, generation, &tools).await
                                 }.unwrap_or_else(|_| (json!({"status":"unavailable"}),None));
@@ -498,7 +503,7 @@ impl Service {
                                     let mut sessions = self.sessions.lock().unwrap();
                                     let state = sessions.get_mut(session).ok_or(Status::FORBIDDEN)?;
                                     if !state.active() { return Err(Status::FORBIDDEN); }
-                                    if state.proposal.as_ref().is_some_and(|p| name.strip_prefix("confirm_") == Some(&p.action)
+                                    if state.proposal.as_ref().is_some_and(|p| p.accepts(name)
                                         && args["preview_id"] == p.id.to_string() && p.valid()) {
                                         state.proposal.take()
                                     } else { None }

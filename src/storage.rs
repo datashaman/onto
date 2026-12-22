@@ -44,6 +44,8 @@ pub async fn connect(url: &str) -> Result<Store> {
     sqlx::raw_sql(temporal::SCHEMA).execute(&mut *tx).await?;
     sqlx::raw_sql(
         "CREATE OR REPLACE TRIGGER versions_append_only BEFORE UPDATE OR DELETE OR TRUNCATE ON onto_versions
+        FOR EACH STATEMENT EXECUTE FUNCTION edits_append_only();
+        CREATE OR REPLACE TRIGGER decisions_append_only BEFORE UPDATE OR DELETE OR TRUNCATE ON onto_decisions
         FOR EACH STATEMENT EXECUTE FUNCTION edits_append_only()",
     )
     .execute(&mut *tx)
@@ -90,7 +92,9 @@ pub async fn local(path: &Path) -> Result<Store> {
     .execute(&pool)
     .await?;
     sqlx::raw_sql(temporal::SCHEMA).execute(&pool).await?;
-    sqlx::raw_sql("CREATE TRIGGER IF NOT EXISTS versions_no_update BEFORE UPDATE ON onto_versions BEGIN SELECT RAISE(ABORT, 'versions are append-only'); END;
+    sqlx::raw_sql("CREATE TRIGGER IF NOT EXISTS decisions_no_update BEFORE UPDATE ON onto_decisions BEGIN SELECT RAISE(ABORT, 'decisions are append-only'); END;
+        CREATE TRIGGER IF NOT EXISTS decisions_no_delete BEFORE DELETE ON onto_decisions BEGIN SELECT RAISE(ABORT, 'decisions are append-only'); END;
+        CREATE TRIGGER IF NOT EXISTS versions_no_update BEFORE UPDATE ON onto_versions BEGIN SELECT RAISE(ABORT, 'versions are append-only'); END;
         CREATE TRIGGER IF NOT EXISTS versions_no_delete BEFORE DELETE ON onto_versions BEGIN SELECT RAISE(ABORT, 'versions are append-only'); END;")
         .execute(&pool).await?;
     Ok(Store::Local(pool))
@@ -117,9 +121,11 @@ impl Store {
             Self::Shared(scope) => scope.latest(name).await?,
             Self::Postgres(pool) => {
                 sqlx::query_as(
-                    "SELECT DISTINCT ON (e.key, f.key) e.key, f.key, f.value #>> '{}'
+                    "SELECT key, field, value #>> '{}' FROM (
+                 SELECT DISTINCT ON (e.key, f.key) e.key, f.key AS field, f.value
                  FROM edits e CROSS JOIN LATERAL jsonb_each(e.after) f
-                 WHERE e.object = $1 AND e.id <= $2 ORDER BY e.key, f.key, e.id DESC",
+                 WHERE e.object = $1 AND e.id <= $2 ORDER BY e.key, f.key, e.id DESC
+                 ) latest WHERE value <> '{\"release\":true}'::jsonb",
                 )
                 .bind(name)
                 .bind(cut)
@@ -137,6 +143,10 @@ impl Store {
                 let mut latest = BTreeMap::new();
                 for (key, Json(fields)) in rows {
                     for (field, value) in fields {
+                        if value == json!({"release":true}) {
+                            latest.remove(&(key.clone(), field));
+                            continue;
+                        }
                         let text = match value {
                             Value::String(s) => s,
                             other => other.to_string(),
@@ -155,8 +165,10 @@ impl Store {
     }
 
     pub async fn history(&self, object: &str, key: &str) -> Result<Vec<Value>> {
-        const SQL: &str = "SELECT id, CAST(ts AS TEXT), actor, purpose, action, reason, before, after, (SELECT undo FROM onto_versions WHERE edit=edits.id)
-                           FROM edits WHERE object = $1 AND key = $2 ORDER BY id";
+        const SQL: &str = "SELECT e.id, CAST(e.ts AS TEXT), e.actor, e.purpose, e.action, e.reason, e.before, e.after,
+                           v.undo, v.cursor, (SELECT cursor FROM onto_versions WHERE kind='snapshot' AND seq<=v.seq ORDER BY seq DESC LIMIT 1)
+                           FROM edits e LEFT JOIN onto_versions v ON v.edit=e.id AND v.covered
+                           WHERE e.object = $1 AND e.key = $2 ORDER BY e.id";
         type Edit = (
             i64,
             String,
@@ -167,22 +179,41 @@ impl Store {
             Json<Value>,
             Json<Value>,
             Option<String>,
+            Option<String>,
+            Option<String>,
         );
         let rows: Vec<Edit> = match self {
             Self::Replay(..) | Self::Shared(_) => return Err("explicit history scope required".into()),
             Self::Postgres(p) => sqlx::query_as(SQL).bind(object).bind(key).fetch_all(p).await?,
             Self::Local(p) => sqlx::query_as(SQL).bind(object).bind(key).fetch_all(p).await?,
         };
-        Ok(rows
+        let mut active = BTreeMap::new();
+        let mut history: Vec<_> = rows
             .into_iter()
-            .map(|(id, ts, actor, purpose, action, reason, before, after, undo)| {
+            .map(|(id, ts, actor, purpose, action, reason, before, after, undo, version, snapshot)| {
                 let mut row = json!({ "id":id, "timestamp":ts, "actor":actor, "purpose":purpose, "action":action,
                     "reason":reason, "before":before, "after":after });
+                if let Some(v) = version {
+                    row["version"] = json!(v);
+                    row["snapshot"] = json!(snapshot);
+                }
+                if let Some(fields) = after.as_object() {
+                    for (field, value) in fields {
+                        if let Some(previous) = active.remove(field) && snapshot.is_some() {
+                            row["supersedes"][field] = json!(previous);
+                        }
+                        if value != &json!({"release":true}) {
+                            active.insert(field.clone(),id);
+                        }
+                    }
+                }
                 if let Some(v) = undo {
                     row["compensates"] = json!(v)
                 }
                 row
             })
-            .collect())
+            .collect();
+        temporal::merge_history(self, object, key, &mut history).await?;
+        Ok(history)
     }
 }

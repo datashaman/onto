@@ -21,7 +21,7 @@ fn diff(a: &Value, b: &Value) -> Value {
 }
 
 impl Reader<'_> {
-    fn allowed(&self, obj: &str, field: &str) -> Result<bool> {
+    pub(super) fn allowed(&self, obj: &str, field: &str) -> Result<bool> {
         allowed(
             self.o,
             Some(self.db),
@@ -157,24 +157,25 @@ impl Reader<'_> {
         let mut more = false;
         let mut pending: Option<(Value, Value, Value)> = None;
         'pages: loop {
-            const PAGE: &str = "SELECT v.seq,v.cursor,v.ts,v.kind='snapshot'
-                FROM onto_versions v LEFT JOIN edits e ON e.id=v.edit
+            const PAGE: &str = "SELECT v.seq,v.cursor,v.ts,v.kind,d.field
+                FROM onto_versions v LEFT JOIN onto_decisions d ON d.version=v.cursor
+                LEFT JOIN edits e ON e.id=COALESCE(v.edit,d.original)
                 WHERE v.project=$1 AND v.covered AND v.seq<$2
                 AND (v.kind='snapshot' OR (e.object=$3 AND e.key=$4) OR $5)
                 ORDER BY v.seq DESC LIMIT 16";
             let derived = self.o.objects.get(self.obj).ok_or("unavailable")?.sql.is_some();
-            let page: Vec<(i64, String, String, bool)> =
+            let page: Vec<(i64, String, String, String, Option<String>)> =
                 rows!(self.db, PAGE, project()?, end, self.obj, self.key, derived);
             if page.is_empty() {
                 break;
             }
-            for (seq, cursor, ts, snapshot) in page {
+            for (seq, cursor, ts, kind, field) in page {
                 end = seq;
                 let v = replay(self.o, self.db, &cursor).await?;
                 let record = self.records(&v, false, false).await?.0;
                 let source = self.records(&v, true, false).await?.0;
                 if let Some((mut e, last, raw)) = pending.take()
-                    && (record != last || source != raw)
+                    && (record != last || source != raw || e.get("decision").is_some())
                 {
                     e["changes"] = diff(&record, &last);
                     if entries.len() == 10 {
@@ -183,11 +184,16 @@ impl Reader<'_> {
                     }
                     entries.push(e);
                 }
-                pending = Some((
-                    json!({"version":cursor,"time":ts,"snapshot":snapshot,"present":!record.is_null()}),
-                    record,
-                    source,
-                ));
+                let mut entry =
+                    json!({"version":cursor,"time":ts,"snapshot":kind=="snapshot","present":!record.is_null()});
+                if !derived
+                    && let Some(f) = field
+                    && self.allowed(self.obj, &f)?
+                {
+                    entry["decision"] = json!(kind);
+                    entry["field"] = json!(f);
+                }
+                pending = Some((entry, record, source));
             }
         }
         if let Some((e, row, _)) = pending

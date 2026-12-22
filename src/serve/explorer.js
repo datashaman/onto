@@ -55,6 +55,7 @@ function button(parent, label, click) {
 }
 
 function clearRead() {
+  cancelReview?.();
   clearTimeout(expiry);
   attempt++;
   for (const id of ["result","status","notice","range"]) text(id, "");
@@ -78,14 +79,14 @@ async function read(tool, args, display) {
   } catch (error) {
     if (current !== attempt) return;
     clearRead();
-    if (error instanceof TypeError && el("receipt").textContent) {
+    if (el("receipt").textContent) {
       text("notice","Could not refresh. Check the server and retry the read.");
       el("retry").hidden = false;
       return;
     }
     if (error instanceof TypeError || error.message.startsWith("Access refused")) return failure(error);
     text("notice", error.message);
-    el("retry").hidden = !["records","detail"].includes(view.mode);
+    el("retry").hidden = !["records","detail","conflicts"].includes(view.mode);
   }
 }
 
@@ -196,7 +197,7 @@ function timeline(data) {
   const list = add(panel,"ul","");
   for (const e of entries) {
     const li = add(list,"li","");
-    const label = e.snapshot ? "Snapshot" : "Correction";
+    const label = e.decision ? e.decision + " · " + e.field : e.snapshot ? "Snapshot" : "Correction";
     const b = button(li,label + " · " + e.version.slice(0,8),() => go(name,"detail",key,{at:e}));
     b.id = "version-" + e.version;
     b.disabled = !e.present;
@@ -394,6 +395,153 @@ function playground(row,undo) {
   }
 }
 
+let cancelReview, cancelling;
+const shown = value => value === null ? "NULL" : value === "" ? "(empty)" : value;
+
+function conflicts(data) {
+  const {items,status,purpose,total,next} = JSON.parse(data);
+  const {name,key,offset = 0} = view;
+  if (status === "unavailable") {
+    text("notice","Comparison unavailable. Check source keys, definitions and snapshot integrity.");
+    el("retry").hidden = false;
+    return;
+  }
+  const fresh = status === "current";
+  if (!fresh) {
+    text("notice","Out of date. Run onto snapshot create and retry before deciding.");
+    el("retry").hidden = false;
+  }
+  add("result","p",purpose + " · " + total + " pending" + (key ? " for " + name + " " + key : ""));
+  const list = add("result","section","");
+  list.className = "conflicts";
+  for (const item of items) {
+    const panel = add(list,"section","");
+    add(panel,"h2",item.object + " " + item.key + " · " + item.field);
+    if (item.matches) add(panel,"strong","Values match");
+    const dl = add(panel,"dl","");
+    const pair = (k,v) => { add(dl,"dt",k); add(dl,"dd",shown(v)); };
+    if (item.baseline) pair("Previous source",item.previous);
+    else pair("Coverage","Baseline unknown · incomplete history");
+    pair("Captured source",item.source);
+    pair("Correction",item.correction);
+    const versions = add(panel,"details","");
+    add(versions,"summary","Captured versions");
+    if (item.baseline) add(versions,"p","Baseline · " + item.baseline);
+    add(versions,"p","Reviewed · " + item.snapshot);
+    if (!item.actions.length) add(panel,"p","Read only · No eligible single-field action.");
+    else if (fresh) button(panel,"Review decision",() => reviewDecision(panel,item));
+  }
+  if (offset || next !== null) {
+    const page = offset => go(name,"conflicts",key,{offset});
+    if (offset) button("result","Previous reviews",() => page(offset-10));
+    if (next !== null) button("result","Next reviews",() => page(next));
+  }
+}
+
+function reviewDecision(panel,item) {
+  cancelReview?.();
+  const current = attempt;
+  const form = add(panel,"form","");
+  form.autocomplete = "off";
+  const input = (title,tag="input") => add(add(form,"label",title),tag,"");
+  const action = input("Action","select");
+  if (item.actions.length > 1) action.add(new Option("Choose an action",""));
+  for (const name of item.actions) action.add(new Option(name,name));
+  const choice = input("Decision","select");
+  choice.add(new Option("Choose a decision",""));
+  choice.add(new Option("Keep correction","keep"));
+  choice.add(new Option("Accept source","accept"));
+  choice.add(new Option("Replace correction","replace"));
+  const effect = add(form,"p","");
+  const value = input("New correction (exact text)");
+  value.parentElement.hidden = true;
+  const reason = input("Reason");
+  choice.required = action.required = reason.required = true;
+  const submit = add(form,"button","Preview decision");
+  submit.className = "primary";
+  const review = add(form,"div","");
+  review.setAttribute("role","status");
+  let generation = 0, pending = false;
+  function invalidate() {
+    generation++;
+    clearTimeout(expiry);
+    review.textContent = "";
+    submit.disabled = false;
+    if (pending) cancelling = call("cancel_preview",{}).catch(() => {});
+    pending = false;
+  }
+  const cancel = button(form,"Cancel",() => { cancelReview(); panel.querySelector("button").focus(); });
+  cancelReview = () => { invalidate(); form.remove(); cancelReview = null; };
+  form.oninput = () => {
+    invalidate();
+    value.parentElement.hidden = choice.value !== "replace";
+    effect.textContent = {
+      keep:"Keep this correction. Review again when the source changes.",
+      accept:"Release this override. Future reads follow the source.",
+      replace:"Save a new correction. Review again when the source changes."
+    }[choice.value] || "";
+  };
+  form.onsubmit = async event => {
+    event.preventDefault();
+    if (submit.disabled) return;
+    if (!reason.value.trim()) {
+      review.textContent = "Enter a reason.";
+      return reason.focus();
+    }
+    invalidate();
+    const draft = generation;
+    const {object,key,field,snapshot} = item;
+    const args = {object,key,field,snapshot,action:action.value,decision:choice.value,reason:reason.value};
+    if (choice.value === "replace") args.value = value.value;
+    const deadline = Date.now() + 300000;
+    pending = submit.disabled = true;
+    let preview;
+    await cancelling;
+    if (current !== attempt || draft !== generation) return;
+    try { preview = JSON.parse(await call("reconcile_preview",args)); }
+    catch { preview = {status:"unavailable"}; }
+    if (current !== attempt || draft !== generation) return;
+    if (preview.status !== "ready") {
+      invalidate();
+      review.textContent = {use_keep:"Choose Keep correction.",use_accept:"Choose Accept source.",
+        rejected:"Decision rejected. Check the proposed value and action rules."}[preview.status] ||
+        "Comparison unavailable or changed. Refresh and review again.";
+      el("retry").hidden = false;
+      return;
+    }
+    add(review,"p",choice.selectedOptions[0].text + " · " + shown(item.correction) + " → " + shown(preview.result));
+    add(review,"p","The source file stays unchanged.");
+    expiry = setTimeout(() => { invalidate(); review.textContent = "Preview expired. Preview again."; },Math.max(0,deadline-Date.now()));
+    const confirm = button(review,"Confirm decision",async () => {
+      if (draft !== generation || current !== attempt || confirm.disabled) return;
+      if (Date.now() >= deadline) return invalidate();
+      pending = false;
+      clearTimeout(expiry);
+      confirm.disabled = cancel.disabled = true;
+      el("layout").inert = true;
+      let receipt;
+      try { receipt = JSON.parse(await call("reconcile_confirm",{preview_id:preview.preview_id})); }
+      catch { /* A disconnected response can follow a successful commit. */ }
+      finally { el("layout").inert = false; }
+      if (current !== attempt) return;
+      cancelReview();
+      if (receipt?.status === "recorded") {
+        text("receipt",receipt.decision + " recorded · Version " + receipt.version);
+        view.offset = 0;
+        render();
+      } else if (receipt?.status === "conflict") {
+        render();
+        text("receipt","Review changed. Check the latest values before deciding.");
+      } else {
+        text("receipt","Outcome unknown. Check onto history " + object + " " + key + " before trying again.");
+      }
+    });
+    confirm.className = "primary";
+    confirm.focus();
+  };
+  action.focus();
+}
+
 function detail(data) {
   // Preserve numeric IDs verbatim. Older browsers cannot recover an unsafe integer.
   const row = JSON.parse(data, (_, v, context) => typeof v === "number" ? context?.source ?? v : v);
@@ -424,6 +572,7 @@ function detail(data) {
   }
   if (view.mode === "detail" && !view.at) {
     if (tracked) button("result","Timeline",() => go(view.name,"timeline",view.key)).id = "timeline-open";
+    if (tracked) button("result","Review source changes for this record",() => go(view.name,"conflicts",view.key)).id = "review-record";
     playground(row);
   }
   const raw = add("result","details","");
@@ -447,7 +596,7 @@ function render() {
   object.value = name;
   const item = catalog[name];
   el("back").hidden = !trail.length;
-  for (const id of ["records","get","query","graph"]) {
+  for (const id of ["records","get","query","graph","conflicts"]) {
     el(id).setAttribute("aria-pressed", id === (mode === "detail" ? "records" : mode));
   }
   el("get").disabled = !item.key;
@@ -475,6 +624,10 @@ function render() {
   text("title", mode === "graph" ? "Ontology graph" : mode === "detail" ? name + " " + key : name);
   el("title").focus();
   if (mode === "records") return browse();
+  if (mode === "conflicts") {
+    text("title","Review source changes");
+    return read("conflicts",{object:key ? name : undefined,key,offset:String(view.offset || 0)},conflicts);
+  }
   if (mode === "timeline") {
     text("title",name + " " + key + " · Timeline");
     return read("timeline",{object:name,key,before:view.before},timeline);
@@ -499,7 +652,7 @@ function render() {
 el("back").onclick = () => { text("receipt",""); view = trail.pop(); render(); };
 el("retry").onclick = render;
 object.onchange = () => go(object.value);
-for (const mode of ["records","get","query","graph"]) el(mode).onclick = () => go(object.value,mode);
+for (const mode of ["records","get","query","graph","conflicts"]) el(mode).onclick = () => go(object.value,mode);
 el("read").oninput = clearRead;
 el("read").onsubmit = event => {
   event.preventDefault();
@@ -588,6 +741,7 @@ function show(description, tools) {
   const actions = tools.filter(t => t.name.startsWith("act_"));
   const toolsByName = new Map(tools.map(tool => [tool.name,tool]));
   tracked = toolsByName.has("timeline");
+  el("conflicts").hidden = !toolsByName.has("conflicts");
   editable = actions.flatMap(tool => {
     const name = tool.name.slice(4);
     const preview = toolsByName.get("preview_" + name);

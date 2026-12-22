@@ -31,6 +31,15 @@ with tempfile.TemporaryDirectory() as tmp:
     history = subprocess.check_output([binary, "history", "Listing", "1"], cwd=editable, env=env)
     assert len(json.loads(history)) == 2
     check(editable, "local", "timeline")
+    source = editable / "data/Listing.csv"
+    source.write_text(source.read_text().replace("120000", "130000").replace("150000", "140000"))
+    subprocess.run([binary, "act", "local", "CorrectPrice", "2", '{"price":"155000"}', "new"],
+                   cwd=editable, env=env, check=True)
+    subprocess.run([binary, "snapshot", "create"], cwd=editable, env=env, check=True)
+    check(editable, "local", "reconcile")
+    for key in ("1", "2"):
+        history = subprocess.check_output([binary, "history", "Listing", key], cwd=editable, env=env)
+        assert json.loads(history)[-1]["decision"] == "accept"
     shutil.rmtree(editable)
     subprocess.run([binary, "init"], cwd=project, env={"PATH": os.environ["PATH"]}, check=True)
     check(project, "local")

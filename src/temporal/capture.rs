@@ -149,7 +149,7 @@ pub(super) fn manifest(id: &str) -> Result<Manifest> {
         return Err("manifest digest mismatch".into());
     }
     let m: Manifest = serde_json::from_slice(&data)?;
-    if m.reader != READER || m.project != project()? {
+    if (m.reader != READER && m.reader != "0.13.0") || m.project != project()? {
         return Err("incompatible reader or project".into());
     }
     Ok(m)

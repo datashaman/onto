@@ -16,6 +16,7 @@ onto explain <purpose> <Object.field>
 onto test
 onto snapshot create                                   # print a new baseline version
 onto snapshot list                                     # published snapshots as JSON lines
+onto conflicts <purpose> [<Object> <key>]              # inspect visible source differences
 onto changes <purpose> <Object> <key> --from <version> --to <version> [--impact]
 onto events [--after <cursor>] [--follow]              # private operator feed
 onto history <Object> <key>

@@ -108,40 +108,55 @@ impl OntoMcp {
             .annotate(read_only.clone()),
         ];
         if self.local_http && temporal::tracked(&self.pool).await? {
+            tools.push(Tool::new("reconcile_confirm", "Confirm one reviewed source decision. Check operator history after a lost reply.",
+                schema(json!({"type":"object","properties":{"preview_id":{"type":"string"}},"required":["preview_id"]})))
+                .annotate(ToolAnnotations::new().read_only(false).destructive(true).open_world(false)));
             for (name, description, required, optional) in [
+                (
+                    "conflicts",
+                    "Review visible source changes. Supply object and key together. Offset is a decimal string.",
+                    &[][..],
+                    &["object", "key", "offset"][..],
+                ),
+                (
+                    "reconcile_preview",
+                    "Preview keep, accept or replace. Use the snapshot from conflicts. For replace only, supply exact text in value.",
+                    &["object", "key", "field", "snapshot", "action", "decision", "reason"],
+                    &["value"],
+                ),
+                ("cancel_preview", "Discard the current preview.", &[], &[]),
                 (
                     "timeline",
                     "Visible recorded versions, newest first.",
-                    &[][..],
+                    &["object", "key"],
                     &["before"][..],
                 ),
                 (
                     "get_at",
                     "Read a record and its links at one version.",
-                    &["version"],
+                    &["object", "key", "version"],
                     &["justification"],
                 ),
                 (
                     "changes",
                     "Compare visible fields between versions.",
-                    &["from", "to"],
+                    &["object", "key", "from", "to"],
                     &[],
                 ),
                 (
                     "impact",
                     "Compare independently readable derived results.",
-                    &["from", "to"],
+                    &["object", "key", "from", "to"],
                     &[],
                 ),
                 (
                     "undo_preview",
                     "Preview compensation of the latest eligible correction.",
-                    &["version", "reason"],
+                    &["object", "key", "version", "reason"],
                     &[],
                 ),
             ] {
-                let keys: Vec<_> = ["object", "key"].into_iter().chain(required.iter().copied()).collect();
-                let props = keys
+                let props = required
                     .iter()
                     .chain(optional)
                     .map(|k| (k.to_string(), json!({"type":"string"})))
@@ -150,7 +165,7 @@ impl OntoMcp {
                     Tool::new(
                         name,
                         description,
-                        schema(json!({"type":"object","properties":props,"required":keys})),
+                        schema(json!({"type":"object","properties":props,"required":required})),
                     )
                     .annotate(read_only.clone()),
                 );
@@ -276,7 +291,7 @@ impl OntoMcp {
     /// Tool dispatch, kept free of MCP types so tests can call it directly.
     pub async fn call(&self, name: &str, args: &Map<String, Value>) -> Result<String> {
         let text = |k: &str| args.get(k).and_then(Value::as_str).unwrap_or("");
-        if self.local_http && matches!(name, "timeline" | "get_at" | "changes" | "impact") {
+        if self.local_http && matches!(name, "conflicts" | "timeline" | "get_at" | "changes" | "impact") {
             let reader = temporal::Reader {
                 o: &self.o,
                 db: &self.pool,
@@ -286,6 +301,13 @@ impl OntoMcp {
                 key: text("key"),
             };
             let data = match name {
+                "conflicts" => {
+                    if args.contains_key("object") != args.contains_key("key") || (args.contains_key("object") && reader.obj.is_empty()) {
+                        return Err("supply both object and key".into());
+                    }
+                    let offset = args.get("offset").and_then(Value::as_str).unwrap_or("0").parse()?;
+                    reader.conflicts(offset, 10).await.unwrap_or_else(|_| json!({"status":"unavailable"}))
+                }
                 "get_at" => reader.get(text("version"), text("justification")).await?,
                 "timeline" => {
                     let mut result = reader.timeline(text("before")).await?;

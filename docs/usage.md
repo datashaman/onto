@@ -137,6 +137,49 @@ override and may mask future upstream changes. Nulls and values the action canno
 restore exactly are ineligible. If confirmation loses its reply, inspect operator
 history before retrying.
 
+### Review source changes
+
+An Onto correction keeps overriding the source until you release it. After a supplier
+update, capture the new files and check which corrections mask a changed value.
+
+```sh
+onto snapshot create
+onto conflicts local
+onto conflicts local Listing 1
+```
+
+Use your project's purpose in place of `local`. These commands only inspect reviews.
+In the local explorer, open **Review source changes** for the whole project or from
+a live record. Compare the previous source, captured source and correction. Choose
+an eligible action if several are offered, enter a reason, preview and confirm.
+
+| Decision | Effect now | When the source changes again |
+|---|---|---|
+| Keep correction | Acknowledge the captured source without another edit | Review the next difference |
+| Accept source | Release all earlier overrides for this field | Follow the source automatically |
+| Replace correction | Save a new override using the exact text entered | Review the next difference |
+
+**Values match** means the override still exists. Accept to follow future changes.
+**Baseline unknown** means the correction predates tracking or was made during
+a coverage gap. Only a decision or a new verified correction establishes a baseline.
+A return to a known baseline clears the difference without recording a decision.
+
+The key and field must both be readable without justification. A decision requires
+an authorized local action that sets only that field. All its rules must pass,
+including when accepting a null. Other fields keep their corrections. The source
+files stay unchanged. Keep inputs stable during confirmation. If the review is out
+of date, capture again. If unavailable, check source keys, project identity, object
+definitions and snapshot integrity before proceeding. Never reassign a retired key.
+
+Check `onto history Listing 1` after a lost reply. The decision ID is its recorded
+version. The operator history includes the original edit, evidence and reason.
+Decisions appear once in `onto events` as `keep`, `accept` or `replace`. Undo cannot
+reverse a decision. To override a released value again, make a fresh correction.
+
+Onto v0.14.0 can read v0.13.0 snapshots. Back up the project and upgrade all readers
+and writers together before recording decisions. Older binaries cannot interpret
+release entries. Reviews use the same database and snapshot backups as history.
+
 ### Coverage and subscriptions
 
 If files or configuration drift, a subsequent live edit can still succeed. A gap
@@ -249,7 +292,7 @@ Run `onto doctor` for offline checks of configuration, file access, required env
 
 ### Check pull requests
 
-The [GitHub Action](../action.yml) uses a verified v0.13.0 Linux x86-64 archive. Obtain the reviewed release commit and archive SHA-256 independently of the candidate branch. In a consumer repository, set `ONTO_ACTION_COMMIT` to that full 40-character commit and `ONTO_ARCHIVE_SHA256` to the 64 lowercase hex digits for `onto-linux-x86_64.tar.gz`. Set `ONTO_CHECKOUT` to your trusted Onto checkout at that commit and render the [workflow template](../examples/github/policy-review.yml).
+The [GitHub Action](../action.yml) uses a verified v0.14.0 Linux x86-64 archive. Obtain the reviewed release commit and archive SHA-256 independently of the candidate branch. In a consumer repository, set `ONTO_ACTION_COMMIT` to that full 40-character commit and `ONTO_ARCHIVE_SHA256` to the 64 lowercase hex digits for `onto-linux-x86_64.tar.gz`. Set `ONTO_CHECKOUT` to your trusted Onto checkout at that commit and render the [workflow template](../examples/github/policy-review.yml).
 
 ```sh
 mkdir -p .github/workflows

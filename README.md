@@ -66,6 +66,7 @@ on your machine. For a team, use the [shared service](docs/shared-service.md).
 |---|---|
 | Connect sources, query records, edit data and review policy changes | [Using Onto](docs/usage.md) |
 | Capture local data, compare versions and undo a correction | [Recorded versions](docs/usage.md#recorded-versions) |
+| Review upstream changes hidden by corrections | [Source reconciliation](docs/usage.md#review-source-changes) |
 | Look up commands, YAML, environment variables and limits | [Reference](docs/reference.md) |
 | Connect an MCP client or use the browser | [Agents and explorer](docs/agents.md) · [Tested clients](docs/compatibility.md) |
 | Set up OAuth, tenant access and approvals | [Shared service](docs/shared-service.md) · [Deployment](deploy/README.md) |

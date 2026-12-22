@@ -14,7 +14,7 @@ The next releases focus on understanding and correcting changes to existing data
 |---|---|---|
 | [v0.12.0 · Action playground](action-playground.md) | Released | Try a richer starter dataset, compare before and after values, and explicitly confirm a local edit. |
 | [v0.13.0 · Temporal ontology](temporal-ontology.md) | Released | Capture source snapshots, inspect record history, query recorded versions, undo eligible edits and follow the event feed. |
-| [v0.14.0 · Source reconciliation](source-reconciliation.md) | Draft | Review upstream changes masked by corrections. Keep the correction, accept the source or replace the correction. |
+| [v0.14.0 · Source reconciliation](source-reconciliation.md) | In progress | Review upstream changes masked by corrections. Keep the correction, accept the source or replace the correction. |
 | v0.15.0 · Ontology exploration | Planned | Follow incoming relationships and navigate the graph in both directions. Operators can compare what different purposes may see and do. |
 | v0.16.0 · Visual ontology authoring | Planned | Create and edit objects and relationships visually, validate policies and export YAML for review in Git. |
 | v0.17.0 · Relational sources | Planned | Connect read-only SQLite, MySQL and MariaDB sources and discover tables, keys and relationships. |
@@ -207,6 +207,10 @@ The [v0.12.0 action playground specification](action-playground.md) adds an opt-
 ## Release 10 — Reconstruct recorded versions
 
 The [v0.13.0 temporal ontology specification](temporal-ontology.md) combines opt-in source snapshots with the edit log. Compare historical records, trace derived changes, undo an eligible correction and resume a local event feed.
+
+## Release 11 — Reconcile source changes
+
+The [v0.14.0 specification](source-reconciliation.md) describes how operators review source changes hidden by corrections and choose which value future reads should use.
 
 ## Scope and decisions to revisit
 

@@ -851,18 +851,25 @@ async fn validate_row(a: &Action, batch: RecordBatch, params: &Map<String, Value
     }
     let ctx = new_ctx();
     ctx.register_table("proposed", ctx.read_batch(batch)?.select(proposed)?.into_view())?;
-    for rule in &a.rules {
-        if evaluate_rule(plan_rule(&ctx, rule).await?, rule).await? != Some(true) {
-            return Ok(Validation::Rejected(rule.clone()));
-        }
+    if let Some(rule) = failed_rule(a, &ctx).await? {
+        return Ok(Validation::Rejected(rule));
     }
-
     let review = match &a.approval {
         Some(policy) => evaluate_rule(approvals::plan_condition(&ctx, &policy.when).await?, &policy.when).await?.ok_or("NULL approval condition")?,
         None => false,
     };
     let mandatory = refund && params["amount"].as_i64().is_some_and(|n| n > refunds::REVIEW_LIMIT);
     Ok(Validation::Accepted(before, after, review || mandatory))
+}
+
+async fn failed_rule(a: &Action, ctx: &SessionContext) -> Result<Option<String>> {
+    for rule in &a.rules {
+        if evaluate_rule(plan_rule(ctx, rule).await?, rule).await? != Some(true) {
+            return Ok(Some(rule.clone()));
+        }
+    }
+
+    Ok(None)
 }
 
 async fn evaluate_rule(plan: DataFrame, rule: &str) -> Result<Option<bool>> {
@@ -882,7 +889,7 @@ async fn plan_rule(ctx: &SessionContext, rule: &str) -> Result<DataFrame> {
     Ok(df)
 }
 
-const USAGE: &str = "usage: onto snapshot <create|list>\n       onto events [--after CURSOR] [--follow]\n       onto changes <purpose> <Object> <key> --from VERSION --to VERSION [--impact]\n       onto diff <revision | --from FILE> [--json] [--check]\n       onto doctor [--connect]\n       onto serve [--local [purpose]]\n       onto approvals <list|unsettled>\n       onto approvals <show|approve|reject|reconcile|cancel> <approval-id>\n       onto audit <dataset> <tenant> <request-id-or-receipt-or-approval-id>\n       onto history <dataset> <tenant> <Object> <key>\n       onto demo [--interactive [--output FILE]]\n       onto inspect <dataset> <tenant> --output FILE\n       onto init [--playground]\n       onto init <directory> [Object=key ...]\n       onto init postgres://alias --schema NAME [--table NAME ...]\n       onto test\n       onto explain <purpose> <Object.field>\n       onto history <Object> <key>\n       onto policies\n       onto query <purpose> <sql> [justification] [--at VERSION]\n       onto get <purpose> <Object> <key> [justification] [--at VERSION]\n       onto act <purpose> <Action> <key> <params-json> <reason>\n       onto mcp <purpose>";
+const USAGE: &str = "usage: onto conflicts <purpose> [<Object> <key>]\n       onto snapshot <create|list>\n       onto events [--after CURSOR] [--follow]\n       onto changes <purpose> <Object> <key> --from VERSION --to VERSION [--impact]\n       onto diff <revision | --from FILE> [--json] [--check]\n       onto doctor [--connect]\n       onto serve [--local [purpose]]\n       onto approvals <list|unsettled>\n       onto approvals <show|approve|reject|reconcile|cancel> <approval-id>\n       onto audit <dataset> <tenant> <request-id-or-receipt-or-approval-id>\n       onto history <dataset> <tenant> <Object> <key>\n       onto demo [--interactive [--output FILE]]\n       onto inspect <dataset> <tenant> --output FILE\n       onto init [--playground]\n       onto init <directory> [Object=key ...]\n       onto init postgres://alias --schema NAME [--table NAME ...]\n       onto test\n       onto explain <purpose> <Object.field>\n       onto history <Object> <key>\n       onto policies\n       onto query <purpose> <sql> [justification] [--at VERSION]\n       onto get <purpose> <Object> <key> [justification] [--at VERSION]\n       onto act <purpose> <Action> <key> <params-json> <reason>\n       onto mcp <purpose>";
 
 #[tokio::main]
 async fn main() -> Result<()> {
@@ -1379,8 +1386,9 @@ mod tests {
     async fn edit_log_is_append_only() {
         let (_, Store::Postgres(pool)) = setup().await else { unreachable!() };
         assert!(sqlx::query("TRUNCATE edits").execute(&pool).await.is_err());
-        for sql in ["UPDATE edits SET reason = 'rewritten'", "DELETE FROM edits", "TRUNCATE edits, onto_versions",
-                    "UPDATE onto_versions SET covered = true", "DELETE FROM onto_versions", "TRUNCATE onto_versions"] {
+        for sql in ["UPDATE edits SET reason = 'rewritten'", "DELETE FROM edits", "TRUNCATE edits, onto_versions, onto_decisions",
+                    "UPDATE onto_versions SET covered = true", "DELETE FROM onto_versions", "TRUNCATE onto_versions, onto_decisions",
+                    "UPDATE onto_decisions SET field = 'rewritten'", "DELETE FROM onto_decisions", "TRUNCATE onto_decisions"] {
             let err = sqlx::query(sql).execute(&pool).await.err().unwrap().to_string();
             assert!(err.contains("append-only"), "{sql}: {err}");
         }

@@ -68,6 +68,47 @@ async function check(browser, width) {
       assert(!(await page.content()).includes("phone"));
     }
   }
+  if (purpose === "reconcile") {
+    if (width === 1200) {
+      await enter("#row-0");
+      await wait("#review-record");
+      await enter("#review-record");
+      await result("120000");
+      await result("130000");
+    } else {
+      await enter("#conflicts");
+      await result("Baseline unknown · incomplete history");
+    }
+    await wait(".conflicts button");
+    await enter(".conflicts button");
+    const form = page.locator(".conflicts form");
+    await form.getByLabel("Decision").selectOption("accept");
+    await form.getByLabel("Reason").fill("Supplier verified");
+    await page.keyboard.press("Enter");
+    await wait("button:has-text('Confirm decision')");
+    await fits();
+    await form.getByLabel("Reason").fill("Revised explanation");
+    assert.equal(await form.getByText("Confirm decision").count(),0);
+    await page.keyboard.press("Enter");
+    await wait("button:has-text('Confirm decision')");
+    if (width === 390) {
+      await page.route("**/mcp",async route => { await route.fetch(); await route.abort(); },{times:1});
+    } else {
+      await page.route("**/mcp",route => route.request().postDataJSON().params.name === "conflicts" ?
+        route.abort() : route.continue(),{times:2});
+    }
+    await enter("button:has-text('Confirm decision')");
+    if (width === 390) await wait("#receipt:has-text('Outcome unknown')");
+    else {
+      await wait("#receipt:has-text('recorded')");
+      await wait("#notice:has-text('Could not refresh')");
+      await click("#retry");
+      await wait("#result:has-text('0 pending')");
+      await wait("#receipt:has-text('recorded')");
+    }
+    assert.equal(calls.filter(c => c.name === "reconcile_confirm").length,1);
+    assert(!await page.evaluate(() => JSON.stringify(sessionStorage).includes("explanation")));
+  }
   if (purpose === "timeline") {
     await enter("#row-0");
     await wait("#timeline-open");
@@ -307,6 +348,7 @@ async function check(browser, width) {
   assert(await page.evaluate(() => !sessionStorage.length));
   assert(calls.every(c => ["describe","query","get"].includes(c.name) ||
     purpose.startsWith("impact") && ["timeline","impact"].includes(c.name) ||
+    purpose === "reconcile" && ["conflicts","reconcile_preview","reconcile_confirm","cancel_preview"].includes(c.name) ||
     purpose === "timeline" && ["timeline","get_at","changes","undo_preview","confirm_CorrectPrice"].includes(c.name) ||
     purpose === "listing-maintenance" && c.name === "preview_CorrectPrice" ||
     purpose === "playground" && ["preview_CorrectPrice","confirm_CorrectPrice"].includes(c.name)));
@@ -319,6 +361,6 @@ async function check(browser, width) {
   const browser = await chromium.launch({channel:"chrome"});
   try {
     await check(browser,1200);
-    if (["local","playground","timeline"].includes(purpose)) await check(browser,390);
+    if (["local","playground","timeline","reconcile"].includes(purpose)) await check(browser,390);
   } finally { await browser.close(); }
 })().catch(e => { console.error(e); process.exitCode = 1; });

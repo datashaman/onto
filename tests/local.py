@@ -55,7 +55,7 @@ def serve(binary, project, *purpose, **settings):
             assert token not in output and "private-555" not in output
 
 
-def exercise(binary, project, playground=False, temporal=False, **store):
+def exercise(binary, project, playground=False, temporal=False, reconcile=False, **store):
     def cli(*args, fail=False, **settings):
         p = subprocess.run(
             [binary, *args],
@@ -116,6 +116,258 @@ def exercise(binary, project, playground=False, temporal=False, **store):
 
     def call(name, status=200, **args):
         return request("tools/call", dict(name=name, arguments=args), status, session=sid)
+
+    if reconcile:
+        def run(*args, **kw):
+            return cli(*args, **store, **kw).strip()
+
+        def snapshot():
+            return run("snapshot", "create")
+
+        def price(key, *args):
+            return json.loads(run("get", "local", "Listing", key, *args))["price"]
+
+        def correct(key, value):
+            return run("act", "local", "CorrectPrice", key, json.dumps({"price": value}), "private edit")
+
+        def pending(*args):
+            return json.loads(run("conflicts", "local", *args))
+
+        def read(name, **args):
+            result = call(name, **args)
+            assert not result["isError"], result
+            return json.loads(result["content"][0]["text"])
+
+        def decision(session, method, **args):
+            params = dict(name="reconcile_" + method, arguments=args)
+            return request("tools/call", params, session=session)["structuredContent"]
+
+        def preview(session, choice, **kwargs):
+            return decision(session, "preview", **record, snapshot=version, decision=choice,
+                            action="CorrectPrice", reason="private review", field="price", **kwargs)
+
+        def confirm(session, draft):
+            return decision(session, "confirm", preview_id=draft["preview_id"])
+
+        cli("init", "--playground")
+        csv = project / "data/Listing.csv"
+        original = csv.read_text()
+        config = project / "ontology.yaml"
+        items = project / "items.json"
+        second = json.dumps(dict(id=2, amount=5, enabled=True, label="second", secret="two", parent=1)) + "\n"
+        items.write_text(json.dumps(dict(id=1, amount=0, enabled=True, label="001", secret="one", parent=2)) + "\n" + second)
+        config.write_text(config.read_text().replace("purposes:", """  Item:
+    source: items.json
+    key: id
+    properties: {id: {}, amount: {}, enabled: {}, label: {}, secret: {tags: [identifier]}, parent: {}}
+    links: {related: {to: Item, via: parent}}
+  Totals:
+    sql: SELECT 1 AS id, sum(amount) AS total FROM item
+    key: id
+    properties: {id: {}, total: {}}
+purposes:
+  nokey: {reads: [Item.label]}""", 1).replace("  local:", """  masked: {reads: [Listing.listing_id]}
+  readonly: {reads: [Listing.*]}
+  local:""").replace("Agent.name]", "Agent.name, Item.*, Totals.*]") + """
+  CorrectItem: {on: Item, set: [amount, enabled, label, secret], purposes: [local]}
+  Adjust: {on: Item, set: [amount], purposes: [local], rules: ["amount > 0"]}
+  Restore: {on: Item, set: [amount], purposes: [local], rules: ["enabled"]}
+""")
+        correct("4", "170000")
+        initial = snapshot()
+        unknown = pending()["items"][0]
+        assert unknown["baseline"] is None and unknown["matches"] and "previous" not in unknown
+        for key in ("1", "2", "3", "4"):
+            correct(key, "124000")
+            correct(key, "125000")
+        assert pending()["total"] == 0
+        csv.write_text(original.replace("120000", "125000"))
+        assert pending()["status"] == "outdated"
+        snapshot()
+        assert pending()["items"][0]["matches"]
+        csv.write_text(original.replace("170000", "170001"))
+        snapshot()
+        assert [r["key"] for r in pending()["items"]] == ["4"]
+        correct("4", "170002")
+        changed = csv.read_text().replace("120000", "130000").replace("150000", "130000").replace("165000", "130000")
+        csv.write_text(changed)
+        snapshot()
+        version = snapshot()
+        assert pending()["total"] == 3
+        assert json.loads(run("conflicts", "masked"))["total"] == 0
+        assert json.loads(run("conflicts", "readonly"))["items"][0]["actions"] == []
+        for key, choice, expected in [("1", "keep", "125000"), ("2", "accept", "130000"), ("3", "replace", "0135000")]:
+            record = dict(object="Listing", key=key)
+            with serve(binary, project, "local", **store) as (url, token, _, _):
+                sid = request()
+                other = request()
+                review = read("conflicts", **record)["items"][0]
+                assert review["baseline"] == initial and review["snapshot"] == version
+                assert review["source"] == "130000" and review["correction"] == "125000"
+                assert preview(sid, "replace", value="125000")["status"] == "use_keep"
+                assert preview(sid, "replace", value="130000")["status"] == "use_accept"
+                assert preview(sid, "replace", value="-1")["status"] == "rejected"
+                draft = preview(sid, choice, **({"value": expected} if choice == "replace" else {}))
+                assert draft["status"] == "ready", draft
+                assert confirm(other, draft)["status"] == "unavailable"
+                call("reconcile_confirm", 403, preview_id=draft["preview_id"], value="123")
+                competing = preview(other, "accept")
+                receipt = confirm(sid, draft)
+                assert receipt["status"] == "recorded", receipt
+                assert confirm(sid, draft)["status"] == "unavailable"
+                assert confirm(other, competing)["status"] == "conflict"
+                timeline = read("timeline", **record)
+                assert timeline["entries"][0]["decision"] == choice and "undo" not in timeline
+                assert "private review" not in str(timeline)
+            assert price(key) == expected and price(key, "--at", version) == "125000"
+            assert price(key, "--at", receipt["version"]) == expected
+            history = json.loads(run("history", "Listing", key))
+            assert len(history) == 3 and history[-1]["decision_id"] == receipt["version"]
+            assert history[-1]["original"] == history[1]["id"] and history[-1]["reason"] == "private review"
+            assert not pending("Listing", key)["items"] and csv.read_text() == changed
+        events = [json.loads(line) for line in run("events", "--after", version).splitlines()]
+        assert [e["kind"] for e in events] == ["keep", "accept", "replace"]
+        assert "private" not in str(events)
+        csv.write_text(changed.replace("130000", "140000"))
+        version = snapshot()
+        assert price("2") == "140000" and "140000" in run("query", "local", "SELECT price FROM listing WHERE listing_id='2'")
+        assert [(r["key"], r["previous"]) for r in pending()["items"]] == [("1", "130000"), ("3", "130000")]
+        with serve(binary, project, "local", **store) as (url, token, _, _):
+            sid = request()
+            draft = preview(sid, "keep")
+            version = snapshot()
+            assert confirm(sid, draft)["status"] == "conflict"
+            draft = preview(sid, "replace", value="155000")
+            correct("3", "150000")
+            assert confirm(sid, draft)["status"] == "conflict"
+            record["key"] = "1"
+            draft = preview(sid, "accept")
+            csv.write_text(changed.replace("130000", "0"))
+            assert confirm(sid, draft)["status"] == "conflict"
+            correct("2", "123000")
+            version = snapshot()
+            assert preview(sid, "accept")["status"] == "rejected"
+            assert pending("Listing", "2")["items"][0]["baseline"] is None
+            csv.write_text(changed.replace("130000", "160000"))
+            version = snapshot()
+            left, right = request(), request()
+            a, b = preview(left, "keep"), preview(right, "accept")
+            with ThreadPoolExecutor(2) as pool:
+                futures = [pool.submit(confirm, left, a), pool.submit(confirm, right, b)]
+                assert sorted(job.result()["status"] for job in futures) == ["conflict", "recorded"]
+        # A single multi-field edit. Only the selected field follows the source after release.
+        def item(key, *args):
+            return json.loads(run("get", "local", "Item", key, *args))
+
+        draft_fields = dict(amount=8, enabled=True, label="009", secret="private-555")
+        run("act", "local", "CorrectItem", "1", json.dumps(draft_fields), "original")
+        updated = dict(id=1, amount=None, enabled=False, label="", secret="private-555", parent=2)
+        items.write_text(json.dumps(updated) + "\n" + second)
+        version = snapshot()
+        with serve(binary, project, "local", **store) as (url, token, _, _):
+            sid = request()
+            record = dict(object="Item", key="1")
+            reviews = read("conflicts", **record)
+            fields = {r["field"]: r for r in reviews["items"]}
+            assert set(fields) == {"amount", "enabled", "label"} and reviews["total"] == 3
+            assert fields["amount"]["source"] is None and fields["amount"]["previous"] == "0"
+            assert fields["enabled"]["source"] == "false" and fields["label"]["source"] == ""
+            assert fields["label"]["actions"] == [] and fields["label"]["correction"] == "009"
+            assert fields["amount"]["actions"] == ["Adjust", "Restore"]
+            params = dict(**record, snapshot=version, decision="accept", reason="supplier", field="amount")
+            assert decision(sid, "preview", action="CorrectItem", **params)["status"] == "unavailable"
+            assert decision(sid, "preview", action="Adjust", **params)["status"] == "rejected"
+            draft = decision(sid, "preview", action="Restore", **params)
+            assert draft["result"] is None
+            released = confirm(sid, draft)["version"]
+            assert read("conflicts", **record)["total"] == 2
+            assert read("get_at", **record, version=released).get("amount") is None
+        for at, amount, total in [(version, 8, 13), (released, None, 5)]:
+            at_args = ("--at", at)
+            row = item("1", *at_args)
+            assert row.get("amount") == amount and row["enabled"] and row["label"] == "009"
+            assert item("2", *at_args)["related"].get("amount") == amount
+            assert json.loads(run("get", "local", "Totals", "1", *at_args))["total"] == total
+        assert json.loads(run("conflicts", "nokey", "Item", "1"))["total"] == 0
+        assert "private-555" not in str(pending())
+        updated["amount"] = 6
+        items.write_text(json.dumps(updated) + "\n" + second)
+        snapshot()
+        assert item("1")["amount"] == 6
+        run("act", "local", "Restore", "1", '{"amount":0}', "later edit")
+        assert item("1")["amount"] == 0
+        # Pagination counts only visible differences. A stale draft must never publish.
+        for i in range(1, 13):
+            correct(str(i), "123456")
+        rows = csv.read_text().splitlines()
+        csv.write_text(rows[0] + "\n" + "".join(f"{i},123457,7\n" for i in range(1, 13)))
+        version = snapshot()
+        with serve(binary, project, "masked", **store) as (url, token, _, _):
+            sid = request()
+            assert read("conflicts") == dict(status="current", purpose="masked", items=[], total=0, next=None)
+        with serve(binary, project, "local", **store) as (url, token, _, _):
+            sid = request()
+            first = read("conflicts")
+            last = read("conflicts", offset=str(first["next"]))
+            assert first["total"] == 14 and last["next"] is None and len(last["items"]) == 4
+            record = dict(object="Listing", key="1")
+            draft = preview(sid, "accept")
+            call("cancel_preview")
+            assert confirm(sid, draft)["status"] == "unavailable"
+            if not store:
+                # Fail the last insert after the release and version have been written.
+                with closing(sqlite3.connect(project / ".onto/edits.sqlite")) as db:
+                    db.execute("CREATE TRIGGER fail BEFORE INSERT ON onto_decisions BEGIN SELECT RAISE(ABORT,'test'); END;")
+                    draft = preview(sid, "accept")
+                    call("reconcile_confirm", 503, preview_id=draft["preview_id"])
+                    assert price("1") == "123456" and not run("events", "--after", version)
+                    db.execute("DROP TRIGGER fail")
+            draft = preview(sid, "keep")
+            with ThreadPoolExecutor(2) as pool:
+                capture = pool.submit(snapshot)
+                race = pool.submit(confirm, sid, draft)
+                version = capture.result()
+                assert race.result()["status"] in ("conflict", "recorded")
+            assert not run("events", "--after", version)
+            record["key"] = "2"
+            draft = preview(sid, "replace", value="123459")
+            with ThreadPoolExecutor(2) as pool:
+                editor = pool.submit(correct, "2", "123458")
+                race = pool.submit(confirm, sid, draft)
+                result = race.result()
+                try:
+                    editor.result()
+                except AssertionError as error:
+                    assert "record changed, reread before editing" in str(error) and result["status"] == "recorded", error
+            assert price("2") in ("123458", "123459")
+            record["key"] = "3"
+            draft = preview(sid, "accept")
+            before = run("history", "Listing", "3")
+            yaml = config.read_text()
+            config.write_text(yaml.replace("Listing.price, ", ""))
+            assert confirm(sid, draft)["status"] == "unavailable"
+            config.write_text(yaml)
+            assert run("history", "Listing", "3") == before
+            source = csv.read_bytes()
+            blob = project / ".onto/versions" / hashlib.sha256(source).hexdigest()
+            draft = preview(sid, "accept")
+            blob.chmod(0o600)
+            blob.write_bytes(b"corrupt")
+            assert confirm(sid, draft)["status"] == "unavailable"
+            assert read("conflicts")["status"] == "unavailable"
+            blob.write_bytes(source)
+            blob.chmod(0o400)
+            csv.write_bytes(source + b"1,123457,7\n")
+            run("snapshot", "create", fail=True)
+            assert read("conflicts")["status"] == "outdated"
+            csv.write_bytes(source.replace(b"3,123457,7\n", b""))
+            snapshot()
+            assert read("conflicts", **record)["status"] == "unavailable"
+            csv.write_bytes(source)
+            run("snapshot", "create", fail=True)
+            assert read("conflicts", **record)["status"] == "unavailable"
+        print("Source reconciliation, replay and competing decisions passed")
+        return
 
     if temporal:
         def run(*args, **kw):
@@ -434,3 +686,5 @@ if __name__ == "__main__":
             exercise(Path(sys.argv[1]).resolve(), Path(folder), playground=True)
         with tempfile.TemporaryDirectory() as folder:
             exercise(Path(sys.argv[1]).resolve(), Path(folder), temporal=True)
+        with tempfile.TemporaryDirectory() as folder:
+            exercise(Path(sys.argv[1]).resolve(), Path(folder), reconcile=True)

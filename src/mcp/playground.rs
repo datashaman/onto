@@ -5,16 +5,29 @@ use uuid::Uuid;
 
 pub(crate) struct Proposal {
     pub id: Uuid,
-    pub action: String,
-    undo: Option<String>,
     created: Instant,
     args: Map<String, Value>,
+    draft: Draft,
+}
+enum Draft {
+    Review(temporal::Guard),
+    Edit(EditDraft),
+}
+struct EditDraft {
+    action: String,
+    undo: Option<String>,
     revision: i64,
     source: [u8; 32],
     changes: Value,
 }
 
 impl Proposal {
+    pub fn accepts(&self, name: &str) -> bool {
+        match &self.draft {
+            Draft::Review(_) => name == "reconcile_confirm",
+            Draft::Edit(e) => name.strip_prefix("confirm_") == Some(&e.action),
+        }
+    }
     pub fn valid(&self) -> bool {
         self.created.elapsed() < Duration::from_secs(300)
     }
@@ -72,15 +85,17 @@ impl OntoMcp {
         params.insert("key".into(), json!(key));
         params.insert("reason".into(), args["reason"].clone());
         let (mut result, mut proposal) = self.propose(&action, &params, id, None).await?;
-        if let Some(p) = &mut proposal {
-            if p.revision != revision
-                || p.changes
+        if let Some(p) = &mut proposal
+            && let Draft::Edit(e) = &mut p.draft
+        {
+            if e.revision != revision
+                || e.changes
                     .as_object()
                     .is_none_or(|c| c.iter().any(|(f, v)| v["after"] != before[f]))
             {
                 return Err("stale or lossy restoration".into());
             }
-            p.undo = Some(version.to_owned());
+            e.undo = Some(version.to_owned());
             result["action"] = json!(action);
             result["undo"] = json!(version);
         }
@@ -105,7 +120,12 @@ impl OntoMcp {
             return Ok(reject());
         }
         let revision = self.pool.revision(&a.on, key).await?;
-        if prior.is_some_and(|p| p.revision != revision) {
+        let expected = match prior.map(|p| &p.draft) {
+            Some(Draft::Edit(e)) => Some(e),
+            Some(Draft::Review(_)) => return Ok(conflict()),
+            None => None,
+        };
+        if expected.is_some_and(|e| e.revision != revision) {
             return Ok(conflict());
         }
         let ctx = new_ctx();
@@ -117,7 +137,7 @@ impl OntoMcp {
         digest.update(raw.schema().to_string());
         digest.update(json_rows(std::slice::from_ref(&raw))?);
         let source: [u8; 32] = digest.finalize().into();
-        if prior.is_some_and(|p| p.source != source) {
+        if expected.is_some_and(|e| e.source != source) {
             return Ok(conflict());
         }
         let ctx = new_ctx();
@@ -180,13 +200,13 @@ impl OntoMcp {
                     return Ok((json!({"status":"unchanged"}), None));
                 }
                 let changes = Value::Object(changes);
-                if let Some(p) = prior {
-                    if !p.valid() || p.changes != changes {
+                if let (Some(p), Some(e)) = (prior, expected) {
+                    if !p.valid() || e.changes != changes {
                         return Ok(conflict());
                     }
                     let edit = append_edit(
                         &self.o,
-                        p.undo.as_deref(),
+                        e.undo.as_deref(),
                         &self.pool,
                         &self.user,
                         &self.purpose,
@@ -219,21 +239,52 @@ impl OntoMcp {
                 let result = json!({"status":"ready","preview_id":id.to_string(),"key":key,"reason":reason,"checks":checks,"changes":changes});
                 let proposal = Proposal {
                     id,
-                    action: action.into(),
-                    undo: None,
                     created: Instant::now(),
                     args: args.clone(),
-                    revision,
-                    source,
-                    changes,
+                    draft: Draft::Edit(EditDraft {
+                        action: action.into(),
+                        undo: None,
+                        revision,
+                        source,
+                        changes,
+                    }),
                 };
                 Ok((result, Some(proposal)))
             }
         }
     }
 
+    pub(crate) async fn reconcile(
+        &self,
+        args: &Map<String, Value>,
+        id: Uuid,
+        prior: Option<&temporal::Guard>,
+    ) -> Result<(Value, Option<Proposal>)> {
+        let reader = temporal::Reader {
+            o: &self.o,
+            db: &self.pool,
+            user: &self.user,
+            purpose: &self.purpose,
+            obj: args["object"].as_str().ok_or("missing object")?,
+            key: args["key"].as_str().ok_or("missing key")?,
+        };
+        let (mut data, guard) = reader.reconcile(args, prior).await?;
+        let proposal = guard.map(|g| {
+            data["preview_id"] = json!(id.to_string());
+            Proposal {
+                id,
+                created: Instant::now(),
+                args: args.clone(),
+                draft: Draft::Review(g),
+            }
+        });
+        Ok((data, proposal))
+    }
     pub(crate) async fn confirm(&self, p: Proposal) -> Result<Value> {
-        Ok(self.propose(&p.action, &p.args, p.id, Some(&p)).await?.0)
+        match &p.draft {
+            Draft::Review(g) => Ok(self.reconcile(&p.args, p.id, Some(g)).await?.0),
+            Draft::Edit(e) => Ok(self.propose(&e.action, &p.args, p.id, Some(&p)).await?.0),
+        }
     }
 }
 
@@ -241,13 +292,15 @@ impl OntoMcp {
 fn preview_expires_after_five_minutes() {
     let mut p = Proposal {
         id: Uuid::new_v4(),
-        action: "Fix".into(),
-        undo: None,
         created: Instant::now(),
         args: Map::new(),
-        revision: 0,
-        source: [0; 32],
-        changes: Value::Null,
+        draft: Draft::Edit(EditDraft {
+            action: "Fix".into(),
+            undo: None,
+            revision: 0,
+            source: [0; 32],
+            changes: Value::Null,
+        }),
     };
     assert!(p.valid());
     p.created -= Duration::from_secs(300);
