@@ -253,7 +253,9 @@ def postgres_source(socket):
     """)
     url = "postgres://reader@localhost/crm?host=" + quote(socket, safe="")
     settings = dict(CRM_DATABASE_URL=url)
+    from guided import database
     args = ("init", "postgres://crm", "--schema", "sales")
+    database(BINARY, args[1:], 3, **settings)
     with tempfile.TemporaryDirectory() as project:
         run(*args, ONTO_DIR=project, **settings)
         assert "ignored" in (Path(project) / "ontology.yaml").read_text()

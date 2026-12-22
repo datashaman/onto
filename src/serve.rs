@@ -407,7 +407,7 @@ impl Service {
                 Backend::Shared(s) => &mcp::OntoMcp::shared(s.ontology.clone(), scope.clone().ok_or(Status::FORBIDDEN)?),
                 Backend::Local(local) => match &local.app {
                     local::App::Explorer(server) => server.as_ref(),
-                    local::App::Author(_) => return Err(Status::NOT_FOUND),
+                    local::App::Author(_) | local::App::Preview(_) => return Err(Status::NOT_FOUND),
                 },
             };
             let success = |result: Value| reply(Status::OK, json!({"jsonrpc":"2.0","id":id,"result":result}));
@@ -694,16 +694,34 @@ fn address(default: &str) -> Result<std::net::SocketAddr> {
 pub enum Mode<'a> {
     Shared,
     Author,
+    Preview(Bytes),
     Local(Option<&'a str>),
 }
 
 pub async fn run(mode: Mode<'_>) -> Result<()> {
+    start(mode, false).await
+}
+
+pub async fn launch(mode: Mode<'_>) -> Result<()> {
+    start(mode, true).await
+}
+
+async fn start(mode: Mode<'_>, open: bool) -> Result<()> {
     let limits = Arc::new(limits::load()?);
     let runtime = datafusion::execution::runtime_env::RuntimeEnvBuilder::new().with_memory_limit(limits.memory, 1.0).build_arc()?;
     RUNTIME.set(runtime).map_err(|_| "runtime already initialized")?;
     let (backend, listener) = match mode {
-        Mode::Local(_) | Mode::Author => {
+        Mode::Local(_) | Mode::Author | Mode::Preview(_) => {
             let (service, listener) = local::Local::open(&mode, address("127.0.0.1:0")?).await?;
+            if open {
+                let url = format!("http://{}/", listener.local_addr()?);
+                tokio::spawn(async move {
+                    let opener = if cfg!(target_os = "macos") { "/usr/bin/open" } else { "/usr/bin/xdg-open" };
+                    if !tokio::process::Command::new(opener).arg(&url).status().await.is_ok_and(|s| s.success()) {
+                        eprintln!("Open {url} manually and paste the private token.");
+                    }
+                });
+            }
             (Backend::Local(service), listener)
         }
         Mode::Shared => {

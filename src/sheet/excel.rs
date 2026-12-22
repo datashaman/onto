@@ -119,6 +119,7 @@ fn workbook(bytes: &[u8], file: &str, selection: &Selection) -> Result<Vec<Tab>>
     let mut targets = HashSet::new();
     let mut remaining = MAX_CELLS;
     let mut string_bytes = MAX_BYTES * 2;
+    let mut grids = BTreeMap::new();
     for sheet in named(xml(&book)?.root(), "sheet") {
         let name = sheet.attribute("name").ok_or("missing title")?;
         if !selection.wants(name, name) {
@@ -150,10 +151,17 @@ fn workbook(bytes: &[u8], file: &str, selection: &Selection) -> Result<Vec<Tab>>
         if !targets.insert(path.clone()) {
             return Err("duplicate worksheet target".into());
         }
+        if grids.insert(name.to_owned(), path).is_some() { return Err("duplicate worksheet".into()); }
+    }
+    if selection.guided {
+        let names = guide::sources("Worksheets", grids.keys().cloned().collect())?;
+        grids.retain(|n,_| names.contains(n));
+    }
+    for (name,path) in grids {
         let data = part(&mut zip, &path)?;
         let doc = xml(&data)?;
         let rows = grid(doc.root(), &strings, &dates, &mut remaining, &mut string_bytes);
-        out.push(Tab { name: name.into(), source: format!("xlsx://./{file}#{name}"), rows });
+        out.push(Tab { source: format!("xlsx://./{file}#{name}"), name, rows });
     }
     Ok(out)
 }

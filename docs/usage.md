@@ -11,6 +11,48 @@ For a new project, run `onto init ./data` against a directory of [supported file
 or [discover PostgreSQL tables](#read-postgresql-and-join-files). Discovery creates a purpose called
 `local` with no grants. Review the generated objects before allowing reads.
 
+## Guided setup
+
+In a terminal, start in a fresh project directory. Choose one command.
+For a private Sheet, [sign in first](#sign-in-to-google-sheets). Quote the link.
+It can remain in shell history, so use the alias form on shared machines.
+
+```sh
+onto init 'https://docs.google.com/spreadsheets/d/<document-id>/edit?gid=0#gid=0'
+onto init --guided sheets://sales
+onto init --guided ./operations.xlsx
+onto init --guided sqlite://./business.db
+onto init --guided postgres://crm --schema sales
+onto init --guided mysql://shop --schema sales
+onto init --guided mariadb://shop --schema sales
+```
+
+A link with a tab ID selects only that visible tab. Otherwise choose worksheets
+or tables by number, separated by commas. Review the selection. Enter `q` to
+cancel before saving. Database tables use their existing primary keys.
+
+- **Preview a spreadsheet.** Press Enter at the key prompt. Choose at least
+  one field per tab. The whole selection becomes a temporary read-only preview.
+  Possible identifiers are excluded. The browser receives all selected values
+  at once, up to the configured result limits (1,000 rows and 1 MiB by default).
+  Rerun to refresh. No project, MCP endpoint, edit store or record links are created.
+- **Save a project.** Confirm a permanent key for every worksheet. A priority
+  or title can change even if it is unique today. Select explicit reads for
+  `local` or press Enter to deny all. Review identifier warnings, links and
+  denied fields. Saving creates `ontology.yaml` and `onto.tests.yaml`, updates
+  ignore rules and runs the policy tests. No actions are granted.
+
+At the Explorer prompt choose `y` to open a browser or `manual` to print the
+link. Paste the token from the private file shown in the terminal. Stop with
+Ctrl-C. Declining launch ends a preview or leaves a saved project on disk.
+
+A pasted link uses the alias `sheets` unless you choose another after a conflict.
+The ID stays in memory. Before reopening a saved project in another shell,
+copy the ID between `/d/` and `/edit` and set
+`export SHEETS_SPREADSHEET_ID='<document-id>'`, substituting your uppercase
+alias for `SHEETS`. Keep the alias tied to that document. For scripts use
+the non-interactive discovery commands below.
+
 ## Discover files
 
 Start in an empty directory. For a standalone example, create
@@ -234,7 +276,7 @@ version. The operator history includes the original edit, evidence and reason.
 Decisions appear once in `onto events` as `keep`, `accept` or `replace`. Undo cannot
 reverse a decision. To override a released value again, make a fresh correction.
 
-Onto v0.20.0 can read snapshots from v0.13.0 through v0.19.0. Back up the project and upgrade all readers
+Onto v0.21.0 can read snapshots from v0.13.0 through v0.20.0. Back up the project and upgrade all readers
 and writers together before recording decisions. Older binaries cannot interpret
 release entries. Reviews use the same database and snapshot backups as history.
 
@@ -594,7 +636,7 @@ Run `onto doctor` for offline checks of configuration, file access, required env
 
 ### Check pull requests
 
-The [GitHub Action](../action.yml) uses a verified v0.20.0 Linux x86-64 archive. Obtain the reviewed release commit and archive SHA-256 independently of the candidate branch. In a consumer repository, set `ONTO_ACTION_COMMIT` to that full 40-character commit and `ONTO_ARCHIVE_SHA256` to the 64 lowercase hex digits for `onto-linux-x86_64.tar.gz`. Set `ONTO_CHECKOUT` to your trusted Onto checkout at that commit and render the [workflow template](../examples/github/policy-review.yml).
+The [GitHub Action](../action.yml) uses a verified v0.21.0 Linux x86-64 archive. Obtain the reviewed release commit and archive SHA-256 independently of the candidate branch. In a consumer repository, set `ONTO_ACTION_COMMIT` to that full 40-character commit and `ONTO_ARCHIVE_SHA256` to the 64 lowercase hex digits for `onto-linux-x86_64.tar.gz`. Set `ONTO_CHECKOUT` to your trusted Onto checkout at that commit and render the [workflow template](../examples/github/policy-review.yml).
 
 ```sh
 mkdir -p .github/workflows

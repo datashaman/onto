@@ -213,6 +213,25 @@ pub async fn init(dir: &str, keys: &[&str]) -> Result<()> {
         None if relational::matches(dir) => relational::discover(dir, keys).await?,
         None => files(dir, keys).await?,
     };
+    let (yaml, tests) = generate(&datasets, None)?;
+    std::fs::File::create_new("ontology.yaml")?.write_all(yaml.as_bytes())?;
+    match std::fs::File::create_new("onto.tests.yaml") {
+        Ok(mut file) => file.write_all(tests.as_bytes())?,
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => println!("Kept existing onto.tests.yaml"),
+        Err(e) => return Err(e.into()),
+    }
+    ignore_files()?;
+    println!(
+        "Created ontology.yaml with no grants. Identifier detection is incomplete. Review tags, links and grants, update onto.tests.yaml and run onto test."
+    );
+    Ok(())
+}
+
+pub fn sensitive(f: &str) -> bool {
+    ["email", "phone", "mobile", "ssn", "passport"].iter().any(|token| f.to_lowercase().contains(token))
+}
+
+pub fn generate(datasets: &BTreeMap<String, Dataset>, reads: Option<&[String]>) -> Result<(String, String)> {
     let mut names = HashSet::new();
     if datasets.keys().any(|name| !names.insert(name.to_lowercase())) {
         return Err("object names must be unique ignoring case".into());
@@ -222,10 +241,21 @@ pub async fn init(dir: &str, keys: &[&str]) -> Result<()> {
     }
     let mut yaml = "objects:\n".to_owned();
     let mut cases = vec![];
-    for (name, data) in &datasets {
+    for (name, data) in datasets {
         let mut props = Map::new();
         for f in data.fields.keys() {
-            let sensitive = ["email", "phone", "mobile", "ssn", "passport"].iter().any(|token| f.to_lowercase().contains(token));
+            let sensitive = sensitive(f);
+            if let Some(grants) = reads {
+                let read = format!("{name}.{f}");
+                let expect = if !grants.contains(&read) {
+                    "denied"
+                } else if sensitive {
+                    "requires_justification"
+                } else {
+                    "allowed"
+                };
+                cases.push(json!({"purpose":"local","read":read,"expect":expect}));
+            }
             if sensitive {
                 println!("Possible identifier: {name}.{f}");
             }
@@ -246,12 +276,14 @@ pub async fn init(dir: &str, keys: &[&str]) -> Result<()> {
         for line in serde_norway::to_string(&json!({(name):object}))?.lines() {
             yaml += &format!("  {line}\n");
         }
-        cases.push(json!({"purpose":"local", "read":format!("{name}.{}",data.key), "expect":"denied"}));
-        if data.http.is_some() || alias.is_some() || relational::matches(dir) || sheet::matches(&data.source) {
+        if reads.is_none() {
+            cases.push(json!({"purpose":"local", "read":format!("{name}.{}",data.key), "expect":"denied"}));
+        }
+        if data.http.is_some() || data.source.starts_with("postgres://") || relational::matches(&data.source) || sheet::matches(&data.source) {
             continue;
         }
         let mut links = false;
-        for (other, target) in &datasets {
+        for (other, target) in datasets {
             if name == other {
                 continue;
             }
@@ -272,15 +304,12 @@ pub async fn init(dir: &str, keys: &[&str]) -> Result<()> {
             }
         }
     }
-    yaml += "purposes:\n  local:\n    reads: []\nactions: {}\n";
+    yaml += &format!("purposes:\n  local:\n    reads: {}\nactions: {{}}\n", serde_json::to_string(reads.unwrap_or_default())?);
     load(&yaml)?;
-    let tests = serde_norway::to_string(&json!({"cases":cases}))?;
-    std::fs::File::create_new("ontology.yaml")?.write_all(yaml.as_bytes())?;
-    match std::fs::File::create_new("onto.tests.yaml") {
-        Ok(mut file) => file.write_all(tests.as_bytes())?,
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => println!("Kept existing onto.tests.yaml"),
-        Err(e) => return Err(e.into()),
-    }
+    Ok((yaml, serde_norway::to_string(&json!({"cases":cases}))?))
+}
+
+pub fn ignore_files() -> Result<()> {
     let ignore = Path::new(".gitignore");
     let existing = match std::fs::read_to_string(ignore) {
         Ok(s) => s,
@@ -296,9 +325,6 @@ pub async fn init(dir: &str, keys: &[&str]) -> Result<()> {
         }
         writeln!(file, "{}", missing.join("\n"))?;
     }
-    println!(
-        "Created ontology.yaml with no grants. Identifier detection is incomplete. Review tags, links and grants, update onto.tests.yaml and run onto test."
-    );
     Ok(())
 }
 

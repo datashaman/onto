@@ -134,7 +134,7 @@ pub async fn discover(alias: &str, args: &[&str]) -> Result<BTreeMap<String, Dat
     let mut datasets = catalog(&mut tx, schema, &tables).await?;
     datasets.retain(|name, data| {
         if data.key.is_empty() || !plain(name) || !data.fields.keys().all(|f| plain(f)) {
-            eprintln!("Skipped {name}: requires a readable single-column primary key and plain identifiers");
+            eprintln!("Skipped {name:?}: requires a readable single-column primary key and plain identifiers");
             return false;
         }
         data.source = format!("postgres://{alias}/{schema}/{name}");

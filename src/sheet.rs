@@ -47,6 +47,7 @@ struct Tab {
 struct Selection<'a> {
     tabs: Vec<&'a str>,
     discovery: bool,
+    guided: bool,
 }
 
 impl Selection<'_> {
@@ -63,7 +64,7 @@ async fn read(dir: &Path, base: &str, selection: Selection<'_>) -> Result<Vec<Ta
     }
 }
 
-pub async fn discover(input: &str, mut args: &[&str]) -> Result<BTreeMap<String, Dataset>> {
+fn base(input: &str) -> Result<String> {
     let base = if input.starts_with("sheets:") {
         source(&format!("{input}/0"))?;
         input.to_owned()
@@ -72,6 +73,25 @@ pub async fn discover(input: &str, mut args: &[&str]) -> Result<BTreeMap<String,
         source(&format!("{base}#Tab"))?;
         base
     };
+    Ok(base)
+}
+
+pub async fn guided(input: &str, gid: Option<&str>) -> Result<BTreeMap<String, (String, Table)>> {
+    let base = base(input)?;
+    let selection = Selection { tabs: gid.into_iter().collect(), discovery: gid.is_none(), guided: true };
+    eprintln!("Hidden rows and columns are included.");
+    let mut out = BTreeMap::new();
+    for tab in read(Path::new("."), &base, selection).await? {
+        if !plain(&tab.name) { return Err("unsupported tab name".into()); }
+        let table = Table::parse(tab.rows?, Some(&tab.name))?;
+        if out.insert(tab.name, (tab.source,table)).is_some() { return Err("duplicate tab".into()); }
+    }
+    if out.is_empty() { return Err("missing, hidden or unsupported worksheet".into()); }
+    Ok(out)
+}
+
+pub async fn discover(input: &str, mut args: &[&str]) -> Result<BTreeMap<String, Dataset>> {
+    let base = base(input)?;
     let mut tabs = vec![];
     while let ["--sheet", name, rest @ ..] = args {
         if !plain(name) || tabs.contains(name) {
@@ -89,7 +109,7 @@ pub async fn discover(input: &str, mut args: &[&str]) -> Result<BTreeMap<String,
     }
     eprintln!("Hidden rows and columns are included. Confirm permanent keys before enabling corrections.");
     let mut data = BTreeMap::new();
-    let selection = Selection { tabs: tabs.clone(), discovery: true };
+    let selection = Selection { tabs: tabs.clone(), discovery: true, guided: false };
     let worksheets = read(Path::new("."), &base, selection).await?;
     let single = worksheets.len() == 1;
     for tab in worksheets {
@@ -131,7 +151,7 @@ pub async fn batches<'a>(
         let tabs = group.iter().map(|g| g.2).collect();
         let root = group[0].1.snapshot_root.as_deref().unwrap_or(dir);
         let mut tables = BTreeMap::new();
-        for tab in read(root, base, Selection { tabs, discovery: false }).await? {
+        for tab in read(root, base, Selection { tabs, discovery: false, guided: false }).await? {
             if tables.insert(tab.source, Table::parse(tab.rows?, None)?).is_some() {
                 return Err("ambiguous worksheet".into());
             }
@@ -144,4 +164,8 @@ pub async fn batches<'a>(
         }
     }
     Ok(out)
+}
+
+pub fn valid_id(s: &str) -> bool {
+    !s.is_empty() && s.len() <= 256 && s.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
 }

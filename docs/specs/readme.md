@@ -21,7 +21,7 @@ The next release guides operators from a spreadsheet link or database to Explore
 | [v0.18.0 · Spreadsheet sources](spreadsheet-sources.md) | Released | Discover Excel and Google Sheets tabs, confirm stable keys and keep corrections attached when rows move. |
 | [v0.19.0 · HTTP sources](http-sources.md) | Released | Join read-only REST collections to existing objects with bounded pagination, rate limits and optional caching. |
 | [v0.20.0 · Native Google authentication](google-auth.md) | Released | Sign in from the terminal, refresh Sheets access automatically and sign out locally. |
-| [v0.21.0 · Guided source onboarding](guided-onboarding.md) | Proposed | Choose worksheets or tables, review field grants and open Explorer. Preview spreadsheets without declaring a permanent key. |
+| [v0.21.0 · Guided source onboarding](guided-onboarding.md) | In progress | Choose worksheets or tables, review field grants and open Explorer. Preview spreadsheets without declaring a permanent key. |
 
 ## Who chooses Onto and why
 

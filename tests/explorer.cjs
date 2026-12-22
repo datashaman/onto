@@ -33,7 +33,19 @@ async function check(browser, width) {
   await page.fill("#token",token);
   await page.keyboard.press("Enter");
   await wait("#workspace");
-  if (purpose === "limited" || purpose === "impact-limit") {
+  if (purpose === "preview") {
+    await wait("tbody tr");
+    assert.equal(await page.locator("tbody tr").count(),10);
+    assert(await page.locator("#query").isHidden());
+    for (let i=0;i<3;i++) await click("#next");
+    assert.equal(await page.locator("tbody tr").count(),9);
+    await click("#sort-0");
+    await page.fill("#search","002");
+    await page.keyboard.press("Enter");
+    assert.equal(await page.locator("tbody tr").count(),1);
+    await result("002");
+    assert(!calls.length);
+  } else if (purpose === "limited" || purpose === "impact-limit") {
     await wait("#notice:has-text('result_rows')");
     await click("#retry");
     await wait("#notice:has-text('result_rows')");
@@ -430,6 +442,6 @@ async function check(browser, width) {
   const browser = await chromium.launch({channel:"chrome"});
   try {
     await check(browser,1200);
-    if (["local","playground","timeline","reconcile","database","sheet"].includes(purpose)) await check(browser,390);
+    if (["local","playground","timeline","reconcile","database","sheet","preview"].includes(purpose)) await check(browser,390);
   } finally { await browser.close(); }
 })().catch(e => { console.error(e); process.exitCode = 1; });

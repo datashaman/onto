@@ -14,6 +14,8 @@ onto diff --from <file> [--json] [--check]
 onto inspect <dataset> <tenant> --output <file>
 onto init                                              # read-only synthetic starter
 onto init --playground                                 # synthetic starter with price corrections
+onto init '<Google Sheets URL>'                        # terminal only
+onto init --guided <./FILE.xlsx|sheets://alias|database> [--schema NAME]
 onto init <directory> [Object=key ...]
 onto init <./FILE.xlsx|sheets://alias> [--sheet NAME ...] [Object=key ...]
 onto init https://host/path --alias NAME [--auth bearer|api_key|none] [--items FIELD] [--object NAME]

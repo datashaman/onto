@@ -145,7 +145,7 @@ impl Table {
         )
     }
 
-    pub fn inspect(self, name: &str, source: String, key: Option<&str>) -> Result<Dataset> {
+    pub fn profile(&self, name: &str, source: String) -> Result<(Dataset, Vec<&str>)> {
         if self.rows.is_empty() {
             return Err("no data to verify a key".into());
         }
@@ -165,6 +165,11 @@ impl Table {
                 Err(reason) => eprintln!("Skipped {name}.{field}: {reason}"),
             }
         }
+        Ok((data, candidates))
+    }
+
+    pub fn inspect(self, name: &str, source: String, key: Option<&str>) -> Result<Dataset> {
+        let (mut data, candidates) = self.profile(name, source)?;
         if candidates.is_empty() {
             return Err(
                 "no unique, nonblank text or integer column. Add a permanent id column with a distinct value per row"

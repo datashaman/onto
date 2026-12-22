@@ -33,6 +33,8 @@ def run(*args, fail=False, **settings):
 
 
 def exercise(source, *args, **settings):
+    from guided import database
+    database(binary, [source, *args], 3 if source.startswith("sqlite:") else 4, **settings)
     init = ["init", source, *args]
     config = Path("ontology.yaml")
     for t in ["compound", "absent", "unique_only"]:

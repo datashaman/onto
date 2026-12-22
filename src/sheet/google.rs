@@ -70,7 +70,7 @@ fn select(meta: &Value, id: &str, selection: &Selection) -> Result<BTreeMap<Stri
         if !selection.wants(name, &key) {
             continue;
         }
-        if !visible || (selection.discovery && !plain(name)) {
+        if !visible || ((selection.discovery || selection.guided) && !plain(name)) {
             if selection.discovery {
                 eprintln!("Skipped hidden or unsupported tab. Use a visible grid with a plain name.");
             }
@@ -79,6 +79,10 @@ fn select(meta: &Value, id: &str, selection: &Selection) -> Result<BTreeMap<Stri
         if wanted.insert(key, name.into()).is_some() {
             return Err("ambiguous tab ID".into());
         }
+    }
+    if selection.guided && selection.discovery {
+        let names = guide::sources("Worksheets", wanted.values().cloned().collect())?;
+        wanted.retain(|_,name| names.contains(name));
     }
     Ok(wanted)
 }
@@ -163,11 +167,8 @@ fn decode(doc: &Value, id: &str, alias: &str, mut wanted: BTreeMap<String, Strin
 
 pub(super) async fn read(alias: &str, selection: &Selection<'_>) -> Result<Vec<Tab>> {
     let var = alias.to_ascii_uppercase();
-    let id = std::env::var(format!("{var}_SPREADSHEET_ID"))
-        .ok()
-        .filter(|s| {
-            !s.is_empty() && s.len() <= 256 && s.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
-        })
+    let id = guide::document(alias).or_else(|| std::env::var(format!("{var}_SPREADSHEET_ID")).ok())
+        .filter(|s| valid_id(s))
         .ok_or_else(|| format!("set {var}_SPREADSHEET_ID to a document ID"))?;
     let url = reqwest::Url::parse(&format!("https://sheets.googleapis.com/v4/spreadsheets/{id}"))?;
     if let Some(token) = auth::external(&var)? {
@@ -216,7 +217,7 @@ mod tests {
     #[tokio::test]
     async fn unauthorized_restarts_at_metadata_only_once() -> Result<()> {
         use std::io::{BufRead, BufReader};
-        let selection = Selection { tabs: vec!["0"], discovery: false };
+        let selection = Selection { tabs: vec!["0"], discovery: false, guided: false };
         for failed in [0, 1, 2] {
             let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
             let url = reqwest::Url::parse(&format!("http://{}/", listener.local_addr()?))?;
@@ -261,7 +262,13 @@ mod tests {
                 {"values":[{"userEnteredValue":{"stringValue":"002"}},{"userEnteredValue":{"numberValue":150}}]}
             ]}]
         }]});
-        let selection = Selection { tabs: vec!["0"], discovery: false };
+        let selection = Selection { tabs: vec!["0"], discovery: false, guided: false };
+        let guided = Selection { tabs: vec!["0"], discovery: false, guided: true };
+        let mut multi = doc.clone();
+        multi["sheets"].as_array_mut().unwrap().push(json!({"properties":{"title":"Other","sheetId":1,"sheetType":"GRID"}}));
+        assert_eq!(select(&multi, "doc", &guided)?, BTreeMap::from([("0".into(), "Orders".into())]));
+        multi["sheets"][0]["properties"]["hidden"] = json!(true);
+        assert!(select(&multi, "doc", &guided)?.is_empty());
         let wanted = select(&doc, "doc", &selection)?;
         let tab = decode(&doc, "doc", "sales", wanted.clone())?.remove(0);
         assert_eq!(tab.source, "sheets://sales/0");

@@ -6,6 +6,7 @@ use std::{
 };
 
 pub(super) enum App {
+    Preview(Bytes),
     Explorer(Box<mcp::OntoMcp>),
     Author(Arc<author::Editor>),
 }
@@ -20,6 +21,9 @@ pub(super) struct Local {
 
 impl Local {
     pub async fn open(mode: &Mode<'_>, addr: SocketAddr) -> Result<(Self, TcpListener)> {
+        if let Mode::Preview(data) = mode {
+            return Self::bind(App::Preview(data.clone()), TcpListener::bind(addr).await?, "", "").await;
+        }
         let yaml = fs::read_to_string("ontology.yaml").map_err(|_| "cannot read ontology.yaml, check ONTO_DIR")?;
         let o = load(&yaml).map_err(|_| "invalid ontology.yaml, run onto doctor")?;
         if o.security.is_some() {
@@ -58,8 +62,12 @@ impl Local {
                 server.local_http = true;
                 (App::Explorer(Box::new(server)), listener, purpose)
             }
-            Mode::Shared => unreachable!(),
+            Mode::Preview(_) | Mode::Shared => unreachable!(),
         };
+        Self::bind(app, listener, &purpose, backend).await
+    }
+
+    async fn bind(app: App, listener: TcpListener, purpose: &str, backend: &str) -> Result<(Self, TcpListener)> {
         let addr = listener.local_addr()?;
         let project = std::env::current_dir()?;
         let mut base = std::env::temp_dir().canonicalize()?;
@@ -108,6 +116,8 @@ Restarting changes the token and may change the port. Set ONTO_LISTEN for a fixe
 Use only on this machine. Inspect history before repeating an edit after a lost reply."#,
                 names.join(", ")
             );
+        } else if matches!(app, App::Preview(_)) {
+            eprintln!("Temporary preview · Explorer  {origin}/\nPaste the output of (cat '{path}') into this tab. Stop with Ctrl-C.");
         } else {
             eprintln!(
                 "Onto · Author  {origin}/\nPrivate operator token exposes full configuration including source locations, SQL and rules.\nPaste the output of (cat '{path}') into this tab. Stop with Ctrl-C."
@@ -140,6 +150,18 @@ Use only on this machine. Inspect history before repeating an edit after a lost 
         {
             return Some(reply(Status::FORBIDDEN, Value::Null));
         }
+        if let App::Preview(data) = &self.app {
+            match (req.method().as_str(), req.uri().path()) {
+                ("GET", "/preview") => {
+                    if let Err(code) = self.authenticate(h) { return Some(reply(code, Value::Null)); }
+                    return Some(Response::builder().header("Content-Type", "application/json")
+                        .header("Cache-Control", "no-store").header("X-Content-Type-Options", "nosniff")
+                        .body(Full::new(data.clone())).unwrap());
+                }
+                ("GET", "/" | "/explorer.js" | "/explorer.css") => (),
+                _ => return Some(reply(Status::NOT_FOUND, Value::Null)),
+            }
+        }
         let author = matches!(self.app, App::Author(_));
         let api = if author { "/author" } else { "/mcp" };
         if req.uri().path() == api {
@@ -151,6 +173,9 @@ Use only on this machine. Inspect history before repeating an edit after a lost 
                 ("text/javascript; charset=utf-8", concat!(include_str!("graph.js"), include_str!("author.js")))
             }
             ("GET", "/") => ("text/html; charset=utf-8", include_str!("explorer.html")),
+            ("GET", "/explorer.js") if matches!(self.app, App::Preview(_)) => {
+                ("text/javascript; charset=utf-8", concat!("'use strict'; document.body.dataset.preview='true';\n", include_str!("graph.js"), include_str!("explorer.js")))
+            }
             ("GET", "/explorer.js") if !author => {
                 ("text/javascript; charset=utf-8", concat!(include_str!("graph.js"), include_str!("explorer.js")))
             }

@@ -16,6 +16,10 @@ what needs approval.
 
 ## Explore a local project
 
+[Guided setup](usage.md#guided-setup) can launch Explorer directly.
+Temporary worksheet previews only support browsing the selected fields.
+Save a project with confirmed keys before connecting an agent.
+
 From a [configured project](usage.md), review the grants and run `onto test`.
 Choose a purpose explicitly when several exist. For a project with a single purpose, run
 

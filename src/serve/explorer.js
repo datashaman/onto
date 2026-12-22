@@ -2,6 +2,12 @@
 const el = id => document.getElementById(id);
 const text = (id, value) => { el(id).textContent = value; };
 const object = el("object");
+const temporary = document.body.dataset.preview === "true";
+if (temporary) {
+  for (const id of ["get","query","graph"]) el(id).hidden = true;
+  document.querySelector("#login h1").textContent = "Temporary preview";
+  document.querySelector("#login p").textContent = "Paste the private token listed by onto init.";
+}
 let token, session, catalog, sequence = 0, attempt = 0;
 
 
@@ -102,7 +108,7 @@ function browse() {
   const {name, search, field, op, value, offset = 0, desc} = view;
   const {key, table, fields} = catalog[name];
   const readable = key && fields[key] === "readable";
-  const columns = Object.keys(fields).filter(f => f !== key && fields[f] === "readable").slice(0, 3);
+  const columns = Object.keys(fields).filter(f => f !== key && fields[f] === "readable").slice(0, temporary ? undefined : 3);
   if (readable) columns.unshift(key);
   el("criteria").hidden = !columns.length;
   if (!columns.length) {
@@ -115,6 +121,22 @@ function browse() {
   for (const col of columns) el("field").add(new Option(col, col));
   for (const id of ["search","field","op","value"]) el(id).value = view[id] ?? (id === "op" ? "eq" : "");
   filters();
+  if (temporary) {
+    clearRead();
+    const data = catalog[name].values;
+    const compare = catalog[name].numeric.includes(sort) ? (x,y) => Number(x)-Number(y) : new Intl.Collator().compare;
+    const indices = data[sort].map((_,i) => i).filter(i =>
+      (!search || columns.some(c => data[c][i]?.toLowerCase().includes(search.toLowerCase()))) &&
+      (!field || data[field][i] === (op === "null" ? null : op === "empty" ? "" : value)));
+    indices.sort((a,b) => {
+      const x = data[sort][a], y = data[sort][b];
+      if (x === null || y === null) return Number(x === null) - Number(y === null);
+      return compare(x,y) * (desc ? -1 : 1);
+    });
+    display(indices.slice(offset,offset+11).map(i => Object.fromEntries(columns.map((c,j) => ["c"+j,data[c][i]]))));
+    restoreFocus();
+    return;
+  }
   const ref = col => quote(table) + "." + quote(col);
   const cast = col => "CAST(" + ref(col) + " AS VARCHAR)";
   const projection = columns.map((col,i) => cast(col) + " AS c" + i);
@@ -131,10 +153,10 @@ function browse() {
   const sql = "SELECT " + projection.join(", ") + " FROM " + quote(table) +
     (where.length ? " WHERE " + where.join(" AND ") : "") +
     " ORDER BY " + order.join(", ") + " LIMIT 11 OFFSET " + offset;
-  read("query", {sql, format:"json"}, data => {
-    const rows = JSON.parse(data);
-    if (!rows.length) text("notice", where.length ? "No matches. Try clearing the filters." : "No records on this page.");
-    else if (!readable) text("notice", "Preview only. Opening records requires a readable key.");
+  read("query", {sql, format:"json"}, data => display(JSON.parse(data)));
+  function display(rows) {
+    if (!rows.length) text("notice", search || field ? "No matches. Try clearing the filters." : "No records on this page.");
+    else if (!readable && !temporary) text("notice", "Preview only. Opening records requires a readable key.");
     const grid = add("result", "table", "");
     grid.setAttribute("aria-label", name + " records");
     const header = grid.createTHead().insertRow();
@@ -148,7 +170,7 @@ function browse() {
       b.id = "sort-" + i;
     }
     recordRows(grid,columns,rows.slice(0,10),rows.length > 10);
-  });
+  }
 }
 
 function recordRows(grid,columns,rows,more) {
@@ -790,10 +812,18 @@ async function connect(credential) {
   const button = el("login").querySelector("button");
   button.disabled = true;
   try {
-    await rpc("initialize", {protocolVersion:"2025-11-25", capabilities:{}, clientInfo:{name:"explorer",version:"1"}});
-    await rpc("notifications/initialized");
-    const description = JSON.parse(await call("describe", {}));
-    show(description, (await rpc("tools/list")).tools);
+    if (temporary) {
+      const response = await fetch("/preview", {headers:{Authorization:"Bearer "+token},redirect:"error"});
+      if (!response.ok) throw new Error("Access refused. Reconnect with the current token.");
+      show({objects:await response.json(),purpose:"Temporary preview"}, []);
+      text("endpoint",location.origin);
+      text("access","Read-only snapshot. Rerun onto init to refresh. No project saved.");
+    } else {
+      await rpc("initialize", {protocolVersion:"2025-11-25", capabilities:{}, clientInfo:{name:"explorer",version:"1"}});
+      await rpc("notifications/initialized");
+      const description = JSON.parse(await call("describe", {}));
+      show(description, (await rpc("tools/list")).tools);
+    }
     try { sessionStorage.setItem(tokenKey, token); }
     catch { text("status", "Tab storage unavailable. Refreshing will require your token again."); }
   } catch (error) { reset(); failure(error); }

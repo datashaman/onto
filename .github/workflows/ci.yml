@@ -44,6 +44,7 @@ jobs:
           cargo build --locked
           ONTO_DIR=examples/listings target/debug/onto test
           python3 -B tests/policy.py target/debug/onto
+          python3 -B tests/guided.py target/debug/onto
           python3 -B tests/local.py target/debug/onto
           python3 -B tests/relational.py target/debug/onto
           python3 -B tests/relational.py target/debug/onto --docker
