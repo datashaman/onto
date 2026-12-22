@@ -54,6 +54,18 @@ async function check(browser, width) {
     await wait("tbody tr");
     await fits();
   }
+  if (purpose === "authored") {
+    await page.selectOption("#object","Listing");
+    await click("#get");
+    await page.fill("#key","1");
+    await click("#run");
+    await click("#incoming-Visit-listing");
+    await result("V1");
+    await click("#row-0");
+    await wait("#link-listing");
+    assert(!(await page.content()).includes("visitor@example.test"));
+    assert(!(await page.locator("#result").innerText()).includes("contact"));
+  }
   if (purpose.startsWith("impact")) {
     await click("#row-0");
     await click("#timeline-open");

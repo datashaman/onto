@@ -5,6 +5,7 @@
 ```
 onto demo [--interactive [--output <file>]]
 onto doctor [--connect]
+onto author                                            # offline local editor and YAML export
 onto diff <revision> [--json] [--check]
 onto diff --from <file> [--json] [--check]
 onto inspect <dataset> <tenant> --output <file>

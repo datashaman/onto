@@ -893,7 +893,7 @@ async fn plan_rule(ctx: &SessionContext, rule: &str) -> Result<DataFrame> {
     Ok(df)
 }
 
-const USAGE: &str = "usage: onto compare <left-purpose> <right-purpose> [--json]\n       onto conflicts <purpose> [<Object> <key>]\n       onto snapshot <create|list>\n       onto events [--after CURSOR] [--follow]\n       onto changes <purpose> <Object> <key> --from VERSION --to VERSION [--impact]\n       onto diff <revision | --from FILE> [--json] [--check]\n       onto doctor [--connect]\n       onto serve [--local [purpose]]\n       onto approvals <list|unsettled>\n       onto approvals <show|approve|reject|reconcile|cancel> <approval-id>\n       onto audit <dataset> <tenant> <request-id-or-receipt-or-approval-id>\n       onto history <dataset> <tenant> <Object> <key>\n       onto demo [--interactive [--output FILE]]\n       onto inspect <dataset> <tenant> --output FILE\n       onto init [--playground]\n       onto init <directory> [Object=key ...]\n       onto init postgres://alias --schema NAME [--table NAME ...]\n       onto test\n       onto explain <purpose> <Object.field>\n       onto history <Object> <key>\n       onto policies\n       onto query <purpose> <sql> [justification] [--at VERSION]\n       onto get <purpose> <Object> <key> [justification] [--at VERSION]\n       onto act <purpose> <Action> <key> <params-json> <reason>\n       onto mcp <purpose>";
+const USAGE: &str = "usage: onto compare <left-purpose> <right-purpose> [--json]\n       onto conflicts <purpose> [<Object> <key>]\n       onto snapshot <create|list>\n       onto events [--after CURSOR] [--follow]\n       onto changes <purpose> <Object> <key> --from VERSION --to VERSION [--impact]\n       onto diff <revision | --from FILE> [--json] [--check]\n       onto doctor [--connect]\n       onto author\n       onto serve [--local [purpose]]\n       onto approvals <list|unsettled>\n       onto approvals <show|approve|reject|reconcile|cancel> <approval-id>\n       onto audit <dataset> <tenant> <request-id-or-receipt-or-approval-id>\n       onto history <dataset> <tenant> <Object> <key>\n       onto demo [--interactive [--output FILE]]\n       onto inspect <dataset> <tenant> --output FILE\n       onto init [--playground]\n       onto init <directory> [Object=key ...]\n       onto init postgres://alias --schema NAME [--table NAME ...]\n       onto test\n       onto explain <purpose> <Object.field>\n       onto history <Object> <key>\n       onto policies\n       onto query <purpose> <sql> [justification] [--at VERSION]\n       onto get <purpose> <Object> <key> [justification] [--at VERSION]\n       onto act <purpose> <Action> <key> <params-json> <reason>\n       onto mcp <purpose>";
 
 #[tokio::main]
 async fn main() -> Result<()> {
@@ -924,8 +924,18 @@ async fn main() -> Result<()> {
         _ => (),
     }
     // MCP clients launch servers from arbitrary directories; ONTO_DIR points at the ontology.
-    if let Ok(dir) = std::env::var("ONTO_DIR") {
-        std::env::set_current_dir(dir)?;
+    let author = argv.first() == Some(&"author");
+    if let Some(dir) = std::env::var_os("ONTO_DIR") && let Err(e) = std::env::set_current_dir(dir) {
+        if author { eprintln!("cannot open ONTO_DIR"); std::process::exit(2); }
+        return Err(e.into());
+    }
+    if author {
+        if argv.len() != 1 { eprintln!("usage: onto author"); std::process::exit(2); }
+        if let Err(e) = serve::run(serve::Mode::Author).await {
+            eprintln!("{e}");
+            std::process::exit(2);
+        }
+        return Ok(());
     }
     if argv == ["init"] || argv == ["init", "--playground"] { return discover::starter(argv.len() == 2); }
     if let ["init", dir, keys @ ..] = argv.as_slice() {

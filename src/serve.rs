@@ -23,6 +23,7 @@ use uuid::Uuid;
 pub mod limits;
 mod metrics;
 mod local;
+mod author;
 use metrics::{Metrics, Trace, log};
 
 // serde_json::Value normally keeps the last occurrence of a duplicate key.
@@ -346,6 +347,9 @@ impl Service {
                 .map_err(|_| Status::PAYLOAD_TOO_LARGE)?
                 .to_bytes();
             let Unique(rpc) = serde_json::from_slice(&body).map_err(|_| Status::BAD_REQUEST)?;
+            if let Backend::Local(local) = &self.backend && let local::App::Author(editor) = &local.app {
+                return editor.respond(rpc, limits).await;
+            }
             execution = Some(Instant::now());
             let scope = shared.zip(identity.as_ref()).map(|(s, identity)| Arc::new(Scope {
                 snapshot: None,
@@ -401,7 +405,10 @@ impl Service {
             }
             let server = match &self.backend {
                 Backend::Shared(s) => &mcp::OntoMcp::shared(s.ontology.clone(), scope.clone().ok_or(Status::FORBIDDEN)?),
-                Backend::Local(local) => &local.server,
+                Backend::Local(local) => match &local.app {
+                    local::App::Explorer(server) => server.as_ref(),
+                    local::App::Author(_) => return Err(Status::NOT_FOUND),
+                },
             };
             let success = |result: Value| reply(Status::OK, json!({"jsonrpc":"2.0","id":id,"result":result}));
             let name = params["name"].as_str().unwrap_or_default();
@@ -686,6 +693,7 @@ fn address(default: &str) -> Result<std::net::SocketAddr> {
 
 pub enum Mode<'a> {
     Shared,
+    Author,
     Local(Option<&'a str>),
 }
 
@@ -694,8 +702,8 @@ pub async fn run(mode: Mode<'_>) -> Result<()> {
     let runtime = datafusion::execution::runtime_env::RuntimeEnvBuilder::new().with_memory_limit(limits.memory, 1.0).build_arc()?;
     RUNTIME.set(runtime).map_err(|_| "runtime already initialized")?;
     let (backend, listener) = match mode {
-        Mode::Local(purpose) => {
-            let (service, listener) = local::Local::open(purpose, address("127.0.0.1:0")?).await?;
+        Mode::Local(_) | Mode::Author => {
+            let (service, listener) = local::Local::open(&mode, address("127.0.0.1:0")?).await?;
             (Backend::Local(service), listener)
         }
         Mode::Shared => {
@@ -808,7 +816,7 @@ pub async fn run(mode: Mode<'_>) -> Result<()> {
                                     return Ok::<_, Infallible>(reply(if ok { Status::OK } else { Status::SERVICE_UNAVAILABLE }, Value::Null));
                                 }
                             }
-                            let business = matches!(req.uri().path(), "/mcp" | "/approvals");
+                            let business = matches!(req.uri().path(), "/mcp" | "/approvals") || (!shared && req.uri().path() == "/author");
                             if !business {
                                 return Ok(match service.as_deref() {
                                     Some(Service { backend: Backend::Shared(s), .. }) => s.metadata(&req),

@@ -23,6 +23,7 @@ npm install --prefix "$driver" --no-audit --no-fund --ignore-scripts playwright-
 NODE_PATH="$driver/node_modules" python3 -B tests/explorer.py target/debug/onto
 ```
 
+- [ ] Complete the [authoring walkthrough](specs/visual-ontology-authoring.md#1-walkthrough). Check the exported file in a fresh explorer and verify that stale validation cannot enable download.
 - [ ] Search for `120000`, follow Listing 1 to Agent 7, open Listing 2 via Incoming and retrace the path. Verify the filtered row and focus return. Repeat at 390 pixels using only the keyboard.
 - [ ] Compare Graph with the accessible list. Switch purposes by restarting the server. Verify the previous catalog, records and reasons are gone.
 - [ ] With a low result limit, verify the explorer offers retry and still permits a narrower SQL query.

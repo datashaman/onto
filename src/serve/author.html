@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Onto · Author</title>
+<link rel="stylesheet" href="/explorer.css">
+<script defer src="/author.js"></script>
+<body class="author">
+<header><div class="bar"><strong>Onto</strong><span>Author · local</span><small id="state"></small>
+<button id="disconnect" hidden>Disconnect</button></div></header>
+<main>
+<form id="login" autocomplete="off">
+<small>OPERATOR ACCESS</small><h1>Edit your ontology</h1>
+<p>This private workspace exposes the entire configuration. Drafts stay in this tab. Download your changes before leaving.</p>
+<label>Operator token<input type="password" id="token" required autocomplete="off"></label>
+<button class="primary">Open project</button><p id="status" role="alert"></p>
+</form>
+<div id="workspace" hidden>
+<div id="layout"><aside id="sidebar"></aside>
+<article>
+<nav><button id="edit">Model</button><button id="policies">Purposes</button><button id="reviewBtn">Review &amp; export</button></nav>
+<p id="message" role="status" tabindex="-1"></p>
+<button id="retry" hidden>Retry</button>
+<section id="form"></section>
+<div id="result"></div>
+<section id="preview" hidden>
+<h1 tabindex="-1">Review draft</h1>
+<p>Offline checks only. Source availability, columns, unique keys, join coverage and SQL execution remain unchecked. Run <code>onto doctor --connect</code> and project tests in a trusted copy.</p>
+<div id="changes"></div>
+<p>Changed files are reformatted and comments may be lost. The download contains the full operator configuration. Review it in Git before replacing your file.</p>
+<button class="primary" id="download" disabled>Download ontology.yaml</button>
+</section>
+<section id="access"></section>
+</article></div></div>
+</main></body></html>

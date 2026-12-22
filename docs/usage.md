@@ -56,6 +56,36 @@ directory or move your existing configuration aside. Init never replaces an
 ontology or an existing test suite. Review suggested links and sensitive fields
 before adding grants. Detection is incomplete. New columns stay unpublished.
 
+## Edit the ontology visually
+
+From an existing local project run `onto author`. Open the printed Author URL and
+paste the token from its private file. This token exposes **the full configuration**,
+including SQL, rules and source paths. Keep it private. The editor binds to loopback
+and accepts a fresh token each time. It has no MCP endpoint and cannot open shared projects.
+
+1. Choose an object or enter a new name and select **Add object**. Enter a source
+   reference or reuse one from the suggestions. CSV is inferred from `.csv`.
+   Declare exact column names, choose a key and mark sensitive identifiers.
+2. Add a named relationship. Select the joining field under **via** and the target
+   under **to**. Follow the target to check the incoming edge.
+3. Select a purpose to change grants. Inspect **Access preview** for every affected
+   purpose, including those that inherit new fields through wildcards. Removing one
+   grant leaves other matching grants in effect.
+4. Use **Review & export** to compare YAML and permissions. Download the file outside
+   your project. Untouched drafts preserve the original bytes. Changed drafts are
+   reformatted and lose comments. Quote ambiguous scalar values before opening.
+
+Each tab keeps a separate draft in memory. Refreshing or disconnecting discards it.
+If someone changes the original file, export stops. Keep the draft open while you
+reconcile your changes in a new session. Stop the server with Ctrl-C.
+
+Validation runs offline. The access preview counts each capability for each purpose
+against `ONTO_MAX_RESULT_ROWS`. In a trusted working copy, review the downloaded YAML in
+Git and run `onto doctor --connect` and `onto test` before deploying. Source and key
+changes can affect the meaning of existing edits and snapshots. The editor never
+writes your project, migrates data or restarts a service. Existing names, derived
+objects, actions and rules remain read-only. See the [Visit walkthrough](specs/visual-ontology-authoring.md#1-walkthrough).
+
 ## Verify and inspect
 
 `onto explain` checks Cedar without opening a dataset. `onto test` checks the
@@ -201,7 +231,7 @@ version. The operator history includes the original edit, evidence and reason.
 Decisions appear once in `onto events` as `keep`, `accept` or `replace`. Undo cannot
 reverse a decision. To override a released value again, make a fresh correction.
 
-Onto v0.15.0 can read v0.13.0 and v0.14.0 snapshots. Back up the project and upgrade all readers
+Onto v0.16.0 can read v0.13.0, v0.14.0 and v0.15.0 snapshots. Back up the project and upgrade all readers
 and writers together before recording decisions. Older binaries cannot interpret
 release entries. Reviews use the same database and snapshot backups as history.
 
@@ -317,7 +347,7 @@ Run `onto doctor` for offline checks of configuration, file access, required env
 
 ### Check pull requests
 
-The [GitHub Action](../action.yml) uses a verified v0.15.0 Linux x86-64 archive. Obtain the reviewed release commit and archive SHA-256 independently of the candidate branch. In a consumer repository, set `ONTO_ACTION_COMMIT` to that full 40-character commit and `ONTO_ARCHIVE_SHA256` to the 64 lowercase hex digits for `onto-linux-x86_64.tar.gz`. Set `ONTO_CHECKOUT` to your trusted Onto checkout at that commit and render the [workflow template](../examples/github/policy-review.yml).
+The [GitHub Action](../action.yml) uses a verified v0.16.0 Linux x86-64 archive. Obtain the reviewed release commit and archive SHA-256 independently of the candidate branch. In a consumer repository, set `ONTO_ACTION_COMMIT` to that full 40-character commit and `ONTO_ARCHIVE_SHA256` to the 64 lowercase hex digits for `onto-linux-x86_64.tar.gz`. Set `ONTO_CHECKOUT` to your trusted Onto checkout at that commit and render the [workflow template](../examples/github/policy-review.yml).
 
 ```sh
 mkdir -p .github/workflows

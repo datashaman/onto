@@ -1,0 +1,113 @@
+use super::*;
+
+pub(super) struct Editor {
+    yaml: String,
+    model: Value,
+    original: Ontology,
+}
+
+// The local schema uses string leaves. Refuse implicit YAML conversions before a browser round trip.
+fn document(yaml: &str) -> Result<Value> {
+    fn supported(v: &Value) -> bool {
+        match v {
+            Value::Object(m) => m.values().all(supported),
+            Value::Array(a) => a.iter().all(supported),
+            Value::String(_) => true,
+            _ => false,
+        }
+    }
+    let Unique(model) = serde_norway::from_str(yaml)?;
+    if !supported(&model) {
+        return Err("quote non-string scalars before authoring".into());
+    }
+    Ok(model)
+}
+
+impl Editor {
+    pub fn open(yaml: String, original: Ontology) -> Result<Self> {
+        let model =
+            document(&yaml).map_err(|_| "unsupported ontology.yaml, check duplicate keys and quote scalar values")?;
+        Ok(Self { yaml, model, original })
+    }
+
+    // A forged request must not silently drop settings the editor cannot display.
+    fn editable(&self, candidate: &Ontology) -> bool {
+        let old = &self.original;
+        old.objects.iter().all(|(name, obj)| {
+            candidate.objects.get(name).is_some_and(|next| {
+                obj.properties.keys().all(|key| next.properties.contains_key(key)) && next.tenant_key == obj.tenant_key
+            })
+        }) && candidate.objects.iter().all(|(name, obj)| {
+            let previous = old.objects.get(name);
+            obj.sql.as_ref() == previous.and_then(|o| o.sql.as_ref()) && (previous.is_some() || obj.tenant_key.is_none())
+        }) && old.purposes.keys().all(|p| candidate.purposes.contains_key(p))
+            && candidate.purposes.iter().all(|(p, purpose)| {
+                old.purposes.get(p).map_or_else(|| purpose.filters.is_empty(), |a| purpose.filters == a.filters)
+            })
+    }
+
+    fn evaluate(&self, request: Value, rows: usize) -> Result<Value> {
+        // Bound the purpose × capability matrix before evaluating or allocating it.
+        let check_size = |o: &Ontology| -> Result<()> {
+            let fields = o.objects.values().map(|obj| obj.properties.len() + 3 * obj.links.len()).sum::<usize>();
+            if (fields + o.actions.len()).saturating_mul(o.purposes.len()) > rows {
+                return Err("Access preview exceeds ONTO_MAX_RESULT_ROWS".into());
+            }
+            Ok(())
+        };
+        check_size(&self.original)?;
+        let export = match request["operation"].as_str() {
+            Some("open") => {
+                return Ok(json!({"yaml":self.yaml,"model":self.model,"access":diff::access(&self.original)?}));
+            }
+            Some("validate") => false,
+            Some("export") => true,
+            _ => return Err("unknown author operation".into()),
+        };
+        let model = &request["model"];
+        let yaml = if model == &self.model { self.yaml.clone() } else { serde_norway::to_string(model)? };
+        let proposed = load(&yaml)?;
+        if proposed.security.is_some()
+            || !self.editable(&proposed)
+            || model["actions"] != self.model["actions"]
+            || self
+                .original
+                .objects
+                .iter()
+                .any(|(name, obj)| obj.sql.is_some() && self.model["objects"][name] != model["objects"][name])
+        {
+            return Err("Existing names, actions, derived objects and shared settings cannot be changed here.".into());
+        }
+        check_size(&proposed)?;
+        if document(&yaml)? != *model {
+            return Err("cannot round-trip this local configuration".into());
+        }
+        if export {
+            if std::fs::read("ontology.yaml").ok().as_deref() != Some(self.yaml.as_bytes()) {
+                return Err("Project changed or missing. Reopen and reconcile before exporting.".into());
+            }
+            return Ok(json!({"yaml":yaml}));
+        }
+        let mut report = diff::review(&self.original, &proposed)?;
+        report["yaml"] = json!(yaml);
+        Ok(report)
+    }
+
+    pub async fn respond(self: &Arc<Self>, request: Value, limits: &limits::Limits) -> std::result::Result<Reply, Status> {
+        let editor = self.clone();
+        let rows = limits.rows;
+        let work = tokio::task::spawn_blocking(move || {
+            editor.evaluate(request, rows).unwrap_or_else(|e| json!({"error":e.to_string()}))
+        });
+        let data = tokio::time::timeout(limits.timeout, work)
+            .await
+            .map_err(|_| Status::REQUEST_TIMEOUT)?
+            .map_err(|_| Status::INTERNAL_SERVER_ERROR)?;
+        limits::start(tokio::time::Instant::now() + limits.timeout);
+        let response = reply(Status::OK, data);
+        if limits::finish().is_some() {
+            return Err(Status::PAYLOAD_TOO_LARGE);
+        }
+        Ok(response)
+    }
+}

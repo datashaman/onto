@@ -1,0 +1,71 @@
+const {chromium} = require("playwright-core");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const [url,out] = process.argv.slice(2);
+const token = fs.readFileSync(0,"utf8");
+async function check(browser,width) {
+  const page = await browser.newPage({viewport:{width,height:850}});
+  page.setDefaultTimeout(6000);
+  const errors = [];
+  page.on("pageerror",e => errors.push(e.message));
+  page.on("request",r => { if (!r.url().startsWith(url)) errors.push(r.url()); });
+  const enter = label => page.getByRole("button",{name:label,exact:true}).press("Enter");
+  const input = label => page.getByLabel(label,{exact:true});
+  const create = async (kind,key) => {
+    const box = input(kind+" name");
+    await box.fill(key);
+    await box.press("Enter");
+  };
+  await page.goto(url);
+  await input("Operator token").fill(token);
+  await enter("Open project");
+  await create("Object","Visit");
+  await page.locator("#message.error").waitFor();
+  await page.getByLabel("Source ·").fill("data/visits.csv");
+  for (const key of ["visit_id","listing_id","contact"]) await create("Property",key);
+  await page.getByRole("combobox",{name:"Key",exact:true}).selectOption("visit_id");
+  await input("contact · identifier").press("Space");
+  await create("Relationship","listing");
+  await page.getByRole("combobox",{name:"listing · via"}).selectOption("listing_id");
+  await page.getByRole("combobox",{name:"listing · to"}).selectOption("Listing");
+  await enter("Open Listing · key listing_id");
+  await enter("Visit.listing → Listing");
+  await enter("listing-maintenance");
+  for (const key of ["visit_id","listing_id"]) await input("Visit."+key).press("Space");
+  await enter("Review & export");
+  await page.getByText("Configuration valid",{exact:false}).waitFor();
+  const row = page.locator("#access details").filter({hasText:"listing-maintenance"}).locator("tr").filter({hasText:"field Visit.contact"});
+  assert.equal(await row.locator("td").last().innerText(),"denied");
+  assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  const download = page.waitForEvent("download");
+  await enter("Download ontology.yaml");
+  await (await download).saveAs(out);
+  // Hold a successful validation until a later invalid edit has been rejected.
+  await enter("Visit");
+  const held = new Promise(resolve => page.route("**/author",async route => {
+    const response = await route.fetch();
+    resolve(() => route.fulfill({response}));
+  },{times:1}));
+  const source = page.getByLabel("Source ·");
+  await source.fill("data/new.csv");
+  const release = await held;
+  await source.fill("invalid");
+  await page.locator("#message.error").waitFor();
+  await release();
+  await enter("Review & export");
+  assert(await page.locator("#download").isDisabled());
+  page.once("dialog",dialog => dialog.accept());
+  await enter("Discard changes");
+  await page.getByText("Configuration valid",{exact:false}).waitFor();
+  assert.equal(await page.locator("#sidebar").getByText("Visit",{exact:true}).count(),0);
+  await enter("Disconnect");
+  assert.equal(await page.locator("#workspace").textContent().then(s => s.includes("Visit")),false);
+  assert.deepEqual(errors,[]);
+  await page.close();
+  console.log("Author",width,"passed");
+}
+(async () => {
+  const browser = await chromium.launch({channel:"chrome"});
+  try { for (const width of [1200,390]) await check(browser,width); }
+  finally { await browser.close(); }
+})().catch(e => {console.error(e);process.exitCode=1;});

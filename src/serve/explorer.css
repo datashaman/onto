@@ -104,3 +104,21 @@ td button {padding:5px 12px;white-space:pre-wrap}
 .conflicts button.primary {color:white}
 .conflicts form {background:#edf5ef;padding:1px 16px 16px;margin-top:12px;border-radius:10px}
 #result button[aria-current=true] {background:#edf5ef;border-color:#256a56}
+.author aside button {display:block;width:100%;margin:6px 0;text-align:left}
+.author aside h2:first-child {margin-top:0}
+.author [aria-current=true] {background:#edf5ef;border-color:#256a56}
+.author label,.author details {margin:12px 0}
+.author .bar label {margin:0;flex:1 1 140px;min-width:0}
+.author input[type=checkbox] {display:inline;width:auto;margin-right:8px;accent-color:#174c40}
+.author .bar {align-items:baseline}
+.author #message {margin:16px 0;padding:10px 14px;border-left:4px solid #256a56;background:#edf5ef}
+.author #message.error,.author .warning {color:#923415;background:#fff4e3;border-color:#b46507;padding:10px}
+.author #access {overflow:auto;border-top:1px solid #ccd5cf;margin-top:24px}
+.author #form form {margin:16px 0}
+.author #form .bar button {align-self:end}
+.author #form section {padding:12px 0;border-bottom:1px solid #d8dfda}
+.author #form section label {font-weight:400}
+.author #form section button {font-size:14px;padding:6px 10px}
+.author #changes pre {white-space:pre-wrap;overflow-wrap:anywhere}
+.author #result:empty {margin:0}
+.author .changed {background:#fff4e3}

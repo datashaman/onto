@@ -1,0 +1,326 @@
+"use strict";
+const el = id => document.getElementById(id);
+const keys = obj => Object.keys(obj || {}).sort();
+const has = (obj,key) => Object.hasOwn(obj || {},key);
+const panel = el("form");
+let token, opening, model, page, name, selected, dirty, timer, revision = 0, preview;
+async function request(operation) {
+  const response = await fetch("/author", {
+    method:"POST", cache:"no-store", redirect:"error",
+    headers:{"Content-Type":"application/json",Authorization:"Bearer "+token},
+    body:JSON.stringify({operation,model})
+  });
+  if (!response.ok) throw Error(response.status === 401 ? "Check the private operator token." :
+    response.status === 413 ? "Configuration exceeds the server limit." : "Request failed. Check the author server.");
+  const data = await response.json();
+  if (data.error) throw Error(data.error);
+  return data;
+}
+function message(value,error=false) {
+  el("message").textContent = value;
+  el("message").classList.toggle("error",error);
+  el("retry").hidden = !error;
+}
+function invalidate() {
+  clearTimeout(timer);
+  revision++;
+  preview = undefined;
+  el("download").disabled = true;
+  el("access").replaceChildren();
+  el("changes").replaceChildren();
+}
+function changed() {
+  invalidate();
+  dirty = JSON.stringify(model) !== JSON.stringify(opening.model);
+  el("state").textContent = dirty ? "Unsaved draft" : "Opening version";
+  message("Checking configuration…");
+  timer = setTimeout(() => validate(revision),180);
+}
+async function validate(id) {
+  try {
+    const result = await request("validate");
+    if (id !== revision) return;
+    preview = result;
+    renderReview();
+    message("Configuration valid · Offline checks only");
+    el("download").disabled = false;
+  } catch (e) {
+    if (id === revision) message(e.message,true);
+  }
+}
+el("retry").onclick = changed;
+el("login").onsubmit = async e => {
+  e.preventDefault();
+  const id = ++revision;
+  token = el("token").value.trim();
+  el("token").value = "";
+  el("status").textContent = "Opening…";
+  try {
+    const data = await request("open");
+    if (id !== revision) return;
+    opening = data;
+    el("login").hidden = true;
+    el("workspace").hidden = el("disconnect").hidden = false;
+    reset();
+  } catch (e) {
+    if (id === revision) { token = undefined; el("status").textContent = e.message; }
+  }
+};
+function reset() {
+  model = structuredClone(opening.model);
+  changed();
+  show("objects",keys(model.objects)[0]);
+}
+window.onbeforeunload = e => {
+  if (dirty) { e.preventDefault(); e.returnValue = true; }
+};
+el("disconnect").onclick = () => {
+  if (dirty && !confirm("Disconnect and lose this draft?")) return;
+  invalidate();
+  token = model = opening = name = selected = undefined;
+  dirty = false;
+  for (const id of ["form","result","sidebar","state","status","message"]) el(id).replaceChildren();
+  el("workspace").hidden = el("disconnect").hidden = true;
+  el("login").hidden = false;
+  el("token").focus();
+};
+el("download").onclick = async () => {
+  const id = revision;
+  el("download").disabled = true;
+  try {
+    const data = await request("export");
+    if (id !== revision) return;
+    if (data.yaml !== preview.yaml) throw Error("Preview changed. Validate again.");
+    const a = document.createElement("a");
+    a.download = "ontology.yaml";
+    a.href = URL.createObjectURL(new Blob([data.yaml],{type:"application/yaml"}));
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href),1000);
+    dirty = false;
+    el("state").textContent = "Downloaded · Project unchanged";
+    el("download").disabled = false;
+  } catch (e) {
+    if (id === revision) message(e.message,true);
+  }
+};
+function field(parent,label,value,options,update) {
+  const input = add(add(parent,"label",label),options ? "select" : "input","");
+  if (options) for (const option of new Set(["",...options,value])) input.add(new Option(option || "Choose…",option));
+  input.value = value;
+  input.setAttribute("aria-describedby","message");
+  input.oninput = () => { update(input.value); changed(); };
+  return input;
+}
+function check(parent,label,values,value,save) {
+  const row = add(parent,"label",label);
+  const box = add(row,"input","");
+  row.prepend(box);
+  box.type = "checkbox";
+  box.checked = values.includes(value);
+  box.onchange = () => {
+    save(box.checked ? [...values,value] : values.filter(v => v !== value));
+    changed();
+    show(page,name,selected,label);
+  };
+}
+function create(parent,kind,exists,save) {
+  const form = add(parent,"form","");
+  form.className = "bar";
+  const input = add(add(form,"label",kind+" name"),"input","");
+  input.required = true;
+  input.autocomplete = "off";
+  input.oninput = () => input.setCustomValidity("");
+  add(form,"button","Add "+kind.toLowerCase());
+  form.onsubmit = e => {
+    e.preventDefault();
+    const key = input.value.trim();
+    if (!/^[A-Za-z0-9_-]+$/.test(key) || exists(key)) {
+      input.setCustomValidity("Use a unique name with letters, digits, underscores or hyphens.");
+      input.reportValidity();
+      return;
+    }
+    save(key);
+    changed();
+    show(page,name,selected);
+  };
+}
+function remove(parent,label,items,key) {
+  button(parent,"Remove "+label,() => {
+    delete items[key];
+    changed();
+    show(page,items === model[page] ? keys(items)[0] : name);
+  });
+}
+function show(section,key,edge,restore) {
+  page = section; name = key; selected = edge;
+  const review = page === "review";
+  const side = el("sidebar");
+  for (const node of [side,panel,el("result")]) node.replaceChildren();
+  el("preview").hidden = !review;
+  for (const [id,group,title] of [["edit","objects","Objects"],["policies","purposes","Purposes"],["reviewBtn","review","Review"]]) {
+    el(id).onclick = () => show(group,keys(model[group])[0]);
+    el(id).setAttribute("aria-pressed",page === group);
+    if (group === "review") continue;
+    add(side,"h2",title);
+    for (const item of keys(model[group])) {
+      const b = button(side,item,() => show(group,item));
+      if (page === group && item === name) b.setAttribute("aria-current","true");
+    }
+  }
+  button(side,"Discard changes",() => { if (confirm("Restore the opening document?")) reset(); });
+  if (review) { el("preview").querySelector("h1").focus(); return; }
+  const objects = page === "objects", items = model[page];
+  const heading = add(panel,"h1",name || (objects ? "Objects" : "Purposes"));
+  heading.tabIndex = -1;
+  create(panel,objects ? "Object" : "Purpose",k => has(items,k),k => {
+    model[page] = {...items,[k]:objects ? {source:"",properties:{},key:""} : {reads:[]}};
+    name = k; selected = undefined;
+  });
+  if (name) {
+    if (!has(opening.model[page],name)) remove(panel,name,items,name);
+    if (objects) objectForm(items[name]);
+    else purposeForm(items[name]);
+  }
+  const target = restore && [...panel.querySelectorAll("label")].find(l => l.textContent === restore)?.querySelector("input");
+  (target || (edge && el("relationship")) || heading).focus();
+}
+function objectForm(obj) {
+  const original = has(opening.model.objects,name) ? opening.model.objects[name] : undefined;
+  const columns = keys(obj.properties);
+  if (obj.sql !== undefined) {
+    add(panel,"h2","Derived object · Read only");
+    add(panel,"pre",obj.sql);
+    add(panel,"p","Key "+obj.key+" · "+columns.join(", "));
+    for (const [label,link] of Object.entries(obj.links || {})) {
+      const line = add(panel,"p",label+" · "+link.via+" → "+link.to+"."+model.objects[link.to].key);
+      if (selected === label) { line.id="relationship"; line.tabIndex=-1; }
+    }
+  } else {
+    const sources = add(panel,"datalist","");
+    sources.id = "sources";
+    for (const o of Object.values(model.objects)) if (o.source) add(sources,"option",o.source);
+    const source = field(panel,"Source · file, folder, S3 or PostgreSQL alias",obj.source,null,v => obj.source=v);
+    source.setAttribute("list","sources");
+    const row = add(panel,"div",""); row.className = "bar";
+    const format = field(row,"Format",obj.format || "",["json","parquet"],v => {
+      if (v) obj.format=v; else delete obj.format;
+    });
+    const inferred = () => format.options[0].text = obj.source.endsWith(".csv") ? "CSV (.csv)" : "Infer from path";
+    inferred();
+    source.addEventListener("input",inferred);
+    field(row,"Key",obj.key,columns,v => obj.key=v);
+    add(panel,"p","CSV uses the .csv extension. Use exact source column names.");
+    add(panel,"h2","Properties");
+    for (const column of columns) {
+      const property = obj.properties[column];
+      const line = add(panel,"section",""); line.className = "bar";
+      add(line,"strong",column);
+      for (const tag of new Set(["identifier","personal",...(property.tags || [])])) {
+        check(line,column+" · "+tag,property.tags || [],tag,v => property.tags=v);
+      }
+      if (!has(original?.properties,column)) remove(line,column,obj.properties,column);
+    }
+    create(panel,"Property",k => has(obj.properties,k)||has(obj.links,k),k => obj.properties = {...obj.properties,[k]:{}});
+    add(panel,"h2","Relationships");
+    for (const key of keys(obj.links)) {
+      const link = obj.links[key];
+      const line = add(panel,"section","");
+      const title = add(line,"strong",key);
+      if (key === selected) { title.id = "relationship"; title.tabIndex = -1; }
+      const row = add(line,"div",""); row.className = "bar";
+      field(row,key+" · via",link.via,columns,v => link.via=v);
+      const target = field(row,key+" · to",link.to,keys(model.objects),v => link.to=v);
+      target.onchange = () => show(page,name,key);
+      if (has(model.objects,link.to)) button(line,"Open "+link.to+" · key "+model.objects[link.to].key,() => show(page,link.to));
+      remove(line,"relationship "+key,obj.links,key);
+    }
+    create(panel,"Relationship",k => has(obj.links,k)||has(obj.properties,k),k => {
+      obj.links = {...obj.links,[k]:{via:"",to:""}}; selected=k;
+    });
+  }
+  for (const [action,a] of Object.entries(model.actions || {})) {
+    if (a.on === name) add(panel,"p",action+" sets "+a.set.join(", ")+" · read-only action");
+  }
+  const edges = Object.entries(model.objects).flatMap(([from,o]) => Object.entries(o.links || {}).map(([label,l]) =>
+    ({from,label,to:l.to,forward:true,incoming:true})));
+  drawGraph(model.objects,{name,edge:selected && name+"."+selected},edges,k => show(page,k),
+    (from,label) => show(page,from,label),"Object map",true);
+}
+function purposeForm(p) {
+  const grant = (parent,value) => check(parent,value,p.reads,value,v => p.reads=v);
+  add(panel,"h2","Read grants");
+  add(panel,"p","Any matching grant allows a read. Wildcards include future fields. Identifier protection still applies.");
+  grant(panel,"*");
+  const known = new Set(["*"]);
+  for (const obj of keys(model.objects)) {
+    const group = add(panel,"section","");
+    for (const column of ["*",...keys(model.objects[obj].properties)]) {
+      const value = obj+"."+column;
+      known.add(value);
+      grant(group,value);
+      if (column !== "*") add(group,"small","Covered by "+(p.reads.filter(v => [value,obj+".*","*"].includes(v)).join(", ") || "no grant"));
+    }
+  }
+  for (const value of p.reads) if (!known.has(value)) grant(panel,value);
+}
+function decisions(access,purpose) {
+  const rows = new Map();
+  if (has(access,purpose)) for (const row of access[purpose]) {
+    const value = row.decision;
+    rows.set(row.kind.replaceAll("_"," ")+" "+row.object+"."+row.name,
+      typeof value === "boolean" ? (value ? "allowed" : "denied") : value.replaceAll("_"," "));
+  }
+  return rows;
+}
+function renderReview() {
+  const {yaml,access,changes,notices} = preview;
+  const report = el("changes");
+  add(report,"h2","Policy changes");
+  for (const [object,old] of Object.entries(opening.model.objects)) {
+    for (const [column,prop] of Object.entries(old.properties)) {
+      if (prop.tags?.includes("identifier") && !model.objects[object].properties[column].tags?.includes("identifier"))
+        add(report,"p","Identifier protection removed · "+object+"."+column).className="warning";
+    }
+  }
+  for (const notice of notices) add(report,"p",notice.replace("_"," "));
+  for (const c of changes) {
+    const identity = ["source","format","key"].includes(c.kind);
+    const msg = add(report,"p",[c.severity,c.kind,c.purpose,c.target].filter(Boolean).join(" · ")+
+      (identity ? " — Check record identity. Existing edits and snapshots will not be migrated." : ""));
+    if (identity || c.severity === "expand") msg.className = "warning";
+  }
+  if (!changes.length && !notices.length) add(report,"p","No policy changes detected.");
+  add(report,"h2","YAML diff");
+  // One contiguous replacement keeps the diff linear even for a fully reformatted file.
+  const a = opening.yaml.split("\n"), b = yaml.split("\n");
+  let start = 0, end = 0;
+  while (start < a.length && a[start] === b[start]) start++;
+  while (end < Math.min(a.length,b.length)-start && a.at(-1-end) === b.at(-1-end)) end++;
+  add(report,"pre",yaml === opening.yaml ? "Unchanged" : [
+    ...a.slice(start,a.length-end).map(line => "- "+line),
+    ...b.slice(start,b.length-end).map(line => "+ "+line)
+  ].join("\n"));
+  add(report,"h2","Proposed ontology.yaml");
+  add(report,"pre",yaml);
+  add("access","h2","Access preview");
+  for (const p of keys(access)) {
+    const before = decisions(opening.access,p), after = decisions(access,p);
+    const group = add("access","details","");
+    const summary = add(group,"summary",p);
+    const table = add(group,"table","");
+    const head = add(table,"tr","");
+    for (const label of ["Capability","Opening","Draft"]) add(head,"th",label).scope="col";
+    let count = 0;
+    for (const key of new Set([...after.keys(),...before.keys()])) {
+      const row = add(table,"tr","");
+      add(row,"td",key);
+      add(row,"td",before.get(key) || "Absent");
+      add(row,"td",after.get(key) || "Absent");
+      if (before.get(key) !== after.get(key)) {
+        row.className="changed"; count++;
+      }
+    }
+    summary.textContent += " · "+count+" changed";
+    group.open = p === name || count > 0;
+  }
+}

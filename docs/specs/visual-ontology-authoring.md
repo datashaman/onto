@@ -13,9 +13,9 @@ printf 'visit_id,listing_id,contact\nV1,1,visitor@example.test\n' > data/visits.
 onto author
 ```
 
-1. Open the printed loopback address and authenticate with the temporary operator token. Select **Add object**. Name it **Visit**, choose CSV and enter `data/visits.csv`. Add `visit_id`, `listing_id` and `contact` using the source column names. Select `visit_id` as the key.
+1. Open the printed loopback address and authenticate with the temporary operator token. Enter **Visit** and select **Add object**. Enter `data/visits.csv` and check the inferred CSV format. Add `visit_id`, `listing_id` and `contact` using the source column names. Select `visit_id` as the key.
 2. Tag `contact` as an identifier. The access preview shows that `owner` already inherits all three fields through `*`. Reading the contact requires justification. Neither other purpose can read Visit yet.
-3. Select **Add relationship** on Visit. Name it `listing`, choose `listing_id` and select Listing. Follow the arrow to Listing and see the same relationship under **Incoming**.
+3. Enter `listing` and select **Add relationship** on Visit. Choose `listing_id` and select Listing. Follow the arrow to Listing and see the same relationship under **Incoming**.
 4. Grant `listing-maintenance` only `Visit.visit_id` and `Visit.listing_id`. Verify that this purpose can follow the link in both directions and cannot read the contact. Leave `agent-outreach` unchanged.
 5. Review the YAML and access changes. Download `ontology.yaml`. The original file and any running explorer still show the old model.
 

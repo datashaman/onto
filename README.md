@@ -66,6 +66,7 @@ onto test
 ```
 
 Discovery generates `ontology.yaml` and `onto.tests.yaml`. **Access starts denied.**
+Run [`onto author`](docs/usage.md#edit-the-ontology-visually) to edit a private draft and download YAML for review.
 Review the detected keys and sensitive fields, then [grant the fields you need
 and update the policy tests](docs/usage.md#grant-read-access).
 

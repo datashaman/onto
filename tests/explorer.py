@@ -21,6 +21,19 @@ def check(project, purpose, scenario=None, **settings):
 
 binary = Path(sys.argv[1]).resolve()
 with tempfile.TemporaryDirectory() as tmp:
+    project = Path(tmp) / "listings"
+    shutil.copytree(ROOT / "examples/listings", project)
+    (project / "data/visits.csv").write_text("visit_id,listing_id,contact\nV1,1,visitor@example.test\n")
+    output = Path(tmp) / "ontology.yaml"
+    with serve(binary, project, author=True) as (url, token, _, _):
+        subprocess.run(["node", ROOT / "tests/author.cjs", url, output], input=token, text=True, check=True, timeout=60)
+    output.replace(project / "ontology.yaml")
+    check(project, "listing-maintenance", "authored")
+    env = {"PATH": os.environ["PATH"]}
+    subprocess.run([binary, "doctor", "--connect"], cwd=project, env=env, check=True)
+    visit = json.loads(subprocess.check_output([binary, "get", "listing-maintenance", "Visit", "V1"], cwd=project, env=env))
+    assert "contact" not in visit and str(visit["listing"]["listing_id"]) == "1"
+with tempfile.TemporaryDirectory() as tmp:
     project = Path(tmp)
     editable = project / "editable"
     editable.mkdir()

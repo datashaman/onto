@@ -23,11 +23,11 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 @contextmanager
-def serve(binary, project, *purpose, **settings):
+def serve(binary, project, *purpose, author=False, **settings):
     env = dict(PATH=os.environ["PATH"], USER="tester", ONTO_DIR=str(project), **settings)
     with tempfile.TemporaryFile(mode="w+") as log:
         with subprocess.Popen(
-            [binary, "serve", "--local", *purpose], env=env, stderr=log, stdout=subprocess.PIPE
+            ([binary, "author"] if author else [binary, "serve", "--local", *purpose]), env=env, stderr=log, stdout=subprocess.PIPE
         ) as proc:
             try:
                 # Read from an independent descriptor so the child keeps appending.
@@ -38,7 +38,7 @@ def serve(binary, project, *purpose, **settings):
                         break
                     assert proc.poll() is None and time.monotonic() < end, output
                     time.sleep(0.025)
-                url = re.search(r"Explorer\s+(http://\S+/)", output)[1]
+                url = re.search(r"(?:Explorer|Author)\s+(http://\S+/)", output)[1]
                 token_file = Path(re.search(r"cat '(.+)'\)", output)[1])
                 assert token_file.stat().st_mode & 0o777 == 0o600
                 assert token_file.parent.stat().st_mode & 0o777 == 0o700
@@ -745,7 +745,82 @@ purposes:
     print("Local starter, HTTP security, limits and edits passed")
 
 
+def author(binary, project):
+    path = project / "ontology.yaml"
+    original = (ROOT / "examples/listings/ontology.yaml").read_bytes()
+    path.write_bytes(original)
+    with serve(binary, project, author=True, DATABASE_URL="unreachable") as (url, token, _, _):
+        def post(data, status=200, route="/author", **headers):
+            conn = http.client.HTTPConnection(urlsplit(url).netloc, timeout=10)
+            body = data if isinstance(data, str) else json.dumps(data)
+            conn.request("POST", route, body, {"Content-Type": "application/json",
+                         "Authorization": "Bearer " + token, **headers})
+            response = conn.getresponse()
+            raw = response.read()
+            conn.close()
+            assert response.status == status, (response.status, raw[:180])
+            assert response.getheader("Cache-Control") == "no-store"
+            if status == 200:
+                return json.loads(raw)
+            assert not raw
+
+        start = {"operation": "open"}
+        post(start, 401, Authorization="Bearer invalid")
+        post(start, 403, Host="invalid.test")
+        post(start, 403, Origin="https://invalid.test")
+        post(start, 404, "/mcp")
+        post('{"operation":"open","operation":"open"}', 400)
+        draft = post(start)
+        model = draft["model"]
+        export = {"operation": "export", "model": model}
+        check = {"operation": "validate", "model": model}
+        assert post(export)["yaml"].encode() == original
+        for obj, key in [(model["actions"]["CorrectPrice"], "rules"), (model["objects"]["StreetStats"], "sql")]:
+            saved = obj[key]
+            obj[key] = [] if key == "rules" else "SELECT 1"
+            assert "error" in post(check) and "error" in post(export)
+            obj[key] = saved
+        model["objects"]["Visit"] = {
+            "source": "data/visits.csv", "properties": {"visit_id": {}, "listing_id": {},
+            "contact": {"tags": ["identifier"]}}, "key": "missing",
+            "links": {"listing": {"via": "listing_id", "to": "Listing"}}}
+        assert "error" in post(check) and "error" in post(export)
+        model["objects"]["Visit"]["key"] = "visit_id"
+        model["purposes"]["listing-maintenance"]["reads"] += ["Visit.visit_id", "Visit.listing_id"]
+        review = post(check)
+        def decisions(p):
+            return {(r["kind"], r["name"]): r["decision"] for r in review["access"][p] if r["object"] == "Visit"}
+        assert decisions("owner")["field", "contact"] == "requires_justification"
+        assert decisions("listing-maintenance")["field", "contact"] == "denied"
+        assert decisions("listing-maintenance")["incoming", "listing"]
+        assert not decisions("agent-outreach")["forward", "listing"]
+        assert post(export)["yaml"] == review["yaml"] == post(export)["yaml"]
+        assert post(start)["yaml"].encode() == original
+        assert path.read_bytes() == original and list(project.iterdir()) == [path]
+        path.write_bytes(original + b"\n")
+        assert "error" in post(export)
+        path.unlink()
+        assert "error" in post(export)
+    path.write_bytes(original.replace(b"key: listing_id", b"key: listing_id\n    key: listing_id"))
+    assert subprocess.run([binary, "author"], cwd=project, env={"PATH": os.environ["PATH"]}, timeout=4).returncode == 2
+    old_token = token
+    for args in [[], ["--playground"]]:
+        with tempfile.TemporaryDirectory() as folder:
+            subprocess.run([binary, "init", *args], cwd=folder, env={"PATH": os.environ["PATH"]},
+                           stdout=subprocess.DEVNULL, check=True)
+            with serve(binary, Path(folder), author=True) as (url, token, _, _):
+                post(start, 401, Authorization="Bearer " + old_token)
+                initial = post(start)
+                document = {"operation": "export", "model": initial["model"]}
+                assert post(document)["yaml"].encode() == (Path(folder) / "ontology.yaml").read_bytes()
+                initial["model"]["objects"]["Agent"]["properties"]["name"]["tags"] = ["001", "true", "<tag>"]
+                assert "001" in post(document)["yaml"]
+    print("Offline author access, validation and export passed")
+
+
 if __name__ == "__main__":
+    with tempfile.TemporaryDirectory() as tmp:
+        author(Path(sys.argv[1]).resolve(), Path(tmp))
     with tempfile.TemporaryDirectory() as tmp:
         project = Path(tmp) / "project with spaces"
         project.mkdir()
