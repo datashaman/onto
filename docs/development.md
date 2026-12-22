@@ -17,9 +17,10 @@ With a scratch PostgreSQL server running, for example
 
 ```sh
 createdb -h 127.0.0.1 -p 54329 -U onto onto_test   # once
-TEST_DATABASE_URL=postgres://onto@127.0.0.1:54329/onto_test cargo test
+TEST_DATABASE_URL=postgres://onto@127.0.0.1:54329/onto_test cargo test --locked -- --test-threads=1
 ```
 
+Run tests serially because the append-only test needs exclusive locks on shared tables.
 Tests write real edits. They check that `TEST_DATABASE_URL` connects to a dedicated database
 named `onto_test` before setting up the schema. If `DATABASE_URL` is set, it must use a different
 database name, even on another server.

@@ -1005,7 +1005,7 @@ fn check_test_database(db: &str, live: Option<&str>) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    //! Needs Postgres: TEST_DATABASE_URL=postgres://onto@127.0.0.1:54329/onto_test cargo test
+    //! Needs Postgres: TEST_DATABASE_URL=postgres://onto@127.0.0.1:54329/onto_test cargo test --locked -- --test-threads=1
     use super::*;
     use operator::LISTINGS;
 
