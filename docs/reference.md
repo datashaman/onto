@@ -3,6 +3,9 @@
 ## CLI reference
 
 ```
+onto auth login google                                # browser login for read-only Sheets
+onto auth status google                               # local readiness only, zero when ready
+onto auth logout google                               # remove the local grant
 onto demo [--interactive [--output <file>]]
 onto doctor [--connect]
 onto author                                            # offline local editor and YAML export
@@ -132,7 +135,7 @@ column types per file, and scans use the listed sizes instead of a request per f
 | Variable | Purpose |
 |---|---|
 | `<ALIAS>_SPREADSHEET_ID` | Google document ID for the alias |
-| `<ALIAS>_ACCESS_TOKEN` | short-lived read-only Google Sheets OAuth token |
+| `<ALIAS>_ACCESS_TOKEN` | optional external Sheets OAuth token, overrides [browser login](usage.md#sign-in-to-google-sheets) |
 | `<ALIAS>_DATABASE_URL` | PostgreSQL, MySQL or MariaDB source connection, for example `CRM_DATABASE_URL` |
 | `<ALIAS>_HTTP_URL` | Exact public HTTPS collection endpoint for the uppercase alias |
 | `<ALIAS>_ACCESS_TOKEN`, `<ALIAS>_API_KEY` | REST bearer token or X-API-Key, selected by `http.auth` |

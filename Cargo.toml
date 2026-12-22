@@ -1,6 +1,6 @@
 [package]
 name = "onto"
-version = "0.19.0"
+version = "0.20.0"
 edition = "2024"
 license = "MIT"
 
@@ -10,13 +10,17 @@ datafusion = "56"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 serde_norway = "0.9"
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal", "net", "sync"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal", "net", "sync", "io-util", "process"] }
 sqlx = { version = "0.9", features = ["runtime-tokio", "postgres", "mysql", "sqlite", "json", "tls-rustls-aws-lc-rs"] }
 libsqlite3-sys = "0.40"
 hyper = { version = "1", features = ["server", "http1"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 http-body-util = "0.1"
 httpdate = "1"
+base64 = "0.22"
+libc = "0.2"
+httparse = "1"
+keyring = { version = "3.6.3", features = ["apple-native", "sync-secret-service", "crypto-rust", "vendored"] }
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "form", "json"] }
 rmcp = { version = "3.16", features = ["server", "transport-io"] }
 # shortcut: no TLS feature, so https:// lineage URLs fail; add features = ["rustls"] (builds aws-lc) when needed.

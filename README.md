@@ -58,7 +58,7 @@ a temporary SQLite database. It ignores your project and service settings.
 ## Use your own data
 
 Start in a new directory with your CSV, JSON or Parquet files in a `data`
-subdirectory. For APIs, see [REST collections](docs/usage.md#read-rest-collections). For spreadsheets, see [Excel and Google Sheets](docs/usage.md#read-excel-and-google-sheets). For databases, see [SQLite, MySQL and MariaDB](docs/usage.md#read-sqlite-mysql-and-mariadb)
+subdirectory. For APIs, see [REST collections](docs/usage.md#read-rest-collections). For spreadsheets, see [Excel and Google Sheets](docs/usage.md#read-excel-and-google-sheets) and [Google sign-in](docs/usage.md#sign-in-to-google-sheets). For databases, see [SQLite, MySQL and MariaDB](docs/usage.md#read-sqlite-mysql-and-mariadb)
 or the [PostgreSQL guide](docs/usage.md#read-postgresql-and-join-files).
 
 ```sh

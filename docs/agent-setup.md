@@ -38,7 +38,7 @@ explain what's missing and offer a smaller question you can answer.
 |---|---|
 | Local CSV, JSON or Parquet | Place only approved inputs in `data/` and run `onto init ./data`. [File discovery](usage.md#discover-files) reads whole files. |
 | REST API | [Bind a read-only collection](usage.md#read-rest-collections) to an operator-approved HTTPS endpoint. Confirm pagination and stable keys. Keep credentials outside chat and YAML. |
-| Excel or Google Sheets | [Select approved worksheets](usage.md#read-excel-and-google-sheets) with `--sheet`. Confirm permanent keys and include hidden rows and columns in the access review. |
+| Excel or Google Sheets | For Sheets, have the operator [sign in](usage.md#sign-in-to-google-sheets) with a dedicated viewer outside the agent session. [Select approved worksheets](usage.md#read-excel-and-google-sheets) with `--sheet`. Confirm permanent keys and include hidden rows and columns in the access review. |
 | SQLite, MySQL or MariaDB | [Discover selected tables](usage.md#read-sqlite-mysql-and-mariadb) in a local project. Use a standalone SQLite file or a dedicated SELECT-only account. |
 | PostgreSQL | Use a dedicated read-only login and [discover named tables](usage.md#read-postgresql-and-join-files). Have the user set the source credential in their environment. |
 | Mixed sources or S3 | Initialize once, then add the other [source definitions](reference.md#sources) to the same ontology. |

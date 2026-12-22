@@ -42,7 +42,12 @@ PostgreSQL server tools on PATH and run as a non-root user.
 `python3 tests/release.py target/debug/onto` exercises the CLI and real stdio MCP
 sessions in temporary directories. It checks Excel discovery, sorting, edits,
 reconciliation and snapshot replay with [a synthetic workbook](../tests/operations.xlsx).
-Rust tests use synthetic Google responses. Before release, repeat the
+Rust tests exercise OAuth with synthetic responses and an in-memory credential store.
+On an unlocked desktop, run
+`cargo test --locked auth::tests::native_round_trip -- --ignored --exact`
+to write, reopen and remove a disposable entry under a unique service name.
+Use [the Google authentication release gates](specs/google-auth.md#release-gates)
+to check the native store and browser with both packaged binaries. Keep live grants out of CI. Before release, repeat the
 [walkthrough](specs/spreadsheet-sources.md#1-walkthrough) with a private
 Google spreadsheet and a disposable viewer account. Add `--postgres` with PostgreSQL server tools
 on PATH to check edits, source discovery and file joins in a private cluster.

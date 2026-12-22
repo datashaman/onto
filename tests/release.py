@@ -24,6 +24,24 @@ def run(*args, fail=False, **settings):
     return p.stderr if fail else p.stdout
 
 
+def google_auth():
+    home = Path.cwd()
+    env = dict(HOME=str(home), ONTO_DIR="/missing")
+    for command in ["status", "login"]:
+        assert "google-client.json" in run("auth", command, "google", fail=True, **env)
+    client = home / ".config/onto/google-client.json"
+    client.parent.mkdir(parents=True)
+    client.write_text('{"web":{"client_secret":"private-example"}}')
+    client.chmod(0o600)
+    error = run("auth", "login", "google", fail=True, **env)
+    assert "Desktop app" in error and "private-example" not in error
+    for token in ["", "bad value", "bad\nvalue"]:
+        error = run("init", "sheets://sales", SALES_SPREADSHEET_ID="doc", SALES_ACCESS_TOKEN=token,
+                    HOME=str(home), fail=True)
+        assert "SALES_ACCESS_TOKEN" in error and "google-client.json" not in error
+    assert not Path("ontology.yaml").exists()
+
+
 def http_sources():
     url = "https://127.0.0.1/orders"
     run("init", url, "--alias", "shop", "--auth", "none", SHOP_HTTP_URL=url, fail=True)
@@ -536,7 +554,7 @@ def postgres():
         subprocess.run(["pg_ctl", "-D", "pg", "stop"], check=True)
 
 
-for scenario in [offline, http_sources, interactive, discovery, correction, temporal, spreadsheets] + ([postgres] if "--postgres" in sys.argv else []):
+for scenario in [offline, google_auth, http_sources, interactive, discovery, correction, temporal, spreadsheets] + ([postgres] if "--postgres" in sys.argv else []):
     with tempfile.TemporaryDirectory() as tmp:
         os.chdir(tmp)
         try:

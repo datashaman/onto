@@ -2,6 +2,15 @@ use super::*;
 use reqwest::{Client, StatusCode};
 use std::time::Duration;
 
+#[derive(Debug)]
+struct Unauthorized;
+impl std::fmt::Display for Unauthorized {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("refresh the Google access token and restart Onto")
+    }
+}
+impl std::error::Error for Unauthorized {}
+
 const META: &str = "spreadsheetId,sheets(properties(sheetId,title,hidden,sheetType))";
 const DATA: &str = "spreadsheetId,sheets(properties(sheetId,title,hidden,sheetType),merges(startRowIndex,startColumnIndex),data(startRow,startColumn,rowData(values(userEnteredValue,effectiveValue,effectiveFormat(numberFormat(type))))))";
 
@@ -19,7 +28,7 @@ async fn fetch(client: &Client, mut url: reqwest::Url, token: &str, ranges: &[St
     match res.status() {
         StatusCode::OK => (),
         StatusCode::UNAUTHORIZED => {
-            return Err("refresh the Google access token and restart Onto".into());
+            return Err(Unauthorized.into());
         }
         StatusCode::FORBIDDEN | StatusCode::NOT_FOUND => {
             return Err("check spreadsheet ID and viewer permissions".into());
@@ -160,28 +169,86 @@ pub(super) async fn read(alias: &str, selection: &Selection<'_>) -> Result<Vec<T
             !s.is_empty() && s.len() <= 256 && s.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
         })
         .ok_or_else(|| format!("set {var}_SPREADSHEET_ID to a document ID"))?;
-    let token = std::env::var(format!("{var}_ACCESS_TOKEN"))
-        .ok()
-        .filter(|t| !t.trim().is_empty())
-        .ok_or_else(|| format!("set {var}_ACCESS_TOKEN to a read-only access token"))?;
+    let url = reqwest::Url::parse(&format!("https://sheets.googleapis.com/v4/spreadsheets/{id}"))?;
+    if let Some(token) = auth::external(&var)? {
+        return document(alias, selection, &id, &token, url).await;
+    }
+    let token = auth::saved(None).await.map_err(|e| format!("{e}. Alternatively set {var}_ACCESS_TOKEN"))?;
+    saved_document(alias, selection, &id, &token, url, auth::saved(Some(&token))).await
+}
+
+async fn saved_document(
+    alias: &str, selection: &Selection<'_>, id: &str, token: &str, url: reqwest::Url,
+    refresh: impl Future<Output = Result<String>>,
+) -> Result<Vec<Tab>> {
+    // Retry the entire document so a grid never uses metadata from a failed attempt.
+    match document(alias, selection, id, token, url.clone()).await {
+        Err(e) if e.is::<Unauthorized>() => (),
+        result => return result,
+    }
+    let fresh = refresh.await?;
+    match document(alias, selection, id, &fresh, url).await {
+        Err(e) if e.is::<Unauthorized>() => auth::reject(&fresh).await,
+        result => result,
+    }
+}
+
+async fn document(alias: &str, selection: &Selection<'_>, id: &str, token: &str, url: reqwest::Url) -> Result<Vec<Tab>> {
     let client = Client::builder()
         .redirect(reqwest::redirect::Policy::none())
+        .no_proxy()
         .timeout(Duration::from_secs(15))
         .build()
         .map_err(|_| "cannot initialize Google Sheets client")?;
-    let url = reqwest::Url::parse(&format!("https://sheets.googleapis.com/v4/spreadsheets/{id}"))?;
-    let meta = fetch(&client, url.clone(), &token, &[]).await?;
-    let wanted = select(&meta, &id, selection)?;
+    let meta = fetch(&client, url.clone(), token, &[]).await?;
+    let wanted = select(&meta, id, selection)?;
     if wanted.is_empty() {
         return Ok(vec![]);
     }
     let ranges: Vec<_> = wanted.values().map(|n| format!("'{}'", n.replace('\'', "''"))).collect();
-    decode(&fetch(&client, url, &token, &ranges).await?, &id, alias, wanted)
+    decode(&fetch(&client, url, token, &ranges).await?, id, alias, wanted)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn unauthorized_restarts_at_metadata_only_once() -> Result<()> {
+        use std::io::{BufRead, BufReader};
+        let selection = Selection { tabs: vec!["0"], discovery: false };
+        for failed in [0, 1, 2] {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+            let url = reqwest::Url::parse(&format!("http://{}/", listener.local_addr()?))?;
+            let server = std::thread::spawn(move || {
+                let mut grid = false;
+                let mut refreshed = false;
+                for i in 0..4 {
+                    let (mut socket, _) = listener.accept().unwrap();
+                    let lines: Vec<_> = BufReader::new(&socket).lines().map_while(std::result::Result::ok)
+                        .take_while(|l| !l.is_empty()).collect();
+                    assert_eq!(lines[0].contains("ranges="), grid);
+                    let auth = if refreshed { "fresh" } else { "old" };
+                    assert!(lines.iter().any(|l| l.eq_ignore_ascii_case(&format!("authorization: Bearer {auth}"))));
+                    let fail = i == failed || failed == 2;
+                    let status = if fail { 401 } else { 200 };
+                    let body = r#"{"spreadsheetId":"doc","sheets":[{"properties":{"sheetId":0,"title":"Orders","sheetType":"GRID"},"data":[{"rowData":[]}]}]}"#;
+                    write!(socket,"HTTP/1.1 {status} response\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",body.len()).unwrap();
+                    if fail && refreshed || !fail && grid { break; }
+                    refreshed |= fail;
+                    grid = !fail;
+                }
+            });
+            let result = saved_document("sales", &selection, "doc", "old", url, async { Ok("fresh".into()) }).await;
+            if failed == 2 {
+                assert!(result.err().unwrap().to_string().contains("login google"));
+            } else {
+                assert_eq!(result?.len(), 1);
+            }
+            server.join().unwrap();
+        }
+        Ok(())
+    }
 
     #[test]
     fn sheet_identity_and_literal_cells() -> Result<()> {

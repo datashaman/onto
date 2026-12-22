@@ -234,7 +234,7 @@ version. The operator history includes the original edit, evidence and reason.
 Decisions appear once in `onto events` as `keep`, `accept` or `replace`. Undo cannot
 reverse a decision. To override a released value again, make a fresh correction.
 
-Onto v0.19.0 can read snapshots from v0.13.0 through v0.18.0. Back up the project and upgrade all readers
+Onto v0.20.0 can read snapshots from v0.13.0 through v0.19.0. Back up the project and upgrade all readers
 and writers together before recording decisions. Older binaries cannot interpret
 release entries. Reviews use the same database and snapshot backups as history.
 
@@ -353,12 +353,61 @@ onto test
 onto author
 ```
 
-For Google Sheets, give a dedicated viewer access to the spreadsheet. Set
-`SALES_SPREADSHEET_ID` to the document ID between `/d/` and `/edit` in the
-spreadsheet URL. Supply a short-lived OAuth access token with the
-[Sheets read-only scope](https://developers.google.com/workspace/sheets/api/scopes)
-through `SALES_ACCESS_TOKEN`. Keep both outside the project. In a new project run
-`onto init sheets://sales`. Refresh expired tokens externally and restart Onto.
+For Google Sheets, give a dedicated viewer access to the spreadsheet.
+Choose browser login or supply a short-lived token externally. Both use the
+[Sheets read-only scope](https://developers.google.com/workspace/sheets/api/scopes),
+which covers **every spreadsheet the account can read**. Onto opens the
+document you bind to each alias.
+
+### Sign in to Google Sheets
+
+1. Enable the Sheets API in your Google Cloud project. Follow Google's
+   [desktop client setup](https://developers.google.com/workspace/sheets/api/quickstart/python)
+   through creating a **Desktop app** OAuth client. Configure the read-only
+   scope. For an External app in Testing, add the viewer as a test user.
+2. Save the downloaded client JSON as `~/.config/onto/google-client.json`
+   outside your project. Use a regular file owned by your OS user. Keep
+   credentials out of chat, source control and agent configuration.
+3. Run these commands from any directory and choose the viewer in your browser.
+
+```sh
+chmod 600 ~/.config/onto/google-client.json
+onto auth login google
+onto auth status google
+```
+
+Login needs a system browser on this machine, an available loopback port and
+an unlocked macOS Keychain or Linux Secret Service. On Linux install
+`xdg-open` and use a desktop session with a running keyring. Onto saves one
+login per OS user. It stores the refresh token in the native credential store
+and keeps access tokens in memory. Status checks local readiness only.
+
+In an empty project, use the ID between `/d/` and `/edit` in the spreadsheet
+URL. For the alias `sales`, leave `SALES_ACCESS_TOKEN` unset to use your login.
+
+```sh
+export SALES_SPREADSHEET_ID='<document-id>'
+onto init sheets://sales
+onto test
+onto doctor --connect
+```
+
+- **Headless use.** Set `SALES_ACCESS_TOKEN` through a secret manager. A
+  present variable always overrides the saved login, even if empty or expired.
+  Renew external tokens yourself and restart Onto. No keyring is needed.
+- **Access fails.** Check the alias, document ID, viewer permissions and
+  Sheets API enablement. Use `onto doctor --connect` in a trusted project.
+  Onto refreshes saved access on demand. If Google rejects the grant, sign
+  in again. External apps in Testing have a [seven-day refresh token lifetime](https://developers.google.com/identity/protocols/oauth2#expiration)
+  with this scope.
+- **Switch accounts.** Run login again, select the new viewer and restart
+  running servers. Replacing the desktop client also requires a new login.
+- **Sign out.** Run `onto auth logout google` to remove the local grant.
+  External tokens and the client file remain. To withdraw consent, use
+  [Google account connections](https://myaccount.google.com/connections).
+
+### Review worksheets
+
 The alias identifies one document. Never repoint it at another workbook with
 existing edits. The numeric tab ID in YAML survives a tab rename.
 
@@ -537,7 +586,7 @@ Run `onto doctor` for offline checks of configuration, file access, required env
 
 ### Check pull requests
 
-The [GitHub Action](../action.yml) uses a verified v0.19.0 Linux x86-64 archive. Obtain the reviewed release commit and archive SHA-256 independently of the candidate branch. In a consumer repository, set `ONTO_ACTION_COMMIT` to that full 40-character commit and `ONTO_ARCHIVE_SHA256` to the 64 lowercase hex digits for `onto-linux-x86_64.tar.gz`. Set `ONTO_CHECKOUT` to your trusted Onto checkout at that commit and render the [workflow template](../examples/github/policy-review.yml).
+The [GitHub Action](../action.yml) uses a verified v0.20.0 Linux x86-64 archive. Obtain the reviewed release commit and archive SHA-256 independently of the candidate branch. In a consumer repository, set `ONTO_ACTION_COMMIT` to that full 40-character commit and `ONTO_ARCHIVE_SHA256` to the 64 lowercase hex digits for `onto-linux-x86_64.tar.gz`. Set `ONTO_CHECKOUT` to your trusted Onto checkout at that commit and render the [workflow template](../examples/github/policy-review.yml).
 
 ```sh
 mkdir -p .github/workflows
