@@ -69,7 +69,11 @@ pub async fn open() -> Result<Store> {
         Err(std::env::VarError::NotPresent) => {
             let dir = std::env::current_dir()?.join(".onto");
             std::fs::create_dir_all(&dir)?;
-            local(&dir.join("edits.sqlite")).await
+            let path = dir.join("edits.sqlite");
+            if dir.is_symlink() || path.is_symlink() || path.metadata().is_ok_and(|m| std::os::unix::fs::MetadataExt::nlink(&m) != 1) {
+                return Err("refusing a linked SQLite edit store".into());
+            }
+            local(&path).await
         }
         Err(e) => Err(e.into()),
     }

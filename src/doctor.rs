@@ -78,7 +78,13 @@ pub async fn run(args: &[&str]) -> Result<bool> {
             println!("SKIP {name} S3 connectivity");
             continue;
         }
-        if let Ok((alias, _, _)) = postgres::source(path) {
+        if relational::matches(path) {
+            if connect {
+                let result = tokio::time::timeout(LIMIT, relational::batch(dir, path, ob, true)).await;
+                check(matches!(result, Ok(Ok(_))), &format!("{name} schema"),
+                      "Check source path, alias, TLS, read-only grants, primary key and columns");
+            }
+        } else if let Ok((alias, _, _)) = postgres::source(path) {
             let shared = o.security.is_some();
             let label = format!("{name} {}_DATABASE_URL", alias.to_ascii_uppercase());
             let valid = postgres::source_options(alias, shared).is_ok();

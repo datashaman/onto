@@ -54,6 +54,17 @@ async function check(browser, width) {
     await wait("tbody tr");
     await fits();
   }
+  if (purpose === "database") {
+    await page.selectOption("#object","orders");
+    await enter("#row-0");
+    await enter("#link-buyer");
+    await result("Ana");
+    await enter("#incoming-orders-buyer");
+    await result("150");
+    await result("120");
+    assert(!(await page.content()).includes("ana@example.test"));
+    await fits();
+  }
   if (purpose === "authored") {
     await page.selectOption("#object","Listing");
     await click("#get");
@@ -418,6 +429,6 @@ async function check(browser, width) {
   const browser = await chromium.launch({channel:"chrome"});
   try {
     await check(browser,1200);
-    if (["local","playground","timeline","reconcile"].includes(purpose)) await check(browser,390);
+    if (["local","playground","timeline","reconcile","database"].includes(purpose)) await check(browser,390);
   } finally { await browser.close(); }
 })().catch(e => { console.error(e); process.exitCode = 1; });

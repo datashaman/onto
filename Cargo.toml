@@ -1,6 +1,6 @@
 [package]
 name = "onto"
-version = "0.16.0"
+version = "0.17.0"
 edition = "2024"
 license = "MIT"
 
@@ -11,7 +11,8 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 serde_norway = "0.9"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal", "net", "sync"] }
-sqlx = { version = "0.9", features = ["runtime-tokio", "postgres", "sqlite", "json", "tls-rustls-aws-lc-rs"] }
+sqlx = { version = "0.9", features = ["runtime-tokio", "postgres", "mysql", "sqlite", "json", "tls-rustls-aws-lc-rs"] }
+libsqlite3-sys = "0.40"
 hyper = { version = "1", features = ["server", "http1"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 http-body-util = "0.1"

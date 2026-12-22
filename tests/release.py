@@ -266,6 +266,27 @@ purposes:""").replace("reads: []", "reads: [orders.*, customers.id, customers.na
     config.write_text(yaml.replace("postgres://crm/", "postgres://reader:secret@localhost/"))
     assert "secret" not in run("test", fail=True)
     config.write_text(yaml)
+    with sqlite3.connect("warehouse.db") as source:
+        source.executescript("CREATE TABLE stock (id INTEGER PRIMARY KEY, qty INTEGER); INSERT INTO stock VALUES (10,5);")
+    source.close()
+    config.write_text(yaml.replace("purposes:\n  local:", """  stock:
+    source: sqlite://./warehouse.db#stock
+    key: id
+    properties: {id: {}, qty: {}}
+purposes:
+  local:""").replace("reads: [orders.*", "reads: [stock.*, orders.*").replace("actions:\n  Adjust:", """actions:
+  Count: {on: stock, set: [qty], purposes: [local]}
+  Adjust:"""))
+    sql("CREATE DATABASE inventory_edits")
+    inventory = dict(settings, DATABASE_URL="postgres://onto@localhost/inventory_edits?host=" + quote(socket, safe=""))
+    run("act", "local", "Count", "10", '{"qty":9}', "verified", **inventory)
+    joined = run("query", "local", "SELECT qty + amount + CAST(fee AS INT) AS combined FROM stock "
+                 "JOIN orders ON orders.id=stock.id JOIN shipping ON shipping.id=CAST(stock.id AS VARCHAR)", **inventory)
+    assert "24.50" in joined, joined
+    with session("local", **inventory) as rpc:
+        result = rpc("tools/call", dict(name="get", arguments={"object":"stock","key":"10"}), 2)
+        assert json.loads(result["content"][0]["text"])["qty"] == 9
+    config.write_text(yaml)
     sql("GRANT UPDATE ON sales.orders TO reader")
     assert "read-only" in run("query", "local", "SELECT * FROM orders", fail=True, **settings)
 

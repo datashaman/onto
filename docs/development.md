@@ -37,6 +37,11 @@ sessions in temporary directories. Add `--postgres` with PostgreSQL server tools
 on PATH to check edits, source discovery and file joins in a private cluster.
 Verify a downloaded archive with `shasum -a 256 -c <archive>.sha256`.
 
+Run `python3 -B tests/relational.py target/debug/onto` for SQLite. Add `--docker`
+to run MySQL 8.4 and MariaDB 11.4 with disposable TLS certificates and loopback
+ports. These tests need OpenSSL and Docker. CI runs both suites and verifies
+SQLite with each packaged binary.
+
 ### Publishing a release
 
 GitHub Actions runs three workflows. Only Release can publish.

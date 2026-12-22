@@ -4,11 +4,13 @@ import json
 import os
 from pathlib import Path
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
 
 from local import ROOT, serve
+from relational import schema
 
 
 def check(project, purpose, scenario=None, **settings):
@@ -20,6 +22,21 @@ def check(project, purpose, scenario=None, **settings):
 
 
 binary = Path(sys.argv[1]).resolve()
+with tempfile.TemporaryDirectory() as tmp:
+    project = Path(tmp)
+    db = sqlite3.connect(project / "business.db")
+    db.executescript(schema)
+    db.close()
+    subprocess.run([binary, "init", "sqlite://./business.db", "--table", "orders", "--table", "customers"],
+                   cwd=project, env={"PATH":os.environ["PATH"]}, check=True)
+    output = project / "export.yaml"
+    (project / "business.db").rename(project / "offline.db")
+    with serve(binary, project, author=True) as (url, token, _, _):
+        subprocess.run(["node", ROOT / "tests/author.cjs", url, output, "database"],
+                       input=token, text=True, check=True, timeout=60)
+    output.replace(project / "ontology.yaml")
+    (project / "offline.db").rename(project / "business.db")
+    check(project, "local", "database")
 with tempfile.TemporaryDirectory() as tmp:
     project = Path(tmp) / "listings"
     shutil.copytree(ROOT / "examples/listings", project)

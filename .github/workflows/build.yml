@@ -28,6 +28,7 @@ jobs:
         run: |
           python3 -B tests/policy.py target/release/onto
           python3 -B tests/local.py target/release/onto
+          python3 -B tests/relational.py target/release/onto
           if [ "$RUNNER_OS" = Linux ]; then
             PATH="$(pg_config --bindir):$PATH"
             export PATH

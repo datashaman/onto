@@ -14,7 +14,7 @@ pub fn source(path: &str) -> Result<(&str, &str, &str)> {
     }
 }
 
-fn valid_alias(alias: &str) -> bool {
+pub fn valid_alias(alias: &str) -> bool {
     !alias.is_empty() && alias.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
 }
 
@@ -128,16 +128,7 @@ pub async fn discover(alias: &str, args: &[&str]) -> Result<BTreeMap<String, Dat
     if !valid_alias(alias) || !plain(schema) {
         return Err("expected postgres://alias --schema NAME without credentials".into());
     }
-    let mut tables = vec![];
-    for pair in rest.chunks(2) {
-        let ["--table", name] = pair else {
-            return Err("expected --table NAME".into());
-        };
-        if !plain(name) {
-            return Err("invalid table name".into());
-        }
-        tables.push(name.to_string());
-    }
+    let tables = discover::tables(rest)?;
     let mut conn = connection(alias, false).await?;
     let mut tx = read_only(&mut conn).await?;
     let mut datasets = catalog(&mut tx, schema, &tables).await?;
@@ -163,27 +154,7 @@ pub async fn discover(alias: &str, args: &[&str]) -> Result<BTreeMap<String, Dat
     .fetch_all(&mut *tx)
     .await?;
     tx.commit().await?;
-    for (name, via, to, key) in links {
-        if datasets.get(&to).is_none_or(|target| target.key != key) {
-            continue;
-        }
-        let Some(data) = datasets.get_mut(&name) else {
-            continue;
-        };
-        if !data.fields.contains_key(&via) {
-            continue;
-        }
-        let mut link = via.strip_suffix("_id").unwrap_or(&to).to_string();
-        if link.is_empty() || data.fields.contains_key(&link) || data.links.contains_key(&link) {
-            link = format!("{via}_ref");
-        }
-        if data.fields.contains_key(&link) || data.links.contains_key(&link) {
-            eprintln!("Skipped duplicate link {name}.{via}");
-            continue;
-        }
-        println!("Foreign key: {name}.{via} → {to}.{key}");
-        data.links.insert(link, json!({"to":to,"via":via}));
-    }
+    discover::link(&mut datasets, links);
     Ok(datasets)
 }
 
@@ -244,6 +215,10 @@ pub async fn batch(path: &str, ob: &Object, schema_only: bool, predicates: &[(&s
     }
     drop(rows);
     tx.commit().await?;
+    cast(cols, schema_ref)
+}
+
+pub fn cast(cols: Vec<Vec<Option<String>>>, schema_ref: Arc<Schema>) -> Result<RecordBatch> {
     let options = CastOptions { safe: false, ..Default::default() };
     let mut arrays = vec![];
     for (col, field) in cols.into_iter().zip(schema_ref.fields()) {

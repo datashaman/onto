@@ -199,7 +199,7 @@ function objectForm(obj) {
     const sources = add(panel,"datalist","");
     sources.id = "sources";
     for (const o of Object.values(model.objects)) if (o.source) add(sources,"option",o.source);
-    const source = field(panel,"Source · file, folder, S3 or PostgreSQL alias",obj.source,null,v => obj.source=v);
+    const source = field(panel,"Source · file, folder, S3 or database",obj.source,null,v => obj.source=v);
     source.setAttribute("list","sources");
     const row = add(panel,"div",""); row.className = "bar";
     const format = field(row,"Format",obj.format || "",["json","parquet"],v => {
@@ -209,7 +209,7 @@ function objectForm(obj) {
     inferred();
     source.addEventListener("input",inferred);
     field(row,"Key",obj.key,columns,v => obj.key=v);
-    add(panel,"p","CSV uses the .csv extension. Use exact source column names.");
+    add(panel,"p","Use exact column names. For databases use sqlite://./file.db#table or mysql://alias/schema/table. MariaDB and PostgreSQL use mariadb:// and postgres://.");
     add(panel,"h2","Properties");
     for (const column of columns) {
       const property = obj.properties[column];

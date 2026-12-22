@@ -45,6 +45,8 @@ jobs:
           ONTO_DIR=examples/listings target/debug/onto test
           python3 -B tests/policy.py target/debug/onto
           python3 -B tests/local.py target/debug/onto
+          python3 -B tests/relational.py target/debug/onto
+          python3 -B tests/relational.py target/debug/onto --docker
           python3 tests/release.py target/debug/onto --postgres
           python3 tests/shared.py target/debug/onto
           python3 -B tests/benchmark.py --smoke --binary target/debug/onto --output "$RUNNER_TEMP/benchmark.json"

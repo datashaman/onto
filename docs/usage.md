@@ -4,7 +4,8 @@ An Onto project is a directory containing `ontology.yaml` and, optionally, polic
 Run commands from that directory or set `ONTO_DIR` to its absolute path.
 If you already have an ontology, skip discovery and [check its permissions](#verify-and-inspect).
 
-For a new project, run `onto init ./data` against a directory of [supported files](reference.md#sources)
+For a new project, run `onto init ./data` against a directory of [supported files](reference.md#sources),
+[connect SQLite, MySQL or MariaDB](#read-sqlite-mysql-and-mariadb)
 or [discover PostgreSQL tables](#read-postgresql-and-join-files). Discovery creates a purpose called
 `local` with no grants. Review the generated objects before allowing reads.
 
@@ -231,7 +232,7 @@ version. The operator history includes the original edit, evidence and reason.
 Decisions appear once in `onto events` as `keep`, `accept` or `replace`. Undo cannot
 reverse a decision. To override a released value again, make a fresh correction.
 
-Onto v0.16.0 can read v0.13.0, v0.14.0 and v0.15.0 snapshots. Back up the project and upgrade all readers
+Onto v0.17.0 can read v0.13.0, v0.14.0, v0.15.0 and v0.16.0 snapshots. Back up the project and upgrade all readers
 and writers together before recording decisions. Older binaries cannot interpret
 release entries. Reviews use the same database and snapshot backups as history.
 
@@ -270,6 +271,72 @@ Copies retain sensitive values even after upstream deletion. Protect them like t
 originals. Identical bytes are stored once. Replay needs temporary space for a full
 input set per endpoint. There is no automatic pruning. Failed captures can leave
 unreferenced copies. Never delete individual files from the store.
+
+## Read SQLite, MySQL and MariaDB
+
+Start in a local project without an existing ontology. Choose **one** discovery command.
+Repeat `--table` to select tables or omit it to inspect all eligible base tables.
+Discovery reads catalog metadata. It creates a `local` purpose with no grants and
+suggests identifier tags. Review those suggestions before allowing any reads.
+
+For SQLite, put an existing standalone database inside your project and keep it out
+of Git. Leave `DATABASE_URL` unset for a separate SQLite edit store.
+
+```sh
+onto init sqlite://./business.db --table customers --table orders
+```
+
+Use a regular file in rollback journal mode. Onto rejects WAL mode, journal side
+files, symbolic and hard links, parent traversal and paths under `.onto`. If your
+application uses WAL, take a consistent standalone backup using your database
+tools. Copying the main file alone can omit committed data. Never delete journal
+files to make a source open. The local edit store also rejects linked paths.
+
+For MySQL 8.4 or MariaDB 11.4, ask for a dedicated account with direct SELECT
+grants on the required tables. Set `SHOP_DATABASE_URL` privately in your environment.
+Both engines use a URL shaped like `mysql://reader@db.example/sales?ssl-ca=/path/to/ca.pem`.
+TCP connections require a trusted certificate matching the host. Local Unix sockets
+can use the `socket` URL parameter. Roles, grant options, broader privileges and
+unrecognized grant forms fail the reader check.
+
+```sh
+onto init mysql://shop --schema sales --table customers --table orders
+# For MariaDB, use this instead in a fresh project
+onto init mariadb://shop --schema sales --table customers --table orders
+```
+
+The alias maps to the uppercase environment variable with suffix `_DATABASE_URL`.
+The schema must match the database in that URL. Keep credentials out of YAML,
+command arguments and Git. The separate `DATABASE_URL` selects a PostgreSQL edit
+store. Actions leave the upstream database unchanged.
+
+After discovery, run `onto test` and `onto author`. Review the graph and grant the
+fields needed for your task. Download the YAML, review the diff, replace the project
+file and update the affected denial tests. Then run the following in a trusted copy.
+
+```sh
+onto test
+onto doctor --connect
+onto serve --local
+```
+
+The [orders walkthrough](specs/relational-sources.md#1-walkthrough) includes a
+runnable SQLite fixture. For an existing ontology, discover in a scratch project
+and add selected definitions in Author. Keep SQLite paths relative to the final
+project. You can link and join database objects with files and PostgreSQL tables.
+
+Discovery requires plain names and a readable single-column primary key.
+Declared foreign keys between selected keys and columns become links. Views,
+generated columns, binary data and unsupported types are omitted. Declare only
+supported fields. A missing declared field fails the read. SQLite supports integer,
+real and text columns with matching stored values. MySQL and MariaDB support
+integer, floating-point and text columns plus exact decimals up to 38 digits.
+Single-record reads return these decimals as strings to preserve precision.
+
+Onto reads the declared columns into memory before evaluating your query.
+Start with small tables. A SQL limit on the result does not limit the source scan.
+Reads of separate tables may observe different moments. Projects with these
+sources cannot use shared serving or source snapshots. Edit history remains available.
 
 ## Read PostgreSQL and join files
 
@@ -347,7 +414,7 @@ Run `onto doctor` for offline checks of configuration, file access, required env
 
 ### Check pull requests
 
-The [GitHub Action](../action.yml) uses a verified v0.16.0 Linux x86-64 archive. Obtain the reviewed release commit and archive SHA-256 independently of the candidate branch. In a consumer repository, set `ONTO_ACTION_COMMIT` to that full 40-character commit and `ONTO_ARCHIVE_SHA256` to the 64 lowercase hex digits for `onto-linux-x86_64.tar.gz`. Set `ONTO_CHECKOUT` to your trusted Onto checkout at that commit and render the [workflow template](../examples/github/policy-review.yml).
+The [GitHub Action](../action.yml) uses a verified v0.17.0 Linux x86-64 archive. Obtain the reviewed release commit and archive SHA-256 independently of the candidate branch. In a consumer repository, set `ONTO_ACTION_COMMIT` to that full 40-character commit and `ONTO_ARCHIVE_SHA256` to the 64 lowercase hex digits for `onto-linux-x86_64.tar.gz`. Set `ONTO_CHECKOUT` to your trusted Onto checkout at that commit and render the [workflow template](../examples/github/policy-review.yml).
 
 ```sh
 mkdir -p .github/workflows

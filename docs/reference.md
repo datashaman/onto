@@ -12,7 +12,8 @@ onto inspect <dataset> <tenant> --output <file>
 onto init                                              # read-only synthetic starter
 onto init --playground                                 # synthetic starter with price corrections
 onto init <directory> [Object=key ...]
-onto init postgres://alias --schema NAME [--table NAME ...]
+onto init sqlite://./FILE [--table NAME ...]
+onto init <postgres|mysql|mariadb>://alias --schema NAME [--table NAME ...]
 onto explain <purpose> <Object.field>
 onto compare <left-purpose> <right-purpose> [--json]   # offline local access comparison
 onto test
@@ -100,6 +101,10 @@ identifier.
 
 | Source | Read as |
 |---|---|
+| `sqlite://./business.db#orders` | existing project-relative SQLite table |
+| `mysql://shop/sales/orders` | MySQL table via `SHOP_DATABASE_URL` |
+| `mariadb://shop/sales/orders` | MariaDB table via `SHOP_DATABASE_URL` |
+| `postgres://crm/sales/orders` | PostgreSQL table via `CRM_DATABASE_URL` |
 | `data/x.csv` | local UTF-8 with unique headers, text columns, empty cells as NULL |
 | `data/x.parquet` | one Parquet file |
 | `data/x.json`, `.json.gz`, `.json.zst` | newline-delimited JSON, optionally compressed |
@@ -120,7 +125,7 @@ column types per file, and scans use the listed sizes instead of a request per f
 
 | Variable | Purpose |
 |---|---|
-| `<ALIAS>_DATABASE_URL` | PostgreSQL source connection, for example `CRM_DATABASE_URL` |
+| `<ALIAS>_DATABASE_URL` | PostgreSQL, MySQL or MariaDB source connection, for example `CRM_DATABASE_URL` |
 | `DATABASE_URL` | PostgreSQL edit log, required for shared projects |
 | `ONTO_STRIPE_TEST_KEY` | Server-only Stripe test key for sandbox refund actions |
 | `ONTO_SERVER`, `ONTO_SERVER_CA` | HTTPS origin for the reviewer CLI and optional private CA PEM file |

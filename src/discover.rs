@@ -161,6 +161,45 @@ async fn files(dir: &str, keys: &[&str]) -> Result<BTreeMap<String, Dataset>> {
     Ok(datasets)
 }
 
+pub fn tables(rest: &[&str]) -> Result<Vec<String>> {
+    let mut tables = vec![];
+    for pair in rest.chunks(2) {
+        let ["--table", name] = pair else {
+            return Err("expected --table NAME".into());
+        };
+        if !plain(name) {
+            return Err("invalid table name".into());
+        }
+        tables.push(name.to_string());
+    }
+    Ok(tables)
+}
+
+pub fn link(datasets: &mut BTreeMap<String, Dataset>, links: Vec<(String, String, String, String)>) {
+    for (name, via, to, key) in links {
+        if datasets.get(&to).is_none_or(|target| target.key != key) {
+            if datasets.contains_key(&name) && plain(&via) { eprintln!("Skipped unresolved relationship {name}.{via}"); }
+            continue;
+        }
+        let Some(data) = datasets.get_mut(&name) else {
+            continue;
+        };
+        if !data.fields.contains_key(&via) {
+            continue;
+        }
+        let mut link = via.strip_suffix("_id").unwrap_or(&to).to_string();
+        if link.is_empty() || data.fields.contains_key(&link) || data.links.contains_key(&link) {
+            link = format!("{via}_ref");
+        }
+        if data.fields.contains_key(&link) || data.links.contains_key(&link) {
+            eprintln!("Skipped duplicate link {name}.{via}");
+            continue;
+        }
+        println!("Foreign key: {name}.{via} → {to}.{key}");
+        data.links.insert(link, json!({"to":to,"via":via}));
+    }
+}
+
 pub async fn init(dir: &str, keys: &[&str]) -> Result<()> {
     if Path::new("ontology.yaml").try_exists()? {
         return Err("ontology.yaml already exists".into());
@@ -168,6 +207,7 @@ pub async fn init(dir: &str, keys: &[&str]) -> Result<()> {
     let alias = dir.strip_prefix("postgres://");
     let datasets = match alias {
         Some(alias) => postgres::discover(alias, keys).await?,
+        None if relational::matches(dir) => relational::discover(dir, keys).await?,
         None => files(dir, keys).await?,
     };
     let mut names = HashSet::new();
@@ -199,7 +239,7 @@ pub async fn init(dir: &str, keys: &[&str]) -> Result<()> {
             yaml += &format!("  {line}\n");
         }
         cases.push(json!({"purpose":"local", "read":format!("{name}.{}",data.key), "expect":"denied"}));
-        if alias.is_some() {
+        if alias.is_some() || relational::matches(dir) {
             continue;
         }
         let mut links = false;

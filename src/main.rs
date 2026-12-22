@@ -46,6 +46,7 @@ mod mcp;
 mod operator;
 mod inspect;
 mod postgres;
+mod relational;
 mod storage;
 mod temporal;
 mod security;
@@ -78,7 +79,7 @@ struct Ontology {
     entities: Entities,
 }
 
-/// Exactly one of `source` (a file or PostgreSQL table) or `sql` (a derived object) is set.
+/// Exactly one of `source` (a file or database table) or `sql` (a derived object) is set.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Object {
@@ -127,6 +128,11 @@ impl Object {
 
     async fn register_columns(&self, ctx: &SessionContext, schema_only: bool, predicates: &[(&str, &str)], private: &[String]) -> Result<()> {
         let path = self.source.as_deref().ok_or("derived object has no source")?;
+        if relational::matches(path) {
+            if !predicates.is_empty() || !private.is_empty() { return Err("database source requires a local project".into()); }
+            ctx.register_batch("src", relational::batch(std::path::Path::new("."), path, self, schema_only).await?)?;
+            return Ok(());
+        }
         if path.starts_with("postgres://") {
             ctx.register_batch("src", postgres::batch(path, self, schema_only, predicates, private).await?)?;
             return Ok(());
@@ -215,7 +221,10 @@ fn load(yaml: &str) -> Result<Ontology> {
         }
         check(obj.properties.contains_key(&obj.key), format!("{name}: key {:?} is not a property", obj.key))?;
         check(obj.source.is_some() != obj.sql.is_some(), format!("{name}: needs exactly one of source or sql"))?;
-        if let Some(src) = &obj.source && (src.starts_with("postgres://") || src.starts_with("postgresql://")) {
+        if let Some(src) = &obj.source && relational::matches(src) {
+            check(o.security.is_none() && obj.format.is_none(), format!("{name}: use a local project without format"))?;
+            relational::source(src)?;
+        } else if let Some(src) = &obj.source && (src.starts_with("postgres://") || src.starts_with("postgresql://")) {
             postgres::source(src)?;
         } else if let Some(src) = &obj.source {
             let base = uncompressed_name(src);
@@ -713,8 +722,17 @@ async fn row(ctx: &SessionContext, table: &str, field: &str, value: &str) -> Res
     Ok(batches.into_iter().find(|b| b.num_rows() == 1))
 }
 
-fn record(batch: &RecordBatch) -> Result<Map<String, Value>> {
-    let [row]: [Map<String, Value>; 1] = serde_json::from_slice(&json_rows(std::slice::from_ref(batch))?)?;
+fn record(batch: &RecordBatch, ob: &Object) -> Result<Map<String, Value>> {
+    let [mut row]: [Map<String, Value>; 1] = serde_json::from_slice(&json_rows(std::slice::from_ref(batch))?)?;
+    // Avoid decoding exact database decimals through a JSON floating-point number.
+    if ob.source.as_deref().is_some_and(relational::matches) {
+        for (i, field) in batch.schema().fields().iter().enumerate() {
+            if matches!(field.data_type(), DataType::Decimal128(..)) && !batch.column(i).is_null(0) {
+                let value = ScalarValue::try_from_array(batch.column(i), 0)?.cast_to(&DataType::Utf8)?;
+                row.insert(field.name().clone(), json!(value.to_string()));
+            }
+        }
+    }
     Ok(row)
 }
 
@@ -733,7 +751,7 @@ async fn get(o: &Ontology, pool: &Store, user: &str, purpose: &str, justificatio
     let s = session(o, pool, user, purpose, justification).await?;
     // A key this purpose cannot read is NULL, so a hidden object looks the same as a missing one.
     let batch = row(&s.ctx, &object.to_lowercase(), &ob.key, key).await?.ok_or(format!("no {object} with key {key:?}"))?;
-    let mut found = record(&batch)?;
+    let mut found = record(&batch, ob)?;
     let mut inputs = vec![object.to_lowercase()];
     for (name, l) in &ob.links {
         // Match incoming traversal before JSON serialization can round a numeric join key.
@@ -742,7 +760,7 @@ async fn get(o: &Ontology, pool: &Store, user: &str, purpose: &str, justificatio
         let target = l.to.to_lowercase();
         let via = via.cast_to(&DataType::Utf8)?.to_string();
         if let Some(linked) = row(&s.ctx, &target, &o.objects[&l.to].key, &via).await? {
-            found.insert(name.clone(), Value::Object(record(&linked)?));
+            found.insert(name.clone(), Value::Object(record(&linked, &o.objects[&l.to])?));
             inputs.push(target);
         }
     }
@@ -893,7 +911,7 @@ async fn plan_rule(ctx: &SessionContext, rule: &str) -> Result<DataFrame> {
     Ok(df)
 }
 
-const USAGE: &str = "usage: onto compare <left-purpose> <right-purpose> [--json]\n       onto conflicts <purpose> [<Object> <key>]\n       onto snapshot <create|list>\n       onto events [--after CURSOR] [--follow]\n       onto changes <purpose> <Object> <key> --from VERSION --to VERSION [--impact]\n       onto diff <revision | --from FILE> [--json] [--check]\n       onto doctor [--connect]\n       onto author\n       onto serve [--local [purpose]]\n       onto approvals <list|unsettled>\n       onto approvals <show|approve|reject|reconcile|cancel> <approval-id>\n       onto audit <dataset> <tenant> <request-id-or-receipt-or-approval-id>\n       onto history <dataset> <tenant> <Object> <key>\n       onto demo [--interactive [--output FILE]]\n       onto inspect <dataset> <tenant> --output FILE\n       onto init [--playground]\n       onto init <directory> [Object=key ...]\n       onto init postgres://alias --schema NAME [--table NAME ...]\n       onto test\n       onto explain <purpose> <Object.field>\n       onto history <Object> <key>\n       onto policies\n       onto query <purpose> <sql> [justification] [--at VERSION]\n       onto get <purpose> <Object> <key> [justification] [--at VERSION]\n       onto act <purpose> <Action> <key> <params-json> <reason>\n       onto mcp <purpose>";
+const USAGE: &str = "usage: onto compare <left-purpose> <right-purpose> [--json]\n       onto conflicts <purpose> [<Object> <key>]\n       onto snapshot <create|list>\n       onto events [--after CURSOR] [--follow]\n       onto changes <purpose> <Object> <key> --from VERSION --to VERSION [--impact]\n       onto diff <revision | --from FILE> [--json] [--check]\n       onto doctor [--connect]\n       onto author\n       onto serve [--local [purpose]]\n       onto approvals <list|unsettled>\n       onto approvals <show|approve|reject|reconcile|cancel> <approval-id>\n       onto audit <dataset> <tenant> <request-id-or-receipt-or-approval-id>\n       onto history <dataset> <tenant> <Object> <key>\n       onto demo [--interactive [--output FILE]]\n       onto inspect <dataset> <tenant> --output FILE\n       onto init [--playground]\n       onto init <directory> [Object=key ...]\n       onto init sqlite://./FILE [--table NAME ...]\n       onto init <postgres|mysql|mariadb>://alias --schema NAME [--table NAME ...]\n       onto test\n       onto explain <purpose> <Object.field>\n       onto history <Object> <key>\n       onto policies\n       onto query <purpose> <sql> [justification] [--at VERSION]\n       onto get <purpose> <Object> <key> [justification] [--at VERSION]\n       onto act <purpose> <Action> <key> <params-json> <reason>\n       onto mcp <purpose>";
 
 #[tokio::main]
 async fn main() -> Result<()> {

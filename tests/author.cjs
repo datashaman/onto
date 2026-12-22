@@ -1,7 +1,7 @@
 const {chromium} = require("playwright-core");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
-const [url,out] = process.argv.slice(2);
+const [url,out,scenario] = process.argv.slice(2);
 const token = fs.readFileSync(0,"utf8");
 async function check(browser,width) {
   const page = await browser.newPage({viewport:{width,height:850}});
@@ -19,29 +19,39 @@ async function check(browser,width) {
   await page.goto(url);
   await input("Operator token").fill(token);
   await enter("Open project");
-  await create("Object","Visit");
-  await page.locator("#message.error").waitFor();
-  await page.getByLabel("Source ·").fill("data/visits.csv");
-  for (const key of ["visit_id","listing_id","contact"]) await create("Property",key);
-  await page.getByRole("combobox",{name:"Key",exact:true}).selectOption("visit_id");
-  await input("contact · identifier").press("Space");
-  await create("Relationship","listing");
-  await page.getByRole("combobox",{name:"listing · via"}).selectOption("listing_id");
-  await page.getByRole("combobox",{name:"listing · to"}).selectOption("Listing");
-  await enter("Open Listing · key listing_id");
-  await enter("Visit.listing → Listing");
-  await enter("listing-maintenance");
-  for (const key of ["visit_id","listing_id"]) await input("Visit."+key).press("Space");
+  if (scenario === "database") {
+    await page.locator("#sidebar").getByText("orders",{exact:true}).press("Enter");
+    await enter("Open customers · key id");
+    await enter("orders.buyer → customers");
+    await enter("local");
+    for (const key of ["orders.id","orders.amount","orders.buyer_id","customers.id","customers.name"]) {
+      await input(key).press("Space");
+    }
+  } else {
+    await create("Object","Visit");
+    await page.locator("#message.error").waitFor();
+    await page.getByLabel("Source ·").fill("data/visits.csv");
+    for (const key of ["visit_id","listing_id","contact"]) await create("Property",key);
+    await page.getByRole("combobox",{name:"Key",exact:true}).selectOption("visit_id");
+    await input("contact · identifier").press("Space");
+    await create("Relationship","listing");
+    await page.getByRole("combobox",{name:"listing · via"}).selectOption("listing_id");
+    await page.getByRole("combobox",{name:"listing · to"}).selectOption("Listing");
+    await enter("Open Listing · key listing_id");
+    await enter("Visit.listing → Listing");
+    await enter("listing-maintenance");
+    for (const key of ["visit_id","listing_id"]) await input("Visit."+key).press("Space");
+  }
   await enter("Review & export");
   await page.getByText("Configuration valid",{exact:false}).waitFor();
-  const row = page.locator("#access details").filter({hasText:"listing-maintenance"}).locator("tr").filter({hasText:"field Visit.contact"});
+  const row = page.locator("#access details").filter({hasText:scenario ? "local" : "listing-maintenance"}).locator("tr").filter({hasText:scenario ? "field customers.email" : "field Visit.contact"});
   assert.equal(await row.locator("td").last().innerText(),"denied");
   assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   const download = page.waitForEvent("download");
   await enter("Download ontology.yaml");
   await (await download).saveAs(out);
   // Hold a successful validation until a later invalid edit has been rejected.
-  await enter("Visit");
+  await enter(scenario ? "orders" : "Visit");
   const held = new Promise(resolve => page.route("**/author",async route => {
     const response = await route.fetch();
     resolve(() => route.fulfill({response}));
@@ -62,7 +72,7 @@ async function check(browser,width) {
   assert.equal(await page.locator("#workspace").textContent().then(s => s.includes("Visit")),false);
   assert.deepEqual(errors,[]);
   await page.close();
-  console.log("Author",width,"passed");
+  console.log("Author",scenario || "listings",width,"passed");
 }
 (async () => {
   const browser = await chromium.launch({channel:"chrome"});
