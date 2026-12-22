@@ -16,6 +16,23 @@ Use the same rules from the CLI, the browser explorer or an MCP client.
 - **Query across sources.** Use [DataFusion SQL](https://datafusion.apache.org/)
   with local CSV, local or S3 Parquet and JSON, and PostgreSQL tables.
 
+## Set up Onto with your AI agent
+
+Paste this into Claude Code, Codex or another agent with terminal access.
+You can [read the setup guide](docs/agent-setup.md) first.
+
+```text
+Help me answer a question using data I already have. Follow
+https://raw.githubusercontent.com/datashaman/onto/main/docs/agent-setup.md
+
+Start by asking what I wish I could find out without piecing together
+information by hand. Ask one question at a time. Suggest how my sources
+could fit together and agree on a plan with me before accessing them.
+
+Then install Onto, set up a read-only project for my use case, test its
+permissions and show me the answer and how to get it again.
+```
+
 ## Installation
 
 On Apple silicon macOS or x86-64 Linux with glibc 2.38 or newer, install with
