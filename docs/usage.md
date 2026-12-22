@@ -1,0 +1,183 @@
+# Use your own data
+
+An Onto project is a directory containing `ontology.yaml` and, optionally, policy tests in `onto.tests.yaml`.
+Run commands from that directory or set `ONTO_DIR` to its absolute path.
+If you already have an ontology, skip discovery and [check its permissions](#verify-and-inspect).
+
+For a new project, run `onto init ./data` against a directory of [supported files](reference.md#sources)
+or [discover PostgreSQL tables](#read-postgresql-and-join-files). Discovery creates a purpose called
+`local` with no grants. Review the generated objects before allowing reads.
+
+## Discover files
+
+Start in an empty directory. For a standalone example, create
+a small CSV file and inspect the generated permissions.
+
+```sh
+mkdir data
+printf 'id,name,phone\n001,Ana,5550101\n002,Ion,5550102\n' > data/Customer.csv
+onto init ./data
+onto test
+onto explain local Customer.phone
+```
+
+## Grant read access
+
+Under `purposes.local` in `ontology.yaml`, list the fields you want to expose as
+`Object.field`. Use the exact names generated for your data. In `onto.tests.yaml`,
+check that intended reads succeed and sensitive fields remain denied.
+
+For the CSV above, replace `reads: []` with `reads: [Customer.id, Customer.name]`.
+In `onto.tests.yaml`, change the expected result for `Customer.id` to `allowed`
+and add the second case below. Running the original test after broadening the
+grant will fail until you review that change.
+
+```yaml
+cases:
+  - { purpose: local, read: Customer.id, expect: allowed }
+  - { purpose: local, read: Customer.phone, expect: denied }
+```
+
+```sh
+onto test
+onto query local "SELECT id, name, phone FROM customer"
+onto get local Customer 001
+```
+
+The query preserves the leading zeroes and returns NULL for the phone. The
+single-record result omits the phone. Run `onto mcp local` to use the same grants
+in a stdio client.
+
+Discovery and local CSV reads load the dataset into memory. Discovery treats each file or part folder as one object. It checks integer and
+text columns across all rows and prefers a unique, nonblank `id` or `*_id`.
+Resolve ambiguous keys with `onto init ./data Customer=id Order=order_id`.
+Unresolved objects are skipped. When retrying a partial import, use a fresh
+directory or move your existing configuration aside. Init never replaces an
+ontology or an existing test suite. Review suggested links and sensitive fields
+before adding grants. Detection is incomplete. New columns stay unpublished.
+
+## Verify and inspect
+
+`onto explain` checks Cedar without opening a dataset. `onto test` checks the
+[policy cases](../examples/listings/onto.tests.yaml) without opening the edit log or contacting a
+service. Action cases use the types of your supplied fixture values, so quote
+CSV strings and include every field the rules need. Outcomes are `allowed`,
+`denied`, `requires_justification` and `rule_rejected`. Errors and mismatches
+exit nonzero. `onto history <Object> <key>` prints edits in order. Keep history and
+explanations with the operator because they can reveal restricted information.
+
+SQLite defaults to `.onto/edits.sqlite` in the ontology directory. Keep `.onto/`
+and `audit.log` out of version control. Init adds both to `.gitignore`. The file owner can modify local state.
+Set `DATABASE_URL` to use PostgreSQL. A connection failure stops the command.
+Switching backends does not migrate existing edits.
+
+## Edit a record
+
+Define an action in [the ontology](reference.md#the-ontology) with the fields it can change,
+the purposes that can use it and the SQL rules the updated record must pass.
+Discovery creates no actions. Review the policy with `onto test` before making changes.
+
+To review a change before saving, run `onto serve --local <purpose>` and
+[open the explorer](agents.md#explore-a-local-project). Choose a record and an available action,
+enter the new values and a reason, then preview the result. Confirm only after checking the change.
+
+To apply an edit directly, substitute your project values in these commands.
+Use a JSON object for the parameters and quote CSV values as strings.
+
+```text
+onto get <purpose> <Object> <key>
+onto act <purpose> <Action> <key> <params-json> <reason>
+onto history <Object> <key>
+```
+
+The CLI writes immediately when validation passes. If the response is lost, check history
+before repeating the command. The source stays unchanged. See the [worked example](../examples/listings/README.md#confirm-and-record-the-correction).
+
+## Read PostgreSQL and join files
+
+Give a dedicated login schema usage and SELECT on the tables or columns it
+needs. Onto opens read-only transactions and rejects source roles with INSERT,
+UPDATE, DELETE or TRUNCATE privileges on selected tables. For TCP use
+`sslmode=verify-full` and a trusted CA. Shared projects require this mode.
+
+From an empty directory, discover tables using the source alias `crm`.
+Supply the actual connection string through the environment.
+
+```sh
+export CRM_DATABASE_URL='postgres://onto_reader@localhost/crm'
+onto init postgres://crm --schema sales --table customers --table orders
+onto test
+```
+
+Omit the `--table` flags to inspect all readable tables in the named schema.
+Discovery uses catalog metadata without sampling records. It skips tables
+without a readable single-column primary key. A declared foreign key to another
+selected primary key in the same schema becomes a link. For example,
+`orders.buyer_id` referencing `customers.id` creates a `buyer` link.
+
+The generated ontology stores `postgres://crm/sales/orders`. The alias maps
+to the uppercase environment variable `CRM_DATABASE_URL`. Keep `DATABASE_URL`
+separate for edits, or leave it unset to use SQLite. Actions never update
+the PostgreSQL source. Grant access only after reviewing the generated
+properties, links and identifier tags.
+
+For a file join, create `shipping.csv` with headers `id,fee` and a row such as
+`10,3`. Add this entry under `objects` in the generated ontology.
+
+```yaml
+  shipping:
+    source: shipping.csv
+    key: id
+    properties: {id: {}, fee: {}}
+```
+
+Assuming `orders` has an integer `id` and a numeric `amount`, set the local
+purpose's `reads` to `[orders.id, orders.amount, shipping.id, shipping.fee]`.
+Update the corresponding denial cases in `onto.tests.yaml`, then run
+
+```sh
+onto test
+onto query local "SELECT o.id, o.amount + CAST(s.fee AS INT) AS total
+  FROM orders o JOIN shipping s ON CAST(o.id AS VARCHAR) = s.id"
+```
+
+The same join works in a derived object and over MCP. DataFusion runs the SQL
+locally. Each query or get loads the configured columns of each table into
+memory in a separate transaction. Use modest tables and expect no shared
+snapshot across sources. Integers, booleans, floating-point values, dates
+and fixed decimals up to 38 digits with scale between zero and precision
+retain their types. Other values, including UUIDs and timestamps, use
+PostgreSQL's text representation.
+
+## Review policy changes
+
+From a project directory compare the working ontology, including uncommitted edits, against the same path at a local Git revision. Explicit base files work outside Git. `ONTO_DIR` selects the project while the explicit file is relative to the invocation directory.
+
+```sh
+onto diff main
+onto diff --from previous.yaml --json --check
+onto test
+```
+
+The offline comparison evaluates effective reads and actions, including wildcard grants and identifier justifications. It also checks filters, assignments, approval thresholds, rules and source bindings. Changed SQL or complex predicates need review. It never opens source data or checks current service state. A comment-only shared policy change can still invalidate pending reviews on activation.
+
+Plain diff returns 0 for a completed comparison. With `--check`, expansions and uncertain changes return 1. Reductions remain visible and can break callers. Errors return 2 with diagnostics on stderr. See the [version 1 JSON example](specs/policy-safety.md#output-contract). Run policy tests separately to check expected behavior.
+
+### Diagnose configuration
+
+Run `onto doctor` for offline checks of configuration, file access, required environment settings and reviewer coverage. On a trusted host, `onto doctor --connect` also probes PostgreSQL catalogs and shared loopback health endpoints, allowing five seconds per probe. It performs no migrations or business reads. S3, actual OAuth authentication and Stripe connectivity remain untested. Warnings and skips alone exit 0, failed checks exit 1 and bad usage exits 2.
+
+### Check pull requests
+
+The [GitHub Action](../action.yml) uses a verified v0.12.0 Linux x86-64 archive. Obtain the reviewed release commit and archive SHA-256 independently of the candidate branch. In a consumer repository, set `ONTO_ACTION_COMMIT` to that full 40-character commit and `ONTO_ARCHIVE_SHA256` to the 64 lowercase hex digits for `onto-linux-x86_64.tar.gz`. Set `ONTO_CHECKOUT` to your trusted Onto checkout at that commit and render the [workflow template](../examples/github/policy-review.yml).
+
+```sh
+mkdir -p .github/workflows
+sed -e "s/ONTO_ACTION_COMMIT/${ONTO_ACTION_COMMIT:?}/" \
+    -e "s/ONTO_ARCHIVE_SHA256/${ONTO_ARCHIVE_SHA256:?}/" \
+    "$ONTO_CHECKOUT/examples/github/policy-review.yml" > .github/workflows/onto-policy.yml
+```
+
+Review the pins before committing. Change `project` for a nested ontology. The action defaults to the pull request base and head commits. Both must exist locally. To compare other revisions supply full `base` and `candidate` SHAs. The job summary distinguishes review required from comparison unavailable. Completed comparisons export `expand`, `reduce` and `uncertain` counts.
+
+Start with a non-required check. Protect the workflow and decide how your team reviews intentional expansions before requiring it. Keep permissions read-only and never provide secrets or run candidate scripts in this job. The check has no approval override. Keep connected diagnostics out of pull request workflows.

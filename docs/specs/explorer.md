@@ -6,7 +6,7 @@ A first-time user should be able to find a listing, open its agent and return to
 
 ## First run
 
-Use the [starter project](../../README.md#explore-a-local-project). After connecting, the user sees both listings. Search for `120000`, open listing `1`, then follow **Agent 7 · Ana Pop**. The agent view shows the name and ID. The phone stays hidden. **Back** returns to listing 1, then to the filtered list. **Clear** restores both listings. Open **Graph** to see how Listing connects to Agent.
+Use the [starter project](../../examples/listings/README.md#explore-a-local-project). After connecting, the user sees both listings. Search for `120000`, open listing `1`, then follow **Agent 7 · Ana Pop**. The agent view shows the name and ID. The phone stays hidden. **Back** returns to listing 1, then to the filtered list. **Clear** restores both listings. Open **Graph** to see how Listing connects to Agent.
 
 This replaces the [v0.10 requirement for explicit submission](local-serving.md#4-explore-exactly-one-purpose) only for bounded browsing of ordinary readable fields. Direct lookups, custom SQL and access requiring justification still need an explicit user action.
 

@@ -4,7 +4,7 @@
 
 A developer with Onto installed should be able to start in an empty directory, inspect the fields an agent can see and fetch a synthetic listing over HTTP in **under two minutes**. The first run needs no account, model, repository checkout, Docker, OAuth server or external database. Time the browser exercise separately from installing or configuring an MCP client.
 
-The commands below are proposals. Keep [local stdio](../../README.md#agents-mcp) and the [authenticated shared service](../../README.md#shared-mcp-service) working independently. Never infer local mode from missing security configuration or failed authentication.
+The commands below are proposals. Keep [local stdio](../agents.md#agents-mcp) and the [authenticated shared service](../shared-service.md) working independently. Never infer local mode from missing security configuration or failed authentication.
 
 ## 1. Start with two commands
 

@@ -31,7 +31,7 @@ with an environment reference to `ONTO_LOCAL_TOKEN` and no model turn.
 
 The HTTP fixture separately verifies that a restart rejects old tokens and
 sessions. If a client cannot reference an environment variable safely, use
-[stdio](../README.md#agents-mcp). Never put a literal token in client settings.
+[stdio](agents.md#agents-mcp). Never put a literal token in client settings.
 
 ### Local action previews in v0.12.0
 

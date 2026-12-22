@@ -1,0 +1,140 @@
+# Onto reference
+
+## CLI reference
+
+```
+onto demo [--interactive [--output <file>]]
+onto doctor [--connect]
+onto diff <revision> [--json] [--check]
+onto diff --from <file> [--json] [--check]
+onto inspect <dataset> <tenant> --output <file>
+onto init                                              # read-only synthetic starter
+onto init --playground                                 # synthetic starter with price corrections
+onto init <directory> [Object=key ...]
+onto init postgres://alias --schema NAME [--table NAME ...]
+onto explain <purpose> <Object.field>
+onto test
+onto history <Object> <key>
+onto policies                                          # print the generated Cedar policies
+onto query <purpose> <sql> [justification]
+onto get <purpose> <Object> <key> [justification]      # one object, links followed one step
+onto act <purpose> <Action> <key> <params-json> <reason>
+onto mcp <purpose>                                     # MCP server over stdio
+onto serve --local [purpose]                            # local HTTP MCP and explorer
+onto serve                                             # shared HTTP MCP
+onto approvals <list|unsettled>
+onto approvals <show|approve|reject|reconcile|cancel> <approval-id>
+onto history <dataset> <tenant> <Object> <key>         # shared operator history
+onto audit <dataset> <tenant> <request-id-or-receipt-or-approval-id>  # shared operator decisions
+```
+
+## The ontology
+
+In `ontology.yaml`, each source object declares a key and the properties it exposes.
+Links refer to another object's key. A purpose grants reads, and each action names
+the purposes allowed to run it. This excerpt shows the structure.
+
+```yaml
+objects:
+  Listing:
+    source: data/listings/          # folder of Parquet part files
+    key: listing_id
+    properties:                     # only these columns exist; others are dropped
+      listing_id: {}
+      street_id: {}
+      price: {}
+      agent_id: {}
+      dt: {}                        # from dt=YYYY-MM-DD partition folders
+    links:                          # many-to-one; describe turns these into joins
+      agent: { to: Agent, via: agent_id }
+  Agent:
+    source: data/agents.json
+    key: agent_id
+    properties:
+      agent_id: {}
+      name: { tags: [personal] }
+      phone: { tags: [personal, identifier] }   # readable only with a justification
+  StreetStats:                      # derived: SQL over other objects, read-only
+    sql: SELECT street_id, count(*) AS listings, sum(price) AS total_price FROM listing GROUP BY street_id
+    key: street_id
+    properties: { street_id: {}, listings: {}, total_price: {} }
+
+purposes:
+  owner:
+    reads: ["*"]                    # everything (identifiers still need a justification)
+  listing-maintenance:
+    reads: [Listing.*, Agent.agent_id, Agent.name, StreetStats.*]
+
+actions:
+  CorrectPrice:
+    on: Listing
+    set: [price]
+    rules: ["price > 0", "price < 100000000"]   # SQL over the object as it would be after the edit
+    purposes: [listing-maintenance]
+```
+
+See [`ontology.yaml`](../examples/listings/ontology.yaml) for the full demo.
+
+Unknown configuration fields are rejected. Actions reserve `key` and `reason` for their arguments,
+so neither can appear in `set`. Each rule must return one Boolean value and only true passes.
+The edit log stores floating-point inputs as text to preserve the exact representation used
+for validation. Reads cast edits back to the source column type.
+
+Derived objects are computed from the full data and governed by their own grants, so a purpose
+can be given aggregates without the rows behind them. Tag any derived column that carries an
+identifier.
+
+## Sources
+
+| Source | Read as |
+|---|---|
+| `data/x.csv` | local UTF-8 with unique headers, text columns, empty cells as NULL |
+| `data/x.parquet` | one Parquet file |
+| `data/x.json`, `.json.gz`, `.json.zst` | newline-delimited JSON, optionally compressed |
+| `data/x/` (trailing `/`) | a folder of part files: Parquet, or JSON with `format: json` |
+
+Folders follow the Spark/Athena layout: part files with or without an extension, anything starting
+with `_` or `.` skipped (`_SUCCESS`, `.crc`, `_temporary/`), and `key=value` folders become text
+columns. Filters on those columns skip the other folders. JSON parts can mix plain, `.gz` and `.zst`.
+
+Parquet and JSON sources can use an `s3://bucket/...` path. Credentials come from the standard `AWS_*`
+environment variables (`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`,
+`AWS_REGION`, and `AWS_ENDPOINT` / `AWS_ALLOW_HTTP` for S3-compatible stores). Profiles and SSO in
+`~/.aws/config` are not read; export them first with
+`eval "$(aws configure export-credentials --format env)"`. S3 listings are cached for 60 seconds,
+column types per file, and scans use the listed sizes instead of a request per file.
+
+## Configuration
+
+| Variable | Purpose |
+|---|---|
+| `<ALIAS>_DATABASE_URL` | PostgreSQL source connection, for example `CRM_DATABASE_URL` |
+| `DATABASE_URL` | PostgreSQL edit log, required for shared projects |
+| `ONTO_STRIPE_TEST_KEY` | Server-only Stripe test key for sandbox refund actions |
+| `ONTO_SERVER`, `ONTO_SERVER_CA` | HTTPS origin for the reviewer CLI and optional private CA PEM file |
+| `ONTO_LISTEN` | Numeric loopback address, default `127.0.0.1:0` locally or `127.0.0.1:8080` for shared HTTP |
+| `ONTO_LOCAL_TOKEN` | Client only. Load from the private file printed by `serve --local` |
+| `ONTO_OAUTH_CLIENT_ID`, `ONTO_OAUTH_CLIENT_SECRET` | Service credentials for token introspection |
+| `ONTO_OAUTH_CA` | Optional PEM bundle to replace the default introspection trust roots |
+| `ONTO_DIR` | folder holding `ontology.yaml`; relative sources resolve from here (default: current directory) |
+| `OPENLINEAGE_URL` | send lineage events to `$OPENLINEAGE_URL/api/v1/lineage` (http only) |
+| `AWS_*` | S3 access, see above |
+
+Set `OPENLINEAGE_URL` to emit [OpenLineage](https://openlineage.io/) events for local
+queries, gets and actions to a service such as [Marquez](https://marquezproject.ai/).
+
+Successful local queries and gets append one entry per identifier field evaluated to `audit.log`
+in the ontology folder, including identifiers used in filters and linked objects.
+
+## Limits
+
+Local projects trust the operator to choose the purpose and use `$USER` for attribution.
+Anyone who can launch the local CLI can select any configured purpose. Onto checks the record’s latest edit ID when appending a local correction.
+A competing edit during validation invalidates the write. Direct CLI and agent
+actions still operate on the latest record at validation time. Use preview and
+confirmation to detect intervening changes after review. Onto cannot lock an
+external source file or independent source database atomically with the edit log.
+
+Reads rebuild objects from their sources and re-read the matching edit history.
+Size shared workloads for the filtered rows to fit in memory.
+Places that take a known shortcut are marked `shortcut:` in the code.

@@ -38,7 +38,7 @@ curl --cacert "$TLS_CA" https://localhost:8443/.well-known/oauth-protected-resou
 
 Set `TLS_CA` to the path of the proxy's issuing CA. Only host loopback port 8443 is published. Nginx shares the Onto network namespace and forwards discovery, MCP and approvals. The probes return empty, uncached responses and are private. Liveness means the process can answer. Readiness needs an active policy and a successful two-second edit database check. A 503 indicates draining, failed activation or database trouble. Startup may refuse connections. Check `docker compose logs --tail 50 onto db`, the project file permissions and database health. Readiness does not exercise OAuth, sources or Stripe.
 
-The private PostgreSQL volume seeds two synthetic orders once. Peer authentication maps container UID 65534 to reader on crm and writer on edits. Mount the socket only in trusted containers. Connect a local MCP client as Alice, read Order 42, then preview and submit CorrectAmount for 60000 with the returned version, a fresh retry key and reason. Follow the [reviewer workflow](../README.md#review-shared-corrections) with `ONTO_SERVER=https://localhost:8443` and `ONTO_SERVER_CA=$TLS_CA`. Priya should see the pending review. No payment credential is needed.
+The private PostgreSQL volume seeds two synthetic orders once. Peer authentication maps container UID 65534 to reader on crm and writer on edits. Mount the socket only in trusted containers. Connect a local MCP client as Alice, read Order 42, then preview and submit CorrectAmount for 60000 with the returned version, a fresh retry key and reason. Follow the [reviewer workflow](../docs/shared-service.md#review-shared-corrections) with `ONTO_SERVER=https://localhost:8443` and `ONTO_SERVER_CA=$TLS_CA`. Priya should see the pending review. No payment credential is needed.
 
 ## Observe a request
 
@@ -124,7 +124,7 @@ Verify the original IDs with `onto approvals list` and `onto approvals unsettled
 
 ## Optional sandbox
 
-Use an independent project directory, Compose project name and fresh volumes. Stop the sample first to free port 8443. Replace the sample ontology with the [refund configuration](../docs/specs/execution.md#configure-a-sandbox), preserving the correct local audience and identity settings. Provision the [charge mirror](../README.md#refund-a-stripe-test-charge) in crm as postgres and grant SELECT on charges to reader. Mount a test key using an operator-only override outside the repository.
+Use an independent project directory, Compose project name and fresh volumes. Stop the sample first to free port 8443. Replace the sample ontology with the [refund configuration](../docs/specs/execution.md#configure-a-sandbox), preserving the correct local audience and identity settings. Provision the [charge mirror](../examples/refunds/README.md#refund-a-stripe-test-charge) in crm as postgres and grant SELECT on charges to reader. Mount a test key using an operator-only override outside the repository.
 
 ```yaml
 services:

@@ -8,7 +8,7 @@ Record candidate commit, date, platform and pass, fail or skipped for each check
 
 ## Local serving
 
-- [ ] On clean macOS ARM64 and Linux x86-64 installations, time the [quick start](../README.md#explore-a-local-project) from `onto init` through the first linked browser result. Record version, commit, platform and elapsed time. Target under two minutes. Repeat offline.
+- [ ] On clean macOS ARM64 and Linux x86-64 installations, time the [quick start](../examples/listings/README.md#explore-a-local-project) from `onto init` through the first linked browser result. Record version, commit, platform and elapsed time. Target under two minutes. Repeat offline.
 - [ ] Navigate by keyboard at desktop and narrow widths. Verify the hidden phone stays out of results, logs, source and catalog. Check hostile text, empty results, unavailable keys, zero grants, justified reads and disconnect. Check for external requests and mutations. Refresh to reconnect with cleared results. Verify only the token is in sessionStorage and Disconnect removes it. Check a separate fresh tab and a browser blocking storage both prompt for a token.
 - [ ] Restart on a fixed port. Check the old token and session fail and the new token works. Follow the printed setup and removal instructions for both [native clients](compatibility.md). Record each operation separately against the [release gates](specs/local-serving.md#release-gates).
 
@@ -29,7 +29,7 @@ NODE_PATH="$driver/node_modules" python3 -B tests/explorer.py target/debug/onto
 
 ### Action playground
 
-Follow the [playground walkthrough](../README.md#preview-and-save-a-local-correction) in a new directory. The browser suite above covers desktop and narrow layouts, rejected proposals, cancellation, invalidated drafts, lost responses and failed refreshes. Run both edit stores on an isolated host with PostgreSQL tools on PATH.
+Follow the [playground walkthrough](../examples/listings/README.md#preview-and-save-a-local-correction) in a new directory. The browser suite above covers desktop and narrow layouts, rejected proposals, cancellation, invalidated drafts, lost responses and failed refreshes. Run both edit stores on an isolated host with PostgreSQL tools on PATH.
 
 ```sh
 python3 -B tests/local.py target/debug/onto
