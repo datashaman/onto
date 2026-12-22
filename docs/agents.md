@@ -36,8 +36,11 @@ to try the explorer with synthetic data.
   without links to individual records.
 - **By key** opens a known record. Use **View JSON** for the raw response.
   Supply a justification for a single read when required.
-- **Graph** maps visible objects and their named links. Select a node or
-  its entry in the list to browse records.
+- **Incoming** on a record groups other records that point to it. Open a
+  named relationship to load the first page. Back restores the previous page.
+- **Graph** lets you follow incoming and outgoing links without fetching
+  records. Arrows point from the declaring object to the target. Select a
+  node or its entry under **Browse records** to open Records.
 - **SQL query** lets you run a custom read.
 
 Local HTTP also offers `preview_<Action>` with the same inputs as
@@ -46,6 +49,23 @@ Local HTTP also offers `preview_<Action>` with the same inputs as
 ordinary read access to the key and every edited field. Actions requiring
 approval or provider execution stay outside the playground. See the
 [action contract](specs/action-playground.md) for error handling.
+
+## Incoming records
+
+Local HTTP `describe` includes the joining field `via` on visible links.
+Call the read-only `incoming` tool with the declaring object, link name and
+target key. For example, to find the starter listings managed by Agent 7, send
+
+```json
+{"source":"Listing","link":"agent","key":"7"}
+```
+
+The source key, joining field and target key must all be readable without
+justification. The server returns `rows` with up to four fields per record
+as exact text or null, ordered by the source key. Pass the integer `next` as
+`offset` for the next ten records. Stop when `next` is null. Live data can shift
+between pages. Use the same optional `version` on every page and `get_at` for
+historical details. The explorer carries the version through links automatically.
 
 ## Recorded versions
 

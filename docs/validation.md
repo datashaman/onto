@@ -23,7 +23,7 @@ npm install --prefix "$driver" --no-audit --no-fund --ignore-scripts playwright-
 NODE_PATH="$driver/node_modules" python3 -B tests/explorer.py target/debug/onto
 ```
 
-- [ ] Search for `120000`, follow Listing 1 to Agent 7 and go back twice. Verify the filtered row and focus return. Repeat at 390 pixels using only the keyboard.
+- [ ] Search for `120000`, follow Listing 1 to Agent 7, open Listing 2 via Incoming and retrace the path. Verify the filtered row and focus return. Repeat at 390 pixels using only the keyboard.
 - [ ] Compare Graph with the accessible list. Switch purposes by restarting the server. Verify the previous catalog, records and reasons are gone.
 - [ ] With a low result limit, verify the explorer offers retry and still permits a narrower SQL query.
 
@@ -83,3 +83,12 @@ and unknown baselines, and release of a nullable field from a multi-field edit.
 Check the operator history and resume the feed at the reviewed snapshot. The
 explorer suite covers keyboard confirmation, draft invalidation, lost replies
 and retrying only the read at desktop and narrow widths.
+
+## Ontology exploration
+
+Use the [exploration gates](specs/ontology-exploration.md#release-gates).
+The local and PostgreSQL suites move a link, release its override and check
+live and historical membership. Run `python3 -B tests/policy.py target/debug/onto`
+to compare grants with the data files absent. The Chrome suite follows both
+graph directions, verifies keyboard focus on return, and pages through 23
+self-linked records with keys above the JavaScript safe integer range.

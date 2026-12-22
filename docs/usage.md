@@ -71,6 +71,31 @@ and `audit.log` out of version control. Init adds both to `.gitignore`. The file
 Set `DATABASE_URL` to use PostgreSQL. A connection failure stops the command.
 Switching backends does not migrate existing edits.
 
+## Compare purposes
+
+From the [listings example](../examples/listings/ontology.yaml) directory, run
+
+```sh
+onto compare listing-maintenance agent-outreach
+onto compare listing-maintenance agent-outreach --json
+```
+
+An asterisk marks a difference. Both purposes can read `Agent.name`. Only
+`agent-outreach` can request the phone with a justification. Only
+`listing-maintenance` can browse incoming listings and run `CorrectPrice`.
+An action grant still requires a valid record, inputs and passing rules.
+
+Each link has three checks. `link_visible` means the joining field and target
+key can be named. `forward` means both can be read without justification.
+`incoming` also requires ordinary read access to the source key.
+
+The operator command reads one local configuration offline. Keep its output
+private because it includes denied fields. JSON contains `left`, `right` and
+`rows` sorted by object, kind and name. Field decisions are `allowed`,
+`requires_justification` or `denied`. Link and action decisions are booleans.
+Action rows include `set`. A completed comparison exits 0 even when access differs.
+Invalid inputs and shared projects exit 2. Use `onto diff` to compare revisions.
+
 ## Edit a record
 
 Define an action in [the ontology](reference.md#the-ontology) with the fields it can change,
@@ -176,7 +201,7 @@ version. The operator history includes the original edit, evidence and reason.
 Decisions appear once in `onto events` as `keep`, `accept` or `replace`. Undo cannot
 reverse a decision. To override a released value again, make a fresh correction.
 
-Onto v0.14.0 can read v0.13.0 snapshots. Back up the project and upgrade all readers
+Onto v0.15.0 can read v0.13.0 and v0.14.0 snapshots. Back up the project and upgrade all readers
 and writers together before recording decisions. Older binaries cannot interpret
 release entries. Reviews use the same database and snapshot backups as history.
 
@@ -292,7 +317,7 @@ Run `onto doctor` for offline checks of configuration, file access, required env
 
 ### Check pull requests
 
-The [GitHub Action](../action.yml) uses a verified v0.14.0 Linux x86-64 archive. Obtain the reviewed release commit and archive SHA-256 independently of the candidate branch. In a consumer repository, set `ONTO_ACTION_COMMIT` to that full 40-character commit and `ONTO_ARCHIVE_SHA256` to the 64 lowercase hex digits for `onto-linux-x86_64.tar.gz`. Set `ONTO_CHECKOUT` to your trusted Onto checkout at that commit and render the [workflow template](../examples/github/policy-review.yml).
+The [GitHub Action](../action.yml) uses a verified v0.15.0 Linux x86-64 archive. Obtain the reviewed release commit and archive SHA-256 independently of the candidate branch. In a consumer repository, set `ONTO_ACTION_COMMIT` to that full 40-character commit and `ONTO_ARCHIVE_SHA256` to the 64 lowercase hex digits for `onto-linux-x86_64.tar.gz`. Set `ONTO_CHECKOUT` to your trusted Onto checkout at that commit and render the [workflow template](../examples/github/policy-review.yml).
 
 ```sh
 mkdir -p .github/workflows

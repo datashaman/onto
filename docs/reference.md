@@ -13,6 +13,7 @@ onto init --playground                                 # synthetic starter with 
 onto init <directory> [Object=key ...]
 onto init postgres://alias --schema NAME [--table NAME ...]
 onto explain <purpose> <Object.field>
+onto compare <left-purpose> <right-purpose> [--json]   # offline local access comparison
 onto test
 onto snapshot create                                   # print a new baseline version
 onto snapshot list                                     # published snapshots as JSON lines
@@ -34,6 +35,9 @@ onto audit <dataset> <tenant> <request-id-or-receipt-or-approval-id>  # shared o
 ```
 
 See [recorded versions](usage.md#recorded-versions) for capture requirements, coverage gaps and backups.
+
+See [compare purposes](usage.md#compare-purposes) for the difference between
+schema visibility, relationship traversal and an action grant.
 
 ## The ontology
 

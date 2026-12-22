@@ -103,3 +103,4 @@ td button {padding:5px 12px;white-space:pre-wrap}
 .conflicts button {margin:12px 8px 0 0}
 .conflicts button.primary {color:white}
 .conflicts form {background:#edf5ef;padding:1px 16px 16px;margin-top:12px;border-radius:10px}
+#result button[aria-current=true] {background:#edf5ef;border-color:#256a56}

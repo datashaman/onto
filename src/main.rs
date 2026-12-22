@@ -700,9 +700,9 @@ async fn report_reads(pool: &Store, s: &Session, user: &str, purpose: &str, just
     Ok(())
 }
 
-/// The row of `table` whose `field` equals `value`, as JSON. Fields this request may not read are
+/// The row of `table` whose `field` equals `value`, as a batch. Fields this request may not read are
 /// NULL in the view and left out here. Filtering in the DataFrame API keeps `value` out of any SQL.
-async fn row(ctx: &SessionContext, table: &str, field: &str, value: &str) -> Result<Option<Map<String, Value>>> {
+async fn row(ctx: &SessionContext, table: &str, field: &str, value: &str) -> Result<Option<RecordBatch>> {
     let df = ctx.table(table).await?.filter(cast(Expr::Column(Column::from_name(field)), DataType::Utf8).eq(lit(value)))?;
     let batches = serve::limits::collect(df.limit(0, Some(2))?, false).await?;
     match batches.iter().map(RecordBatch::num_rows).sum::<usize>() {
@@ -710,8 +710,12 @@ async fn row(ctx: &SessionContext, table: &str, field: &str, value: &str) -> Res
         1 => {}
         n => return Err(format!("{n} {table} rows have {field} = {value:?}").into()),
     }
-    let rows: Vec<Map<String, Value>> = serde_json::from_slice(&json_rows(&batches)?)?;
-    Ok(rows.into_iter().next())
+    Ok(batches.into_iter().find(|b| b.num_rows() == 1))
+}
+
+fn record(batch: &RecordBatch) -> Result<Map<String, Value>> {
+    let [row]: [Map<String, Value>; 1] = serde_json::from_slice(&json_rows(std::slice::from_ref(batch))?)?;
+    Ok(row)
 }
 
 fn json_rows(batches: &[RecordBatch]) -> Result<Vec<u8>> {
@@ -728,17 +732,17 @@ async fn get(o: &Ontology, pool: &Store, user: &str, purpose: &str, justificatio
     let justification = justification.trim();
     let s = session(o, pool, user, purpose, justification).await?;
     // A key this purpose cannot read is NULL, so a hidden object looks the same as a missing one.
-    let mut found = row(&s.ctx, &object.to_lowercase(), &ob.key, key).await?.ok_or(format!("no {object} with key {key:?}"))?;
+    let batch = row(&s.ctx, &object.to_lowercase(), &ob.key, key).await?.ok_or(format!("no {object} with key {key:?}"))?;
+    let mut found = record(&batch)?;
     let mut inputs = vec![object.to_lowercase()];
     for (name, l) in &ob.links {
-        let via = match found.get(&l.via) {
-            Some(Value::String(v)) => v.clone(),
-            Some(Value::Number(n)) => n.to_string(),
-            _ => continue, // hidden or empty
-        };
+        // Match incoming traversal before JSON serialization can round a numeric join key.
+        let via = ScalarValue::try_from_array(batch.column_by_name(&l.via).ok_or("missing link field")?, 0)?;
+        if via.is_null() { continue; }
         let target = l.to.to_lowercase();
+        let via = via.cast_to(&DataType::Utf8)?.to_string();
         if let Some(linked) = row(&s.ctx, &target, &o.objects[&l.to].key, &via).await? {
-            found.insert(name.clone(), Value::Object(linked));
+            found.insert(name.clone(), Value::Object(record(&linked)?));
             inputs.push(target);
         }
     }
@@ -889,7 +893,7 @@ async fn plan_rule(ctx: &SessionContext, rule: &str) -> Result<DataFrame> {
     Ok(df)
 }
 
-const USAGE: &str = "usage: onto conflicts <purpose> [<Object> <key>]\n       onto snapshot <create|list>\n       onto events [--after CURSOR] [--follow]\n       onto changes <purpose> <Object> <key> --from VERSION --to VERSION [--impact]\n       onto diff <revision | --from FILE> [--json] [--check]\n       onto doctor [--connect]\n       onto serve [--local [purpose]]\n       onto approvals <list|unsettled>\n       onto approvals <show|approve|reject|reconcile|cancel> <approval-id>\n       onto audit <dataset> <tenant> <request-id-or-receipt-or-approval-id>\n       onto history <dataset> <tenant> <Object> <key>\n       onto demo [--interactive [--output FILE]]\n       onto inspect <dataset> <tenant> --output FILE\n       onto init [--playground]\n       onto init <directory> [Object=key ...]\n       onto init postgres://alias --schema NAME [--table NAME ...]\n       onto test\n       onto explain <purpose> <Object.field>\n       onto history <Object> <key>\n       onto policies\n       onto query <purpose> <sql> [justification] [--at VERSION]\n       onto get <purpose> <Object> <key> [justification] [--at VERSION]\n       onto act <purpose> <Action> <key> <params-json> <reason>\n       onto mcp <purpose>";
+const USAGE: &str = "usage: onto compare <left-purpose> <right-purpose> [--json]\n       onto conflicts <purpose> [<Object> <key>]\n       onto snapshot <create|list>\n       onto events [--after CURSOR] [--follow]\n       onto changes <purpose> <Object> <key> --from VERSION --to VERSION [--impact]\n       onto diff <revision | --from FILE> [--json] [--check]\n       onto doctor [--connect]\n       onto serve [--local [purpose]]\n       onto approvals <list|unsettled>\n       onto approvals <show|approve|reject|reconcile|cancel> <approval-id>\n       onto audit <dataset> <tenant> <request-id-or-receipt-or-approval-id>\n       onto history <dataset> <tenant> <Object> <key>\n       onto demo [--interactive [--output FILE]]\n       onto inspect <dataset> <tenant> --output FILE\n       onto init [--playground]\n       onto init <directory> [Object=key ...]\n       onto init postgres://alias --schema NAME [--table NAME ...]\n       onto test\n       onto explain <purpose> <Object.field>\n       onto history <Object> <key>\n       onto policies\n       onto query <purpose> <sql> [justification] [--at VERSION]\n       onto get <purpose> <Object> <key> [justification] [--at VERSION]\n       onto act <purpose> <Action> <key> <params-json> <reason>\n       onto mcp <purpose>";
 
 #[tokio::main]
 async fn main() -> Result<()> {
@@ -899,8 +903,12 @@ async fn main() -> Result<()> {
         println!("{USAGE}");
         return Ok(());
     }
-    if let [cmd @ ("diff" | "doctor"), args @ ..] = argv.as_slice() {
-        let result = if *cmd == "diff" { diff::run(args) } else { doctor::run(args).await };
+    if let [cmd @ ("diff" | "doctor" | "compare"), args @ ..] = argv.as_slice() {
+        let result = match *cmd {
+            "diff" => diff::run(args),
+            "compare" => diff::purposes(args),
+            _ => doctor::run(args).await,
+        };
         match result {
             Ok(false) => return Ok(()),
             Ok(true) => std::process::exit(1),

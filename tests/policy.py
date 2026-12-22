@@ -108,6 +108,29 @@ with tempfile.TemporaryDirectory() as tmp:
     git("init", "-q")
     file = Path("nested/ontology.yaml")
     file.parent.mkdir()
+    file.write_text((ROOT / "examples/listings/ontology.yaml").read_text())
+    a, b = "listing-maintenance", "agent-outreach"
+    before = list(file.parent.iterdir())
+    def compare(left, right):
+        data = json.loads(cli("compare", left, right, "--json"))
+        assert data["left"] == left and data["right"] == right
+        rows = {(r["object"], r["kind"], r["name"]): (r["left"], r["right"]) for r in data["rows"]}
+        assert list(rows) == sorted(rows) and len(rows) == len(data["rows"])
+        return rows
+    rows = compare(a, b)
+    assert rows["Agent", "field", "phone"] == ("denied", "requires_justification")
+    assert rows["Agent", "field", "name"] == ("allowed", "allowed")
+    assert rows["Listing", "incoming", "agent"] == (True, False)
+    assert rows["Listing", "action", "CorrectPrice"] == (True, False)
+    assert compare(b, a) == {k: (y, x) for k, (x, y) in rows.items()}
+    assert all(x == y for x, y in compare(a, a).values())
+    assert "* action Listing.CorrectPrice (price)" in cli("compare", a, b)
+    cli("compare", a, "missing", "--json", code=2)
+    file.write_text(SHARED)
+    cli("compare", "support", "support", code=2)
+    file.write_text("invalid: [private-subject")
+    cli("compare", a, b, code=2)
+    assert list(file.parent.iterdir()) == before
     base = commit(BASE)
     os.environ["ONTO_BASE"] = base
     file.write_text(WIDER)

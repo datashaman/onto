@@ -72,10 +72,7 @@ async function read(tool, args, display) {
     if (current !== attempt) return;
     text("notice", "");
     display(data);
-    if (view.focus) {
-      document.getElementById(view.focus)?.focus();
-      delete view.focus;
-    }
+    restoreFocus();
   } catch (error) {
     if (current !== attempt) return;
     clearRead();
@@ -86,8 +83,18 @@ async function read(tool, args, display) {
     }
     if (error instanceof TypeError || error.message.startsWith("Access refused")) return failure(error);
     text("notice", error.message);
-    el("retry").hidden = !["records","detail","conflicts"].includes(view.mode);
+    el("retry").hidden = !["records","detail","conflicts","incoming"].includes(view.mode);
   }
+}
+
+function restoreFocus() {
+  if (view.scroll !== undefined) {
+    window.scrollTo(0,view.scroll);
+    el("result").scrollLeft = view.horizontal;
+    delete view.scroll;
+  }
+  if (view.focus) el(view.focus)?.focus();
+  delete view.focus;
 }
 
 function filters() {
@@ -152,26 +159,63 @@ function browse() {
       });
       b.id = "sort-" + i;
     }
-    const body = grid.createTBody();
-    for (const [index,row] of rows.slice(0,10).entries()) {
-      const tr = body.insertRow();
-      for (const [i,col] of columns.entries()) {
-        const cell = tr.insertCell(), v = row["c" + i];
-        if (col === key && v) {
-          button(cell, v, () => go(name,"detail",v)).id = "row-" + index;
-        } else cell.textContent = v === "" ? "(empty)" : v ?? "NULL";
-      }
+    recordRows(grid,columns,rows.slice(0,10),rows.length > 10);
+  });
+}
+
+function recordRows(grid,columns,rows,more) {
+  const {name,mode,at,offset = 0} = view;
+  const related = mode === "incoming";
+  const body = grid.createTBody();
+  for (const [index,row] of rows.entries()) {
+    const tr = body.insertRow();
+    for (const [i,col] of columns.entries()) {
+      const cell = tr.insertCell(), v = row[related ? col : "c" + i];
+      if (col === catalog[name].key && v) {
+        button(cell,v,() => go(name,"detail",v,{at})).id = "row-" + index;
+      } else cell.textContent = v === "" ? "(empty)" : v ?? "NULL";
     }
-    el("pager").hidden = !offset && !rows.length;
-    text("range", rows.length ? (offset+1) + "–" + (offset+Math.min(rows.length,10)) : "No rows");
-    for (const id of ["prev","next"]) {
-      el(id).disabled = id === "prev" ? !offset : rows.length <= 10;
-      el(id).onclick = () => {
-        view.offset = offset + (id === "prev" ? -10 : 10);
-        view.focus = "sort-0";
-        browse();
-      };
+  }
+  el("pager").hidden = !offset && !rows.length;
+  text("range",rows.length ? (offset+1) + "–" + (offset+rows.length) : "No rows");
+  for (const id of ["prev","next"]) {
+    el(id).disabled = id === "prev" ? !offset : !more;
+    el(id).onclick = () => {
+      view.offset = offset + (id === "prev" ? -10 : 10);
+      view.focus = related ? "title" : "sort-0";
+      if (related) render(); else browse();
+    };
+  }
+}
+
+function relationships() {
+  const edges = [];
+  for (const [from,source] of Object.entries(catalog)) {
+    for (const [label,{to,via}] of Object.entries(source.links || {})) {
+      const target = catalog[to];
+      const forward = source.fields[via] === "readable" && target.fields[target.key] === "readable";
+      const incoming = forward && source.key && source.fields[source.key] === "readable";
+      edges.push({from,to,label,forward,incoming});
     }
+  }
+  return edges;
+}
+
+function incoming() {
+  const {name,key,link,at,offset = 0} = view;
+  const target = catalog[name].links[link].to;
+  text("title",target + " " + key + " · Incoming");
+  return read("incoming",{source:name,link,key,offset,version:at?.version},data => {
+    const {rows,next} = JSON.parse(data);
+    add("result","h2",name + " → " + link);
+    if (at) add("result","p","Recorded version " + at.version);
+    if (!rows.length) text("notice",offset ? "No records on this page." : "No related records.");
+    const grid = add("result","table","");
+    grid.setAttribute("aria-label",name + " records linking to " + target);
+    const columns = Object.keys(rows[0] || {});
+    const header = grid.createTHead().insertRow();
+    for (const col of columns) add(header,"th",col);
+    recordRows(grid,columns,rows,next !== null);
   });
 }
 
@@ -570,6 +614,14 @@ function detail(data) {
       el("reason").focus();
     }).id = "link-" + link;
   }
+  if (view.mode === "detail") {
+    const groups = relationships().filter(edge => edge.to === view.name && edge.incoming);
+    if (groups.length) add("result","h2","Incoming");
+    for (const {from,label} of groups) {
+      button("result",from + " → " + label,() => go(from,"incoming",view.key,{link:label,at:view.at})).id =
+        "incoming-" + from + "-" + label;
+    }
+  }
   if (view.mode === "detail" && !view.at) {
     if (tracked) button("result","Timeline",() => go(view.name,"timeline",view.key)).id = "timeline-open";
     if (tracked) button("result","Review source changes for this record",() => go(view.name,"conflicts",view.key)).id = "review-record";
@@ -584,6 +636,8 @@ function go(name, mode = "records", key, options) {
   text("receipt","");
   if (view) {
     view.focus = document.activeElement.id;
+    view.scroll = window.scrollY;
+    view.horizontal = el("result").scrollLeft;
     trail.push(view);
   }
   view = {name, mode, key,...options};
@@ -623,6 +677,7 @@ function render() {
   text("run", mode === "get" ? "Get record" : "Run query");
   text("title", mode === "graph" ? "Ontology graph" : mode === "detail" ? name + " " + key : name);
   el("title").focus();
+  if (mode === "incoming") return incoming();
   if (mode === "records") return browse();
   if (mode === "conflicts") {
     text("title","Review source changes");
@@ -646,7 +701,7 @@ function render() {
   if (mode === "get") el("key").focus();
   if (mode === "query") el("sql").value = "SELECT " + Object.keys(item.fields).map(quote).join(", ") +
     "\nFROM " + quote(item.table) + "\nLIMIT 10";
-  document.getElementById(view.focus)?.focus();
+  restoreFocus();
 }
 
 el("back").onclick = () => { text("receipt",""); view = trail.pop(); render(); };
@@ -672,14 +727,26 @@ el("read").onsubmit = event => {
 function graph() {
   const names = Object.keys(catalog).sort();
   const neighbors = new Set();
-  const edges = [];
-  for (const from of names) {
-    for (const [label,{to}] of Object.entries(catalog[from].links || {})) {
-      edges.push({from,to,label});
-      if (view.name === from) neighbors.add(to);
-      if (view.name === to) neighbors.add(from);
+  const edges = relationships();
+  text("title","Ontology graph · " + view.name);
+  for (const direction of ["Incoming","Outgoing"]) {
+    const reverse = direction === "Incoming";
+    add("result","h2",direction);
+    const links = add("result","ul","");
+    for (const {from,to,label,forward,incoming} of edges) {
+      if (view.name !== (reverse ? to : from)) continue;
+      const li = add(links,"li","");
+      const edge = from + "." + label;
+      const b = button(li,edge + " → " + to,() => go(reverse ? from : to,"graph",undefined,{edge}));
+      b.id = direction + "-" + edge;
+      if (view.edge === edge) b.setAttribute("aria-current","true");
+      if (!forward) add(li,"span","Requires justification");
+      else if (reverse && !incoming) add(li,"span","Source key unavailable for browsing");
+      neighbors.add(reverse ? from : to);
     }
+    if (!links.childElementCount) add(links,"li","None");
   }
+  add("result","h2","Browse records");
   const frame = add("result","div","");
   frame.id = "map";
   const list = add("result","ul","");
@@ -719,8 +786,19 @@ function graph() {
       `M${a.x-42} ${a.y-23} c-25 ${-55-lane*30} 109 ${-55-lane*30} 84 0` :
       `M${a.x} ${a.y} Q${x} ${y} ${b.x+(x-b.x)*scale} ${b.y+(y-b.y)*scale}`;
     const line = svg(canvas,"path",{d:path,stroke:"#417766","stroke-width":2,fill:"none","marker-end":"url(#arrow)"});
+    if (view.edge === from + "." + label) {
+      line.setAttribute("stroke","#b46507");
+      line.setAttribute("stroke-width",4);
+    }
     const mid = line.getPointAtLength(line.getTotalLength()/2);
-    svg(canvas,"text",{x:mid.x,y:mid.y,class:"edge"}).textContent = label;
+    const caption = svg(canvas,"text",{x:mid.x,y:mid.y,class:"edge"});
+    caption.textContent = label;
+    const control = el((view.name === from ? "Outgoing-" : "Incoming-") + from + "." + label);
+    if (control) {
+      line.setAttribute("cursor","pointer");
+      caption.setAttribute("cursor","pointer");
+      line.onclick = caption.onclick = () => { control.focus({preventScroll:true}); control.click(); };
+    }
   }
   for (const [name,{x,y,b}] of nodes) {
     const g = svg(canvas,"g",{transform:`translate(${x} ${y})`,class:name === view.name ? "selected" : neighbors.has(name) ? "neighbor" : ""});

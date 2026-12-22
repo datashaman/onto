@@ -10,7 +10,7 @@ For each exercise, use [Onto](../../README.md#installation) on your PATH and kee
 
 ## Explore a local project
 
-This walkthrough uses the v0.12.0 explorer.
+This walkthrough uses the v0.15.0 explorer.
 Start in an empty directory. The starter writes two synthetic CSVs, a linked
 ontology, policy tests and a `.gitignore`. It refuses to overwrite anything.
 
@@ -25,8 +25,10 @@ Open the printed **Explorer** URL. Open the private file named in the
 printed `cat` command and paste its contents into **Access token**.
 Connect and **Listing** opens on **Records**. Search for `120000` and press
 Enter. Open key **1** and follow **Agent 7 · Ana Pop**. The phone stays
-hidden even with a justification. Choose **Back** twice to return to the
-filtered list. **Clear** restores both listings.
+hidden even with a justification. Under **Incoming**, choose **Listing → agent**.
+Both listings belong to Ana. Open Listing 2 to see its price of `150000`.
+Use **Back** to return through the related rows, Ana and Listing 1 to the
+filtered results. **Clear** restores both listings.
 
 - **Records** shows ten rows per page. Search and filter apply across the
   displayed columns on all pages. Select a column heading to sort. CSV
@@ -34,8 +36,8 @@ filtered list. **Clear** restores both listings.
   without links to individual records.
 - **By key** opens a known record. Use **View JSON** for the raw response.
   Supply a justification for a single read when required.
-- **Graph** maps visible objects and their named links. Select a node or
-  its entry in the list to browse records.
+- **Graph** lets you follow **Listing.agent → Agent** under **Outgoing**,
+  then follow the same link back under **Incoming**. Select a node to browse records.
 - **SQL query** lets you run a custom read. Try this example
 
 ```sql

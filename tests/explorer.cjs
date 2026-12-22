@@ -126,6 +126,18 @@ async function check(browser, width) {
     await enter("#link-agent");
     await result("Ana Pop");
     await wait("#current");
+    await enter("#incoming-Listing-agent");
+    await wait("#row-0");
+    const version = calls.at(-1).arguments.version;
+    assert(version);
+    await enter("#row-0");
+    await wait("#current");
+    assert.equal(calls.at(-1).arguments.version,version);
+    assert.equal(await page.locator("#playground").count(),0);
+    await enter("#back");
+    await wait("#row-0");
+    await enter("#back");
+    await wait("#current");
     await enter("#back");
     await wait("#current");
     await enter("#current");
@@ -202,6 +214,17 @@ async function check(browser, width) {
     await wait("#link-agent");
     await enter("#link-agent");
     await result("Ana Pop");
+    await enter("#incoming-Listing-agent");
+    await wait("#row-1");
+    await result("150000");
+    await fits();
+    await enter("#row-1");
+    await wait("#link-agent");
+    await enter("#back");
+    await wait("#row-1");
+    assert.equal(await page.evaluate(() => document.activeElement.id),"row-1");
+    await enter("#back");
+    await wait("#incoming-Listing-agent");
     await enter("#back");
     await wait("#link-agent");
     await enter("#back");
@@ -213,6 +236,14 @@ async function check(browser, width) {
     await wait("#range:has-text('1–2')");
     await enter("#graph");
     await wait("#map");
+    const count = calls.length;
+    await enter('[id="Outgoing-Listing.agent"]');
+    await wait("#title:has-text('Agent')");
+    await enter('[id="Incoming-Listing.agent"]');
+    await wait("#title:has-text('Listing')");
+    await click("#map .edge");
+    await wait("#title:has-text('Agent')");
+    assert.equal(calls.length,count);
     await fits();
     assert(!(await page.content()).includes("private-555"));
     await page.reload();
@@ -255,6 +286,20 @@ async function check(browser, width) {
     await wait("#link-next");
     await click("#link-next");
     await wait("#title:has-text('9007199254740993')");
+    await click("#incoming-Item-other");
+    const keys = [];
+    for (const range of ["1–10","11–20","21–23"]) {
+      await wait("#range:has-text('" + range + "')");
+      keys.push(...await page.locator("tbody button").allTextContents());
+      if (keys.length < 23) await click("#next");
+    }
+    assert.deepEqual(keys,Array.from({length:23},(_,i)=>String(9007199254740993n+BigInt(i))));
+    await click("#row-0");
+    await wait("#link-next");
+    await click("#back");
+    await wait("#range:has-text('21–23')");
+    await click("#back");
+    await wait("#incoming-Item-other");
     await click("#back");
     await wait("#link-next");
     await click("#back");
@@ -346,7 +391,7 @@ async function check(browser, width) {
   }
   await click("#disconnect");
   assert(await page.evaluate(() => !sessionStorage.length));
-  assert(calls.every(c => ["describe","query","get"].includes(c.name) ||
+  assert(calls.every(c => ["describe","query","get","incoming"].includes(c.name) ||
     purpose.startsWith("impact") && ["timeline","impact"].includes(c.name) ||
     purpose === "reconcile" && ["conflicts","reconcile_preview","reconcile_confirm","cancel_preview"].includes(c.name) ||
     purpose === "timeline" && ["timeline","get_at","changes","undo_preview","confirm_CorrectPrice"].includes(c.name) ||

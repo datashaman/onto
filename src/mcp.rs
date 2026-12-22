@@ -107,6 +107,13 @@ impl OntoMcp {
             )
             .annotate(read_only.clone()),
         ];
+        if self.local_http {
+            tools.push(Tool::new("incoming", "List records linking to a target key through a declared source link. Pass next as offset for another page.",
+                schema(json!({"type":"object","additionalProperties":false,"properties":{
+                    "source":{"type":"string"},"link":{"type":"string"},"key":{"type":"string"},
+                    "offset":{"type":"integer","minimum":0},"version":{"type":"string"}},
+                    "required":["source","link","key"]}))).annotate(read_only.clone()));
+        }
         if self.local_http && temporal::tracked(&self.pool).await? {
             tools.push(Tool::new("reconcile_confirm", "Confirm one reviewed source decision. Check operator history after a lost reply.",
                 schema(json!({"type":"object","properties":{"preview_id":{"type":"string"}},"required":["preview_id"]})))
@@ -263,7 +270,9 @@ impl OntoMcp {
                 .map(|(name, l)| {
                     let (from, to) = (obj.to_lowercase(), l.to.to_lowercase());
                     let join = format!("{from}.{} = {to}.{}", l.via, self.o.objects[&l.to].key);
-                    (name.clone(), json!({ "to": l.to, "join": join }))
+                    let mut info = json!({ "to": l.to, "join": join });
+                    if self.local_http { info["via"] = json!(l.via); }
+                    (name.clone(), info)
                 })
                 .collect();
             if let (false, Some(Value::Object(o))) = (links.is_empty(), objects.get_mut(obj)) {
@@ -291,16 +300,24 @@ impl OntoMcp {
     /// Tool dispatch, kept free of MCP types so tests can call it directly.
     pub async fn call(&self, name: &str, args: &Map<String, Value>) -> Result<String> {
         let text = |k: &str| args.get(k).and_then(Value::as_str).unwrap_or("");
-        if self.local_http && matches!(name, "conflicts" | "timeline" | "get_at" | "changes" | "impact") {
+        if self.local_http && matches!(name, "incoming" | "conflicts" | "timeline" | "get_at" | "changes" | "impact") {
             let reader = temporal::Reader {
                 o: &self.o,
                 db: &self.pool,
                 user: &self.user,
                 purpose: &self.purpose,
-                obj: text("object"),
+                obj: text(if name == "incoming" { "source" } else { "object" }),
                 key: text("key"),
             };
             let data = match name {
+                "incoming" => {
+                    // Leave room for the next page within JavaScript's exact integer range.
+                    let offset = match args.get("offset") {
+                        None => 0,
+                        Some(v) => v.as_u64().filter(|n| *n <= (1 << 53) - 11).ok_or("invalid offset")?,
+                    };
+                    reader.incoming(text("link"), usize::try_from(offset)?, args.get("version").and_then(Value::as_str)).await?
+                }
                 "conflicts" => {
                     if args.contains_key("object") != args.contains_key("key") || (args.contains_key("object") && reader.obj.is_empty()) {
                         return Err("supply both object and key".into());

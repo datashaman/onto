@@ -169,6 +169,7 @@ purposes:
   nokey: {reads: [Item.label]}""", 1).replace("  local:", """  masked: {reads: [Listing.listing_id]}
   readonly: {reads: [Listing.*]}
   local:""").replace("Agent.name]", "Agent.name, Item.*, Totals.*]") + """
+  Move: {on: Item, set: [parent], purposes: [local]}
   CorrectItem: {on: Item, set: [amount, enabled, label, secret], purposes: [local]}
   Adjust: {on: Item, set: [amount], purposes: [local], rules: ["amount > 0"]}
   Restore: {on: Item, set: [amount], purposes: [local], rules: ["enabled"]}
@@ -296,6 +297,32 @@ purposes:
         assert item("1")["amount"] == 6
         run("act", "local", "Restore", "1", '{"amount":0}', "later edit")
         assert item("1")["amount"] == 0
+        # Use the same declared link for both directions at each edit cut.
+        moved = run("act", "local", "Move", "1", '{"parent":1}', "move").split()[-1]
+        updated["parent"] = 1
+        items.write_text(json.dumps(updated) + "\n" + second)
+        version = snapshot()
+        with serve(binary, project, "local", **store) as (url, token, _, _):
+            sid = request()
+            link = dict(source="Item", link="related")
+            def related(key, **at):
+                return [r["id"] for r in read("incoming", **link, key=key, **at)["rows"]]
+            assert related("1", version=released) == ["2"]
+            assert related("2", version=released) == ["1"]
+            assert related("1", version=moved) == ["1", "2"] and not related("2", version=moved)
+            draft = decision(sid, "preview", object="Item", key="1", action="Move", field="parent",
+                             reason="release", snapshot=version, decision="accept")
+            accepted = confirm(sid, draft)["version"]
+            updated["parent"] = 2
+            items.write_text(json.dumps(updated) + "\n" + second)
+            snapshot()
+            assert related("1", version=accepted) == ["1", "2"] and not related("2", version=accepted)
+            assert related("1") == ["2"] and related("2") == ["1"]
+            assert item("1")["related"]["id"] == 2 and item("1", "--at", moved)["related"]["id"] == 1
+            assert call("incoming", **link, key="missing")["isError"]
+            assert call("incoming", **link, key="1", version="missing")["isError"]
+            assert call("incoming", **link, key="1", offset=-1)["isError"]
+            call("incoming", 403, **link, key="1", justification="forged")
         # Pagination counts only visible differences. A stale draft must never publish.
         for i in range(1, 13):
             correct(str(i), "123456")
@@ -355,6 +382,7 @@ purposes:
             blob.write_bytes(b"corrupt")
             assert confirm(sid, draft)["status"] == "unavailable"
             assert read("conflicts")["status"] == "unavailable"
+            assert call("incoming", source="Listing", link="agent", key="7", version=version)["isError"]
             blob.write_bytes(source)
             blob.chmod(0o400)
             csv.write_bytes(source + b"1,123457,7\n")
@@ -584,6 +612,43 @@ purposes:
     cli("serve", "--local", "owner", fail=True)
     for bad in ["localhost:0", "0.0.0.0:0", "[::]:0", "192.168.0.1:0"]:
         cli("serve", "--local", fail=True, ONTO_LISTEN=bad)
+    config = project / "ontology.yaml"
+    yaml = config.read_text()
+    listing = project / "data/Listing.csv"
+    link = dict(source="Listing", link="agent", key="7")
+    for field in ("Listing.listing_id", "Listing.agent_id", "Agent.agent_id"):
+        obj, prop = field.split(".")
+        start = yaml.index(f"  {obj}:")
+        protected = yaml[:start] + yaml[start:].replace(prop + ": {}", prop + ": {tags: [identifier]}", 1)
+        for restricted in (protected, yaml.replace(field + ", ", "")):
+            config.write_text(restricted)
+            with serve(binary, project) as (url, token, _, _):
+                sid = request()
+                desc = json.loads(call("describe")["content"][0]["text"])
+                visible = restricted == protected or field == "Listing.listing_id"
+                assert ("links" in desc["objects"]["Listing"]) == visible
+                assert call("incoming", **link)["isError"]
+                assert call("incoming", **link) == call("incoming", source="Listing", link="missing", key="x")
+    config.write_text(yaml)
+    with serve(binary, project) as (url, token, _, _):
+        sid = request()
+        call("compare", 403)
+        call("incoming", 403, **link, sql="SELECT 1")
+        assert json.loads(call("describe")["content"][0]["text"])["objects"]["Listing"]["links"]["agent"]["via"] == "agent_id"
+        unusual = "007'%_<tag>"
+        listing.write_bytes(before[listing] + f"003,0000,{unusual}\n".encode())
+        agent.write_bytes(before[agent] + f"{unusual},Other,hidden\n".encode())
+        page = call("incoming", source="Listing", link="agent", key=unusual)
+        assert json.loads(page["content"][0]["text"]) == {
+            "next": None, "rows": [dict(listing_id="003", price="0000", agent_id=unusual)]
+        }
+        agent.write_bytes(before[agent])
+        listing.write_bytes(before[listing] + b"1,123456,8\n")
+        assert call("incoming", **link)["isError"]
+        listing.write_bytes(before[listing])
+        agent.write_bytes(before[agent] + b"7,Other,hidden\n")
+        assert call("incoming", **link)["isError"]
+        agent.write_bytes(before[agent])
     with serve(binary, project, ONTO_MAX_RESULT_ROWS="1") as (url, token, output, proc):
         assert "Edits     disabled" in output
         cli("serve", "--local", fail=True, ONTO_LISTEN=urlsplit(url).netloc)
@@ -605,6 +670,7 @@ purposes:
         request("ping", session=sid, credential="", status=401)
         request("ping", session=sid, params=dict(purpose="owner"), status=403)
         assert "phone" not in str(call("describe"))
+        assert call("incoming", **link)["_meta"]["onto/limit"] == "result_rows"
         row = call("get", object="Listing", key="1", justification="test")
         assert json.loads(row["content"][0]["text"])["agent"]["name"] == "Ana Pop"
         assert call("query", sql="SELECT * FROM listing")["_meta"]["onto/limit"] == "result_rows"
@@ -649,6 +715,8 @@ purposes:
     with serve(binary, project, "listing-maintenance", ONTO_MAX_IN_FLIGHT="1") as (url, token, output, proc):
         sid = request()
         assert "Edits     enabled" in output and "act_CorrectPrice" in output
+        derived = call("incoming", source="StreetStats", link="street", key="10")
+        assert json.loads(derived["content"][0]["text"])["rows"][0]["street_id"] == "10"
         assert "phone" not in str(call("get", object="Agent", key="100", justification="test"))
         assert call("act_CorrectPrice", key="1", price=-1, reason="test")["isError"]
         # Hold the write until admission closes. The accepted edit must finish exactly once.

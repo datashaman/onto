@@ -213,3 +213,97 @@ impl Reader<'_> {
         Ok(json!({"entries":entries,"next":next,"covered":head[0].0}))
     }
 }
+
+impl Reader<'_> {
+    pub async fn incoming(&self, name: &str, offset: usize, version: Option<&str>) -> Result<Value> {
+        let source = self.o.objects.get(self.obj).ok_or("unavailable")?;
+        let link = source.links.get(name).ok_or("unavailable")?;
+        let target = &self.o.objects[&link.to];
+        if !self.allowed(self.obj, &source.key)?
+            || !self.allowed(self.obj, &link.via)?
+            || !self.allowed(&link.to, &target.key)?
+        {
+            return Err("unavailable".into());
+        }
+        let view = match version {
+            Some(v) => Some(replay(self.o, self.db, v).await?),
+            None => None,
+        };
+        let (o, db) = view.as_ref().map_or((self.o, self.db), |v| (&v.o, &v.store));
+        let s = session(o, db, self.user, self.purpose, "").await?;
+        unique_row(s.ctx.table(link.to.to_lowercase()).await?, target, self.key)
+            .await?
+            .ok_or("unavailable")?;
+        let mut fields = vec![&source.key];
+        for field in source.properties.keys() {
+            if fields.len() == 4 {
+                break;
+            }
+            if field != &source.key && self.allowed(self.obj, field)? {
+                fields.push(field);
+            }
+        }
+        // Count identities before filtering so a duplicate pointing elsewhere also blocks navigation.
+        let table = self.obj.to_lowercase();
+        let sql = format!(
+            r#"SELECT *, count(*) OVER (PARTITION BY arrow_cast("{}", 'Utf8')) AS "__onto.count" FROM "{}""#,
+            source.key, table
+        );
+        let column = |f: &str| Expr::Column(Column::from_name(f));
+        let df = s
+            .ctx
+            .sql(&sql)
+            .await?
+            .filter(cast(column(&link.via), DataType::Utf8).eq(lit(self.key)))?
+            .sort(vec![column(&source.key).sort(true, false)])?
+            .limit(offset, Some(11))?
+            .select(
+                fields
+                    .iter()
+                    .map(|f| cast(column(f), DataType::Utf8).alias(f.as_str()))
+                    .chain([column("__onto.count")]),
+            )?;
+        let mut rows = Vec::new();
+        for batch in serve::limits::collect(df, true).await? {
+            for i in 0..batch.num_rows() {
+                if batch
+                    .column(fields.len())
+                    .as_primitive::<datafusion::arrow::datatypes::Int64Type>()
+                    .value(i)
+                    != 1
+                {
+                    return Err("unavailable".into());
+                }
+                let mut row = Map::new();
+                for (j, f) in fields.iter().enumerate() {
+                    let col = batch.column(j).as_string::<i32>();
+                    row.insert(
+                        (*f).clone(),
+                        if col.is_null(i) {
+                            Value::Null
+                        } else {
+                            json!(col.value(i))
+                        },
+                    );
+                }
+                if row[&source.key].as_str().is_none_or(|v| v.trim().is_empty()) {
+                    return Err("unavailable".into());
+                }
+                rows.push(row);
+            }
+        }
+        let next = (rows.len() > 10).then_some(offset + 10);
+        rows.truncate(10);
+        report_reads(
+            db,
+            &s,
+            self.user,
+            self.purpose,
+            "",
+            "incoming",
+            &[table, link.to.to_lowercase()],
+        )
+        .await?;
+        Ok(json!({"rows":rows,"next":next}))
+    }
+}

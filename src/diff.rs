@@ -371,3 +371,89 @@ fn approval(out: &mut Report, name: &str, a: &Action, b: &Action) {
         out.control("approval_predicate", "uncertain", "", name)
     }
 }
+
+// Compare configured grants only. Never open a source or initialize the edit store.
+pub fn purposes(args: &[&str]) -> Result<bool> {
+    let (left, right) = match args {
+        [a, b] | [a, b, "--json"] => (*a, *b),
+        _ => return Err("usage: onto compare <left-purpose> <right-purpose> [--json]".into()),
+    };
+    let dir = std::path::PathBuf::from(std::env::var_os("ONTO_DIR").unwrap_or_else(|| ".".into()));
+    let o = parse(
+        &read(&dir.join("ontology.yaml")).map_err(|_| "cannot read ontology.yaml")?,
+        "local",
+    )?;
+    if o.security.is_some() || ![left, right].iter().all(|p| o.purposes.contains_key(*p)) {
+        return Err("compare requires two declared purposes in a local project".into());
+    }
+    let mut rows = BTreeMap::new();
+    for (side, p) in [("left", left), ("right", right)] {
+        for (object, ob) in &o.objects {
+            let mut add = |kind: &'static str, name: &String, value: Value| {
+                let row = rows
+                    .entry((object, kind, name.clone()))
+                    .or_insert_with(|| json!({"object":object,"kind":kind,"name":name}));
+                row[side] = value;
+            };
+            let read = |obj: &str, field: &str| operator::decision(&o, p, &format!("{obj}.{field}"));
+            for field in ob.properties.keys() {
+                add("field", field, json!(read(object, field)?));
+            }
+            for (name, link) in &ob.links {
+                let via = read(object, &link.via)?;
+                let target = read(&link.to, &o.objects[&link.to].key)?;
+                let forward = via == "allowed" && target == "allowed";
+                add("link_visible", name, json!(via != "denied" && target != "denied"));
+                add("forward", name, json!(forward));
+                add("incoming", name, json!(forward && read(object, &ob.key)? == "allowed"));
+            }
+            for (name, _) in o.actions.iter().filter(|(_, a)| a.on == *object) {
+                add(
+                    "action",
+                    name,
+                    json!(allowed(
+                        &o,
+                        None,
+                        "operator",
+                        &format!("act:{name}"),
+                        uid("Object", object)?,
+                        p,
+                        "any reason"
+                    )?),
+                );
+            }
+        }
+    }
+    for ((_, kind, name), row) in &mut rows {
+        if *kind == "action" {
+            row["set"] = json!(o.actions[name].set);
+        }
+    }
+    if args.len() == 3 {
+        println!(
+            "{}",
+            json!({"left":left,"right":right,"rows":rows.into_values().collect::<Vec<_>>()})
+        );
+    } else {
+        println!("Capability\t{left}\t{right}");
+        for ((object, kind, name), row) in rows {
+            let label = |v: &Value| match v {
+                Value::Bool(true) => "yes".to_owned(),
+                Value::Bool(false) => "no".to_owned(),
+                _ => v.as_str().unwrap_or_default().replace('_', " "),
+            };
+            let mark = if row["left"] == row["right"] { " " } else { "*" };
+            let fields = if kind == "action" {
+                format!(" ({})", o.actions[&name].set.join(", "))
+            } else {
+                String::new()
+            };
+            println!(
+                "{mark} {kind} {object}.{name}{fields}\t{}\t{}",
+                label(&row["left"]),
+                label(&row["right"])
+            );
+        }
+    }
+    Ok(false)
+}
