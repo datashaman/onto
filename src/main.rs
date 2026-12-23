@@ -477,7 +477,7 @@ async fn listed(ctx: &SessionContext, folder: &str, ttl: std::time::Duration) ->
 
 /// Register a source under `name`, local or s3://. A path ending in `/` is a folder of part files
 /// (Parquet, or newline-delimited JSON when `json`), with or without an extension (Athena writes none). `key=value` folders become text
-/// columns, NULL for files outside them. Otherwise the format comes from the extension. Both are
+/// columns, NULL for files outside them; a file column of the same name must agree with its folder. Otherwise the format comes from the extension. Both are
 /// checked in `load`. Every kind is scanned from listed file details (a single file is a folder of
 /// one), so DataFusion never looks a file up again, and on S3 the listing is cached.
 async fn register_source(ctx: &SessionContext, name: &str, path: &str, json: bool) -> Result<()> {
@@ -544,10 +544,29 @@ async fn register_source(ctx: &SessionContext, name: &str, path: &str, json: boo
         let table = listed::ListedFiles { json, compression, store: url.object_store(), schema: schema.clone(), files };
         let mut df = ctx.read_table(Arc::new(table))?;
         for k in &keys {
-            if df.schema().has_column_with_unqualified_name(k) {
-                return Err(format!("{path}: partition folder {k}= clashes with a column of the same name").into());
-            }
             let v = parts.iter().find(|(pk, _)| pk == k).map(|(_, v)| v.clone());
+            let in_file = df.schema().has_column_with_unqualified_name(k);
+            if in_file && v.is_none() {
+                // Outside any k= folder the file's own value is the only one; keep it, as text like the folders'.
+                df = df.with_column(k, cast(col(Column::from_name(k)), DataType::Utf8))?;
+                continue;
+            }
+            if let (true, Some(folder)) = (in_file, v.clone()) {
+                // A file may repeat its folder's value as a column; allowed while they agree (or the
+                // file's is NULL), checked per row as the group is read. The column is then replaced
+                // by the folder literal below, so partition filters still prune whole groups.
+                let (path, k2) = (path.to_string(), k.clone());
+                let agree = create_udf("partition_agrees", vec![DataType::Utf8], DataType::Boolean, Volatility::Immutable, Arc::new(move |args| {
+                    let col = args[0].to_array(1)?;
+                    for s in col.as_string::<i32>().iter().flatten() {
+                        if s != folder {
+                            return Err(datafusion::error::DataFusionError::Execution(format!("{path}: partition folder {k2}={folder} disagrees with a file's {k2} column value {s}")));
+                        }
+                    }
+                    Ok(datafusion::logical_expr::ColumnarValue::Scalar(ScalarValue::Boolean(Some(true))))
+                }));
+                df = df.filter(agree.call(vec![cast(col(Column::from_name(k)), DataType::Utf8)]))?;
+            }
             df = df.with_column(k, lit(ScalarValue::Utf8(v)))?;
         }
         all = Some(match all {
@@ -1383,6 +1402,33 @@ mod tests {
         for row in ["| 1          | 2026-12-19 |", "| 2          | 2026-12-19 |", "| 3          | 2026-12-20 |"] {
             assert!(out.contains(row), "{out}");
         }
+    }
+
+    #[tokio::test]
+    async fn partition_folder_may_repeat_a_file_column_that_agrees() {
+        use datafusion::dataframe::DataFrameWriteOptions;
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = new_ctx();
+        for (folder, row) in [
+            ("dt=2026-12-19", "1, '2026-12-19'"),
+            ("dt=2026-12-20", "2, NULL"),
+            ("", "3, '2026-12-21'"),
+            ("dt=2026-12-22", "4, '2026-12-19'"),
+        ] {
+            let out = dir.path().join(folder).join(format!("part-{folder}.parquet"));
+            // A NULL row keeps dt nullable in the file, as lake writers leave it.
+            let sql = format!("SELECT id, CAST(dt AS DATE) AS dt FROM (VALUES ({row}), (NULL, NULL)) AS v(id, dt) WHERE id IS NOT NULL");
+            ctx.sql(&sql).await.unwrap().write_parquet(out.to_str().unwrap(), DataFrameWriteOptions::new(), None).await.unwrap();
+        }
+        let path = format!("{}/", dir.path().display());
+        register_source(&ctx, "t", &path, false).await.unwrap();
+        let q = async |sql: &str| ctx.sql(sql).await.unwrap().collect().await.map(|b| pretty_format_batches(&b).unwrap().to_string());
+        let out = q("SELECT id, dt FROM t WHERE dt <> '2026-12-22' ORDER BY id").await.unwrap();
+        for row in ["| 1  | 2026-12-19 |", "| 2  | 2026-12-20 |", "| 3  | 2026-12-21 |"] {
+            assert!(out.contains(row), "agreeing, NULL and folderless values read: {out}");
+        }
+        let err = q("SELECT id FROM t").await.unwrap_err().to_string();
+        assert!(err.contains("partition folder dt=2026-12-22 disagrees with a file's dt column value 2026-12-19"), "{err}");
     }
 
     #[tokio::test]
