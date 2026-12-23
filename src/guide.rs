@@ -110,7 +110,7 @@ pub fn select(title: &str, names: Vec<String>, empty: bool) -> Result<Vec<String
     }
 }
 
-fn key(name: &str, keys: &[&str]) -> Result<String> {
+pub fn key(name: &str, keys: &[impl std::fmt::Display], worksheet: bool) -> Result<String> {
     println!(
         "{name} · Unique and nonblank today. A permanent key must survive edits and reordering and never be reused."
     );
@@ -118,10 +118,13 @@ fn key(name: &str, keys: &[&str]) -> Result<String> {
         println!("  {}  {k}", i + 1)
     }
     let preview = keys.len() + 1;
-    println!("  {preview}  Preview all worksheets without keys (default)");
+    if worksheet {
+        println!("  {preview}  Preview all worksheets without keys (default)");
+    }
+    let prompt = if worksheet { format!("Choice [{preview}]") } else { "Permanent key number:".into() };
     loop {
-        let answer = ask(&format!("Choice [{preview}]"))?;
-        if answer.is_empty() || answer == preview.to_string() {
+        let answer = ask(&prompt)?;
+        if worksheet && (answer.is_empty() || answer == preview.to_string()) {
             return Ok(String::new());
         }
         if let Some(k) = answer
@@ -133,7 +136,7 @@ fn key(name: &str, keys: &[&str]) -> Result<String> {
         {
             return Ok(k.to_string());
         }
-        println!("Choose a listed number or Enter for preview.");
+        println!("Choose a listed number.");
     }
 }
 
@@ -157,14 +160,14 @@ fn save(yaml: &str, tests: &str) -> Result<()> {
 
 pub async fn run(input: &str, args: &[&str]) -> Result<()> {
     if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
-        return Err("guided init requires a terminal. For scripts use onto init sheets://alias, onto init ./file.xlsx or onto init <database> [--schema NAME]".into());
+        return Err("guided init requires a terminal. For scripts use onto init ./data, onto init sheets://alias, onto init ./file.xlsx or onto init <database> [--schema NAME]".into());
     }
     let mut tables = BTreeMap::new();
     let mut preview = false;
     let mut data = BTreeMap::new();
-    if input.starts_with("https:") || input.starts_with("sheets:") || input.ends_with(".xlsx") {
+    if input.starts_with("https:") || input.starts_with("sheets:") || (input.ends_with(".xlsx") && !std::path::Path::new(input).is_dir()) {
         if !args.is_empty() {
-            return Err("unexpected guided worksheet arguments".into());
+            return Err("use onto init --guided ./file.xlsx or a Sheets alias without extra arguments".into());
         }
         let (source, gid) = if input.starts_with("https:") {
             let (id, gid) = link(input)?;
@@ -198,21 +201,26 @@ pub async fn run(input: &str, args: &[&str]) -> Result<()> {
             let (mut d, keys) = t.profile(name, source.clone())?;
             println!("{name} · {} rows", t.rows.len());
             if !preview {
-                d.key = key(name, &keys)?;
+                d.key = key(name, &keys, true)?;
                 preview = d.key.is_empty();
             }
             data.insert(name.clone(), d);
         }
+    } else if !input.contains("://") {
+        if !args.is_empty() {
+            return Err("use onto init --guided <directory> without key overrides".into());
+        }
+        data = discover::guided(input).await?;
     } else {
         if !matches!(args, [] | ["--schema", _]) || (input.starts_with("sqlite:") && !args.is_empty()) {
-            return Err("unexpected guided database arguments".into());
+            return Err("use onto init --guided <database> with --schema NAME only for server databases".into());
         }
         data = if let Some(a) = input.strip_prefix("postgres://") {
             postgres::discover(a, args).await?
         } else if relational::matches(input) {
             relational::discover(input, args).await?
         } else {
-            return Err("expected a spreadsheet or supported database".into());
+            return Err("unsupported guided source, see onto init --help".into());
         };
         let names = sources("Tables", data.keys().cloned().collect())?;
         data.retain(|n, _| names.contains(n));
@@ -305,8 +313,13 @@ pub async fn run(input: &str, args: &[&str]) -> Result<()> {
     }
     drop(tables);
     let (yaml, tests) = discover::generate(&data, Some(&reads))?;
+    load(&yaml)?;
+    println!("Project {:?}", std::env::current_dir()?);
     if !yes("Save local reads with no actions in ontology.yaml and onto.tests.yaml and update .gitignore?")? {
         return Ok(());
+    }
+    if std::path::Path::new(".gitignore").is_symlink() {
+        return Err("refusing a symlink at .gitignore".into());
     }
     save(&yaml, &tests)?;
     if let Some((alias, _)) = DOCUMENT.get() {
@@ -317,6 +330,10 @@ pub async fn run(input: &str, args: &[&str]) -> Result<()> {
     }
     let saved = load(&std::fs::read_to_string("ontology.yaml")?)?;
     operator::test(&saved, &std::fs::read_to_string("onto.tests.yaml")?).await?;
+    println!("Reopen with onto serve --local local");
+    if reads.is_empty() {
+        println!("No fields granted. Review reads with onto author and run onto test.");
+    }
     launch(serve::Mode::Local(Some("local"))).await
 }
 

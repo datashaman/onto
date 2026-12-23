@@ -156,9 +156,91 @@ def sheets(binary):
     assert os.listdir() == ["operations.xlsx"]
 
 
+def help_checks(binary):
+    env = {"PATH": os.environ["PATH"], "ONTO_DIR": "missing", "DATABASE_URL": "invalid"}
+
+    def help_text(*args):
+        run = subprocess.run([binary, *args], env=env, capture_output=True, text=True, timeout=5, check=True)
+        assert not run.stderr
+        return run.stdout
+
+    overview = help_text()
+    assert overview == help_text("-h") == help_text("--help")
+    commands = set(re.findall(r"^onto (\w+)", (ROOT / "docs/reference.md").read_text().split("```")[1], re.M))
+    assert commands == set(re.findall(r"^  (\w+) +", overview, re.M))
+    for command in commands:
+        body = help_text(command, "-h")
+        assert body == help_text(command, "--help") and "Example" in body and "onto " + command in body
+        if command == "history":
+            assert "<dataset>" in body and "onto history <Object>" in body
+    bad = subprocess.run([binary, "unknown-secret", "--help"], env=env, capture_output=True, timeout=5)
+    assert bad.returncode and b"onto --help" in bad.stderr and b"secret" not in bad.stderr and not bad.stdout
+    assert not os.listdir()
+
+
+def local_files(binary):
+    env = {"PATH": os.environ["PATH"]}
+    data = Path("data")
+    data.mkdir()
+    customer = data / "Customer.csv"
+    customer.write_text("id,name,phone\n001,Ana,5550101\n002,Ion,5550102\n--help,Test,5550103\n")
+    (data / "Broken.csv").write_text('id,name\n1,"unclosed\n')
+    (data / "Missing.csv").write_text("id\n1\n1\n")
+    (data / "Customer.json").write_text('{"id":1}\n')
+    original = {p: p.read_bytes() for p in data.iterdir()}
+    args = ["./data"]
+    run = subprocess.run([binary, "init", "--guided", *args], capture_output=True, env=env, timeout=5)
+    assert run.returncode and b"onto init ./data" in run.stderr
+    assert "without key overrides" in guided(binary, [*args, "Customer=id"], "", fail=True)
+    assert "same object name" in guided(binary, args, "2,3\nn\nq\n", fail=True)
+    assert "stable" in guided(binary, args, "4\nn\nq\n", fail=True)
+    guided(binary, args, "\x04", fail=True)
+    plan = "2\nn\n1\ny\n1,2\nn\n"
+    output = guided(binary, args, plan + "n\n")
+    assert "Cannot inspect" not in output and "5550101" not in output and "Deny Customer.phone" in output
+    assert os.listdir() == ["data"]
+    tests = Path("onto.tests.yaml")
+    tests.symlink_to(customer)
+    guided(binary, args, plan + "y\n", fail=True)
+    assert tests.is_symlink() and not Path("ontology.yaml").exists()
+    tests.unlink()
+    with terminal(binary, ["--guided", *args], "1\nn\n" + plan + "y\nmanual\n") as (proc, output):
+        assert "listening on" in output, output
+        token_path = Path(re.search(r"cat '([^']+)'", output)[1])
+        old_token = token_path.read_text()
+        proc.send_signal(signal.SIGINT)
+        assert proc.wait(timeout=10) == 0 and not token_path.exists()
+    from local import serve
+    with serve(binary, Path.cwd(), "local") as (url, token, _, _):
+        assert old_token != token
+        if "--browser" in sys.argv:
+            subprocess.run(["node", ROOT / "tests/explorer.cjs", "files", url],
+                           input=token, text=True, check=True, timeout=60)
+    assert "Cannot inspect Broken.csv" in output and "onto serve --local local" in output
+    assert tests.read_text().count("expect: allowed") == 2 and tests.read_text().count("expect: denied") == 1
+    subprocess.run([binary, "test"], env=env, check=True)
+    for key, name in [("001", "Ana"), ("--help", "Test")]:
+        row = subprocess.check_output([binary, "get", "local", "Customer", key], env=env)
+        assert json.loads(row) == {"id": key, "name": name}
+    assert b"denied" in subprocess.check_output([binary, "explain", "local", "Customer.phone"], env=env)
+    assert all(p.read_bytes() == contents for p, contents in original.items())
+    with tempfile.TemporaryDirectory() as dest:
+        folder = Path(dest) / "data"
+        folder.mkdir()
+        shutil.copy(ROOT / "tests/customers.parquet", folder)
+        (folder / "parts").mkdir()
+        (folder / "parts/part.json").write_text('{"id":1}\n')
+        (folder / "orders.json").write_text('{"id":2}\n')
+        out = guided(binary, args, "1,2,3\nn\n" + "1\ny\n"*3 + "\n\n\nn\ny\nn\n", ONTO_DIR=dest)
+        assert "onto author" in out and "onto test" in out
+        yaml = (Path(dest) / "ontology.yaml").read_text()
+        assert "reads: []" in yaml and all(name in yaml for name in ["customers.parquet", "parts/", "orders.json"])
+
+
 if __name__ == "__main__":
     binary = Path(sys.argv[1]).resolve()
-    with tempfile.TemporaryDirectory() as tmp:
-        os.chdir(tmp)
-        sheets(binary)
+    for check in (help_checks, local_files, sheets):
+        with tempfile.TemporaryDirectory() as tmp:
+            os.chdir(tmp)
+            check(binary)
     print("Guided onboarding passed")

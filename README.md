@@ -68,28 +68,26 @@ a temporary SQLite database. It ignores your project and service settings.
 
 ## Use your own data
 
-Start in a new directory with your CSV, JSON or Parquet files in a `data`
-subdirectory. For APIs, see [REST collections](docs/usage.md#read-rest-collections). For interactive setup, see [guided onboarding](docs/usage.md#guided-setup). For spreadsheets, see [Excel and Google Sheets](docs/usage.md#read-excel-and-google-sheets) and [Google sign-in](docs/usage.md#sign-in-to-google-sheets). For databases, see [SQLite, MySQL and MariaDB](docs/usage.md#read-sqlite-mysql-and-mariadb)
-or the [PostgreSQL guide](docs/usage.md#read-postgresql-and-join-files).
+Start in an empty project directory with CSV, newline-delimited JSON or
+Parquet files in a `data` subdirectory.
 
 ```sh
 unset ONTO_DIR DATABASE_URL
-onto init ./data
-onto test
+onto init --guided ./data
 ```
 
-Discovery generates `ontology.yaml` and `onto.tests.yaml`. **Access starts denied.**
-Run [`onto author`](docs/usage.md#edit-the-ontology-visually) to edit a private draft and download YAML for review.
-Review the detected keys and sensitive fields, then [grant the fields you need
-and update the policy tests](docs/usage.md#grant-read-access).
+Choose datasets, confirm a stable key for each and select the fields to
+show. Include a non-sensitive key to open individual records. Nothing is
+granted by default. Review the plan, save and let Onto run the policy tests.
 
-```sh
-onto test && onto serve --local
-```
+Choose **y** to open Explorer. Paste the token from the private file named
+in the terminal. Stop with Ctrl-C and reopen with `onto serve --local local`.
+Keep this server on your machine. For teams, see the [shared service](docs/shared-service.md).
 
-Open the printed Explorer URL and paste the token from the private file named
-by the server. Onto selects the only configured purpose. Keep this server
-on your machine. For a team, use the [shared service](docs/shared-service.md).
+For scripts, `onto init ./data` creates a project with all reads denied.
+[Review the grants and policy tests](docs/usage.md#grant-read-access) before serving.
+Run `onto init --help` for examples, or see [guided setup](docs/usage.md#guided-setup)
+for spreadsheets and databases and [REST collections](docs/usage.md#read-rest-collections) for APIs.
 
 ## Documentation
 

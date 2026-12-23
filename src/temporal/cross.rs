@@ -939,14 +939,8 @@ fn prompt(label: &str) -> Result<String> {
     Ok(s.trim().to_owned())
 }
 pub async fn cli(args: &[&str]) -> Result<bool> {
-    if args == ["--help"] {
-        println!(
-            "onto reconcile PURPOSE VIEW [--json] [--check | --review | --history ID | --history-pair ANCHOR SOURCE MEMBER]"
-        );
-        return Ok(false);
-    }
     let [purpose, name, rest @ ..] = args else {
-        return Err(USAGE.into());
+        return Err("see onto reconcile --help".into());
     };
     let l = limits::load()?;
     limits::init(&l)?;
@@ -969,7 +963,7 @@ pub async fn cli(args: &[&str]) -> Result<bool> {
     let json = rest.contains(&"--json");
     let flags = rest.iter().copied().filter(|s| *s != "--json").collect::<Vec<_>>();
     if rest.len() > flags.len() + 1 {
-        return Err(USAGE.into());
+        return Err("see onto reconcile --help".into());
     }
     let print = |v: &Value| -> Result<()> {
         let text = if json {
@@ -1118,6 +1112,6 @@ pub async fn cli(args: &[&str]) -> Result<bool> {
                 .iter()
                 .any(|k| report["counts"][k].as_u64().unwrap_or(0) > 0))
         }
-        _ => Err(USAGE.into()),
+        _ => Err("see onto reconcile --help".into()),
     }
 }

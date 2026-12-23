@@ -635,10 +635,6 @@ pub async fn attach(o: &Ontology, pool: &Store, purpose: &str, objects: &mut Map
 
 const USAGE: &str = "usage: onto status [--refresh] [--json] [--check]\n       onto status --promote OBJECT --observation ID [--json]\nFreshness measures the newest update anywhere in the source. It does not guarantee every row is current.";
 pub async fn run(args: &[&str]) -> Result<bool> {
-    if args == ["--help"] {
-        println!("{USAGE}");
-        return Ok(false);
-    }
     let (mut live, mut json_out, mut check) = (false, false, false);
     let (mut promote, mut observation) = (None, None);
     let mut args = args.iter().copied();

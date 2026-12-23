@@ -37,7 +37,11 @@ to try the explorer with synthetic data.
 - **Records** shows ten rows per page. Search and filter apply across the
   displayed columns on all pages. Select a column heading to sort. CSV
   values sort as text. A hidden or protected key leaves the preview read-only
-  without links to individual records.
+  without links to individual records. **Back** restores the search, filter,
+  sort and page. If the selected row is gone, focus returns to the heading.
+  **Clear filters** keeps the sort. **First page** returns to the start
+  when a later page empties. **Reload** checks an empty source again.
+  **Retry** repeats a failed read without resubmitting an edit.
 - **By key** opens a known record. Use **View JSON** for the raw response.
   Supply a justification for a single read when required.
 - **Incoming** on a record groups other records that point to it. Open a

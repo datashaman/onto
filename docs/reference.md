@@ -2,6 +2,11 @@
 
 ## CLI reference
 
+Run `onto` for commands grouped by task. Use `onto --help` or
+`onto <command> --help` (also `-h`) outside or inside a project. Help
+does not open data sources. Later argument values such as the key in
+`onto get local Customer --help` are treated as data.
+
 ```
 onto auth login google                                # browser login for read-only Sheets
 onto auth status google                               # local readiness only, zero when ready
@@ -26,6 +31,7 @@ onto inspect <dataset> <tenant> --output <file>
 onto init                                              # read-only synthetic starter
 onto init --playground                                 # synthetic starter with price corrections
 onto init '<Google Sheets URL>'                        # terminal only
+onto init --guided <directory>                         # select files, keys and grants in a terminal
 onto init --guided <./FILE.xlsx|sheets://alias|database> [--schema NAME]
 onto init <directory> [Object=key ...]
 onto init <./FILE.xlsx|sheets://alias> [--sheet NAME ...] [Object=key ...]

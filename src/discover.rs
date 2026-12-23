@@ -61,10 +61,11 @@ pub(super) struct Dataset {
     pub key: String,
 }
 
-async fn inspect(path: &Path, name: &str, selection: Option<&str>) -> Result<Dataset> {
+async fn profile(path: &Path, name: &str) -> Result<(Dataset, Vec<String>)> {
     let mut source = path.to_str().ok_or("non-UTF-8 path")?.to_owned();
     let mut json = uncompressed_name(&source).ends_with(".json");
-    let ctx = new_ctx();
+    // Leave the process runtime free for Explorer to install its memory limit after discovery.
+    let ctx = SessionContext::new();
     if path.is_dir() {
         source.push('/');
         let files = part_files(&ctx, &source).await?;
@@ -104,19 +105,72 @@ async fn inspect(path: &Path, name: &str, selection: Option<&str>) -> Result<Dat
             }
         }
         if seen.len() == count {
-            candidates.push(field.as_str());
+            candidates.push(field.clone());
         }
     }
-    let is_id = |c: &str| c.eq_ignore_ascii_case("id") || c.to_lowercase().ends_with("_id");
-    let ids: Vec<_> = candidates.iter().copied().filter(|c| is_id(c)).collect();
     println!("{name}: {count} rows, unique nonblank columns {candidates:?}");
-    let choices = if fields.keys().any(|f| is_id(f)) { &ids } else { &candidates };
-    let key = match (selection, choices.as_slice()) {
-        (Some(k), _) if candidates.contains(&k) => k.to_owned(),
-        (None, [k]) => k.to_string(),
+    Ok((Dataset { source, json, fields, ..Default::default() }, candidates))
+}
+
+async fn inspect(path: &Path, name: &str, selection: Option<&str>) -> Result<Dataset> {
+    let (mut data, candidates) = profile(path, name).await?;
+    let is_id = |c: &str| c.eq_ignore_ascii_case("id") || c.to_lowercase().ends_with("_id");
+    let ids: Vec<_> = candidates.iter().filter(|c| is_id(c)).collect();
+    data.key = match selection {
+        Some(k) if candidates.iter().any(|c| c == k) => k.to_owned(),
+        None if ids.len() == 1 => ids[0].clone(),
+        None if candidates.len() == 1 && !data.fields.keys().any(|f| is_id(f)) => candidates[0].clone(),
         _ => return Err(format!("need one verified key; retry with {name}=<column>").into()),
     };
-    Ok(Dataset { source, json, fields, key, ..Default::default() })
+    Ok(data)
+}
+
+fn object_name(file: &str, directory: bool) -> &str {
+    if directory { file } else { uncompressed_name(file).rsplit_once('.').map_or(file, |p| p.0) }
+}
+
+pub async fn guided(dir: &str) -> Result<BTreeMap<String, Dataset>> {
+    let mut entries = BTreeMap::new();
+    for entry in std::fs::read_dir(dir).map_err(|_| "cannot list directory, check the path and permissions")? {
+        let entry = entry?;
+        let ty = entry.file_type()?;
+        let Some(file) = entry.file_name().into_string().ok() else { continue };
+        if file.starts_with('.') || !(ty.is_dir() || ty.is_file() && (file.ends_with(".csv")
+            || file.ends_with(".parquet") || uncompressed_name(&file).ends_with(".json"))) {
+            continue;
+        }
+        let name = object_name(&file, ty.is_dir());
+        entries.insert(file.escape_debug().to_string(), (entry.path(), name.to_owned()));
+    }
+    if entries.is_empty() {
+        return Err("no datasets found, choose a directory containing CSV, JSON or Parquet data".into());
+    }
+    'select: loop {
+        let selected = guide::sources("Local datasets", entries.keys().cloned().collect())?;
+        let mut datasets = BTreeMap::new();
+        let mut names = BTreeMap::new();
+        for file in &selected {
+            let name = &entries[file].1;
+            if let Some(other) = names.insert(name.to_lowercase(), file) {
+                println!("{other} and {file} have the same object name. Select only one.");
+                continue 'select;
+            }
+        }
+        for file in selected {
+            let (path, name) = &entries[&file];
+            let Ok((mut data, keys)) = profile(path, name).await else {
+                println!("Cannot inspect {file}. Check the format, names and rows or select another dataset.");
+                continue 'select;
+            };
+            if keys.is_empty() {
+                println!("{file} needs a stable text or integer key. Select another dataset or add a key and retry.");
+                continue 'select;
+            }
+            data.key = guide::key(name, &keys, false)?;
+            datasets.insert(name.clone(), data);
+        }
+        return Ok(datasets);
+    }
 }
 
 async fn files(dir: &str, keys: &[&str]) -> Result<BTreeMap<String, Dataset>> {
@@ -145,7 +199,7 @@ async fn files(dir: &str, keys: &[&str]) -> Result<BTreeMap<String, Dataset>> {
             eprintln!("Skipped {file}");
             continue;
         }
-        let name = if ty.is_dir() { file } else { uncompressed_name(file).rsplit_once('.').map_or(file, |p| p.0) };
+        let name = object_name(file, ty.is_dir());
         match inspect(&path, name, selections.remove(name)).await {
             Ok(data) => {
                 if datasets.contains_key(name) {

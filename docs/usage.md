@@ -4,14 +4,45 @@ An Onto project is a directory containing `ontology.yaml` and, optionally, polic
 Run commands from that directory or set `ONTO_DIR` to its absolute path.
 If you already have an ontology, skip discovery and [check its permissions](#verify-and-inspect).
 
-For a new project, run `onto init ./data` against a directory of [supported files](reference.md#sources),
-[read REST collections](#read-rest-collections),
-[read Excel or Google Sheets](#read-excel-and-google-sheets),
-[connect SQLite, MySQL or MariaDB](#read-sqlite-mysql-and-mariadb)
-or [discover PostgreSQL tables](#read-postgresql-and-join-files). Discovery creates a purpose called
-`local` with no grants. Review the generated objects before allowing reads.
+For local files start with `onto init --guided ./data`. For scripts use
+[`onto init ./data`](#discover-files) to start with no grants. For APIs,
+see [REST collections](#read-rest-collections).
 
 ## Guided setup
+
+### Local files
+
+Start in an empty project directory. If you already have a `data` folder,
+skip the first two commands.
+
+```sh
+mkdir data
+printf 'id,name,phone\n001,Ana,5550101\n002,Ion,5550102\n' > data/Customer.csv
+unset ONTO_DIR DATABASE_URL
+onto init --help
+onto init --guided ./data
+```
+
+Choose Customer, confirm `id` as the permanent key and select only `id`
+and `name`. Review the denied phone field and save. When the tests pass,
+choose `y` and paste the token from the private file named in the terminal.
+Search for Ana, open **001** and choose **Back**. In another terminal in
+the project directory, run `onto explain local Customer.phone` to verify
+denial. Stop with Ctrl-C. Reopen with `onto serve --local local`.
+
+The guide lists [supported files and part directories](reference.md#sources)
+before scanning selected datasets in full. Confirm a unique, nonblank text
+or integer key that will survive reordering and edits. If none exists,
+choose a different dataset or add a durable key and rerun. A local file
+project needs a key even for read-only use. Include the key in the grant
+to open records unless it requires justification.
+
+Enter `q` to cancel before saving. Saving creates `ontology.yaml` and
+`onto.tests.yaml`, updates ignore rules and grants no actions. Pressing
+Enter at field selection grants nothing for that object. To change the
+grants later, [edit the policy and tests](#grant-read-access).
+
+### Spreadsheets and databases
 
 In a terminal, start in a fresh project directory. Choose one command.
 For a private Sheet, [sign in first](#sign-in-to-google-sheets). Quote the link.
@@ -670,7 +701,7 @@ version. The operator history includes the original edit, evidence and reason.
 Decisions appear once in `onto events` as `keep`, `accept` or `replace`. Undo cannot
 reverse a decision. To override a released value again, make a fresh correction.
 
-Onto v0.27.0 can read snapshots from v0.13.0 through v0.26.0. Back up the project and upgrade all readers
+Onto v0.28.0 can read snapshots from v0.13.0 through v0.27.0. Back up the project and upgrade all readers
 and writers together before recording decisions. Older binaries cannot interpret
 release entries. Reviews use the same database and snapshot backups as history.
 
@@ -1030,7 +1061,7 @@ Run `onto doctor` for offline checks of configuration, file access, required env
 
 ### Check pull requests
 
-The [GitHub Action](../action.yml) uses a verified v0.27.0 Linux x86-64 archive. Obtain the reviewed release commit and archive SHA-256 independently of the candidate branch. In a consumer repository, set `ONTO_ACTION_COMMIT` to that full 40-character commit and `ONTO_ARCHIVE_SHA256` to the 64 lowercase hex digits for `onto-linux-x86_64.tar.gz`. Set `ONTO_CHECKOUT` to your trusted Onto checkout at that commit and render the [workflow template](../examples/github/policy-review.yml).
+The [GitHub Action](../action.yml) uses a verified v0.28.0 Linux x86-64 archive. Obtain the reviewed release commit and archive SHA-256 independently of the candidate branch. In a consumer repository, set `ONTO_ACTION_COMMIT` to that full 40-character commit and `ONTO_ARCHIVE_SHA256` to the 64 lowercase hex digits for `onto-linux-x86_64.tar.gz`. Set `ONTO_CHECKOUT` to your trusted Onto checkout at that commit and render the [workflow template](../examples/github/policy-review.yml).
 
 ```sh
 mkdir -p .github/workflows

@@ -116,6 +116,20 @@ async function check(browser, width) {
     await wait("tbody tr");
     await fits();
   }
+  if (purpose === "files") {
+    await page.fill("#search","Ana");
+    await page.keyboard.press("Enter");
+    await wait("#range:has-text('1–1')");
+    await enter("#row-0");
+    await wait("#title:has-text('Customer 001')");
+    await result("Ana");
+    assert(!(await page.content()).includes("5550101"));
+    await enter("#back");
+    await wait("#range:has-text('1–1')");
+    assert.equal(await page.inputValue("#search"),"Ana");
+    assert.equal(await page.evaluate(() => document.activeElement.id),"row-0");
+    await fits();
+  }
   if (purpose === "links") {
     await page.selectOption("#object","orders");
     await enter("#row-0");
@@ -374,6 +388,35 @@ async function check(browser, width) {
     await result("Ana Pop");
   }
   if (purpose === "items") {
+    // Simulate the source changing between requests without changing the shared fixture.
+    const changeRows = transform => page.route("**/mcp", async route => {
+      const response = await route.fetch();
+      const body = await response.json();
+      const content = body.result.content[0];
+      content.text = JSON.stringify(transform(JSON.parse(content.text)));
+      await route.fulfill({response, json:body});
+    }, {times:1});
+    await enter("#row-0");
+    await wait("#link-next");
+    await changeRows(rows => [...rows.slice(1), {...rows[0], c0:"replacement"}]);
+    await enter("#back");
+    await wait("#row-0");
+    assert.equal(await page.evaluate(() => document.activeElement.id),"title");
+    await changeRows(() => []);
+    await enter("#next");
+    await wait("#notice button:has-text('First page')");
+    await enter("#notice button");
+    await wait("#range:has-text('1–10')");
+    await changeRows(() => []);
+    await enter("#records");
+    await wait("#notice button:has-text('Reload')");
+    await page.route("**/mcp", route => route.abort(), {times:1});
+    await enter("#notice button");
+    await wait("#retry");
+    assert.equal(await page.locator("tbody tr").count(),0);
+    await enter("#retry");
+    await wait("#range:has-text('1–10')");
+    await fits();
     await click("#next");
     await wait("#range:has-text('11–20')");
     await click("#next");
@@ -405,6 +448,12 @@ async function check(browser, width) {
     await click("th button:has-text('amount')");
     await wait("th[aria-sort=descending]");
     assert.equal(await page.textContent("#row-0"),"9007199254741014");
+    await page.fill("#search","no match");
+    await page.keyboard.press("Enter");
+    await wait("#notice button:has-text('Clear filters')");
+    await enter("#notice button");
+    await wait("th[aria-sort=descending]");
+    assert.equal(await page.inputValue("#search"),"");
     await page.fill("#search","CAFÉ '%_\\<script>");
     await page.selectOption("#field","amount");
     await page.fill("#value","11");
@@ -438,6 +487,11 @@ async function check(browser, width) {
     assert.equal(calls.filter(c => c.name === "get").length,1);
   }
   if (purpose === "masked") {
+    await wait("#notice:has-text('hidden or protected')");
+    await page.fill("#search","9007199254740993");
+    await page.keyboard.press("Enter");
+    await wait("#notice:has-text('No matches')");
+    assert.equal(await page.locator("tbody tr").count(),0);
     assert(!await page.locator("td button").count());
     assert(!calls.find(c => c.name === "query").arguments.sql.includes('"id"'));
   }
@@ -502,6 +556,6 @@ async function check(browser, width) {
   const browser = await chromium.launch({channel:"chrome"});
   try {
     await check(browser,1200);
-    if (["local","playground","timeline","reconcile","database","sheet","preview","freshness","quality","identities"].includes(purpose)) await check(browser,390);
+    if (["files","items","masked","empty","local","playground","timeline","reconcile","database","sheet","preview","freshness","quality","identities"].includes(purpose)) await check(browser,390);
   } finally { await browser.close(); }
 })().catch(e => { console.error(e); process.exitCode = 1; });

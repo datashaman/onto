@@ -75,8 +75,8 @@ async function read(tool, args, display) {
       el("retry").hidden = false;
       return;
     }
-    if (error instanceof TypeError || error.message.startsWith("Access refused")) return failure(error);
-    text("notice", error.message);
+    if (error.message.startsWith("Access refused")) return failure(error);
+    text("notice", error instanceof TypeError ? "Cannot reach Onto. Check the local server." : error.message);
     el("retry").hidden = !["records","detail","conflicts","incoming"].includes(view.mode);
   }
 }
@@ -87,7 +87,11 @@ function restoreFocus() {
     el("result").scrollLeft = view.horizontal;
     delete view.scroll;
   }
-  if (view.focus) el(view.focus)?.focus();
+  if (view.focusKey !== undefined) {
+    const row = [...el("result").querySelectorAll("tbody button")].find(b => b.textContent === view.focusKey);
+    (row || el("title")).focus();
+    delete view.focusKey;
+  } else if (view.focus) el(view.focus)?.focus();
   delete view.focus;
 }
 
@@ -102,7 +106,10 @@ el("criteria").onsubmit = event => {
   view.offset = 0;
   browse();
 };
-el("clear").onclick = () => { view = {name:view.name, mode:"records"}; render(); };
+el("clear").onclick = () => {
+  view = {name:view.name, mode:"records", sort:view.sort, desc:view.desc, focus:"search"};
+  render();
+};
 
 function browse() {
   const {name, search, field, op, value, offset = 0, desc} = view;
@@ -155,8 +162,20 @@ function browse() {
     " ORDER BY " + order.join(", ") + " LIMIT 11 OFFSET " + offset;
   read("query", {sql, format:"json"}, data => display(JSON.parse(data)));
   function display(rows) {
-    if (!rows.length) text("notice", search || field ? "No matches. Try clearing the filters." : "No records on this page.");
-    else if (!readable && !temporary) text("notice", "Preview only. Opening records requires a readable key.");
+    if (!rows.length) {
+      if (offset) {
+        text("notice", "No records on this page. ");
+        button("notice", "First page", () => { view.offset = 0; render(); });
+      } else if (search || field) {
+        text("notice", "No matches. ");
+        button("notice", "Clear filters", el("clear").onclick);
+      } else {
+        text("notice", "No records to display for " + name + ". ");
+        if (!temporary) button("notice", "Reload", render);
+      }
+    } else if (!readable && !temporary) {
+      text("notice", "Preview only. The key is hidden or protected, so individual records cannot open here.");
+    }
     const grid = add("result", "table", "");
     grid.setAttribute("aria-label", name + " records");
     const header = grid.createTHead().insertRow();
@@ -660,6 +679,7 @@ function go(name, mode = "records", key, options) {
   text("receipt","");
   if (view) {
     view.focus = document.activeElement.id;
+    if (view.focus.startsWith("row-")) view.focusKey = document.activeElement.textContent;
     view.scroll = window.scrollY;
     view.horizontal = el("result").scrollLeft;
     trail.push(view);
@@ -855,7 +875,7 @@ function show(description, tools) {
     scheduleStatus();
     object.focus();
   } else {
-    text("status", "No visible fields. Review grants and run onto test.");
+    text("status", "No visible fields. Review grants for this purpose in onto author and run onto test.");
     el("disconnect").focus();
   }
 }

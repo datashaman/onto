@@ -675,7 +675,7 @@ pub async fn cli(args: &[&str]) -> Result<()> {
         [op @ ("show" | "approve" | "reject" | "reconcile" | "cancel"), id] if Uuid::parse_str(id)?.to_string() == *id => {
             (*op, *id)
         }
-        _ => return Err(USAGE.into()),
+        _ => return Err("see onto approvals --help".into()),
     };
     let mut url = reqwest::Url::parse(&std::env::var("ONTO_SERVER")?)?;
     if url.scheme() != "https"
