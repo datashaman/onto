@@ -8,7 +8,7 @@ The first release succeeds when a developer can **see a permitted correction and
 
 ## Roadmap
 
-The next release lets operators check incoming data against business rules and spot unusual changes from a delivery they reviewed and approved.
+The next release lets reviewers confirm which records belong together across sources, resolve conflicting values and trace each published field back to its source.
 
 | Version | Status | What users can do |
 |---|---|---|
@@ -26,7 +26,8 @@ The next release lets operators check incoming data against business rules and s
 | [v0.23.0 · Schema drift and guided migration](schema-drift.md) | Released | Compare live sources with a reviewed schema, trace broken dependencies and approve simple column renames in Author. |
 | [v0.24.0 · Data freshness and scheduled monitoring](source-freshness.md) | Released | Check source health and update times, schedule checks and see permission-aware warnings in Explorer and MCP. |
 | [v0.25.0 · Natural language ontology authoring](natural-language-authoring.md) | Released | Create or revise an ontology conversationally, review the effects on access and export validated YAML. |
-| [v0.26.0 · Data quality rules and anomaly detection](data-quality.md) | In progress | Check values and relationships, detect unusual changes against an approved baseline and surface permission-aware warnings. |
+| [v0.26.0 · Data quality rules and anomaly detection](data-quality.md) | Released | Check values and relationships, detect unusual changes against an approved baseline and surface permission-aware warnings. |
+| [v0.27.0 · Cross-source record reconciliation](cross-source-reconciliation.md) | Proposed | Confirm identities across sources, resolve field conflicts and query unified records with provenance. |
 
 ## Who chooses Onto and why
 
