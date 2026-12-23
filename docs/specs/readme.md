@@ -8,7 +8,7 @@ The first release succeeds when a developer can **see a permitted correction and
 
 ## Roadmap
 
-The next release targets dashboards that repeatedly scan millions of rows to answer the same questions.
+Dashboard summaries let operators control how often expensive source queries run.
 
 | Version | Status | What users can do |
 |---|---|---|
@@ -31,7 +31,8 @@ The next release targets dashboards that repeatedly scan millions of rows to ans
 | [v0.28.0 · First-run usability](first-run-usability.md) | Released | Set up local files interactively, find command examples and recover from empty Explorer results. |
 | [v0.29.0 · Release hardening](release-hardening.md) | Released | Run upgrade rehearsals, client checks and performance comparisons. |
 | [v1.0.0 · Stable release](stable-release.md) | Released | Rely on documented compatibility guarantees for projects, commands, MCP tools and stored decisions. |
-| [v1.1.0 · Materialized aggregates](materialized-aggregates.md) | In progress | Refresh tenant-scoped PostgreSQL summaries and check how current the published results are. |
+| [v1.1.0 · Materialized aggregates](materialized-aggregates.md) | Released | Refresh tenant-scoped PostgreSQL summaries and check how current the published results are. |
+| [v1.2.0 · Dashboard coverage](../../examples/aggregates/README.md) | In progress | Limit monthly ranking to the requested month, check registered months through MCP and print the CLI version. |
 
 ## Who chooses Onto and why
 
