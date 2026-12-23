@@ -226,11 +226,15 @@ const COMMANDS: &[Command] = &[
 ];
 
 pub fn show(args: &[&str]) -> super::Result<bool> {
+    if args == ["--version"] {
+        println!("onto {}", env!("CARGO_PKG_VERSION"));
+        return Ok(true);
+    }
     if matches!(args, [] | ["-h" | "--help"]) {
         println!(
             "Try onto demo, set up files with onto init --guided ./data, or script discovery with onto init ./data."
         );
-        println!("Run onto <command> --help for syntax and examples.");
+        println!("Run onto <command> --help for examples or onto --version for the version.");
         let mut group = "";
         for cmd in COMMANDS {
             if group != cmd.group {

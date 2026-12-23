@@ -19,13 +19,19 @@ INSERT INTO reporting.runs VALUES
     ('north',3,'2026-11-30',9,7), ('south',1,'2026-11-20',99,98);
 
 CREATE VIEW reporting.daily_input AS
+WITH bounds AS (
+    SELECT nullif(current_setting('onto.refresh_month', true), '')::date AS month_start
+)
 SELECT scope, day, venture_id, feed_channel, client_type,
     count(*) FILTER (WHERE first_day) AS starts,
     sum(total_runs) AS total_runs, sum(success_runs) AS success_runs
 FROM (
-    SELECT *, row_number() OVER (
+    SELECT runs.*, row_number() OVER (
         PARTITION BY scope,feed_id,date_trunc('month',day::timestamp) ORDER BY day
-    ) = 1 AS first_day FROM reporting.runs
+    ) = 1 AS first_day
+    FROM reporting.runs CROSS JOIN bounds
+    WHERE day >= coalesce(bounds.month_start, '-infinity'::date)
+      AND day < coalesce(bounds.month_start + interval '1 month', 'infinity'::timestamp)
 ) r JOIN reporting.feeds USING (scope,feed_id)
 GROUP BY scope,day,venture_id,feed_channel,client_type;
 

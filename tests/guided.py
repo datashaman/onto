@@ -164,6 +164,8 @@ def help_checks(binary):
         assert not run.stderr
         return run.stdout
 
+    version = re.search(r'^version = "([^"]+)"', (ROOT / "Cargo.toml").read_text(), re.M)[1]
+    assert help_text("--version") == f"onto {version}\n"
     overview = help_text()
     assert overview == help_text("-h") == help_text("--help")
     commands = set(re.findall(r"^onto (\w+)", (ROOT / "docs/reference.md").read_text().split("```")[1], re.M))

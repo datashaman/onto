@@ -71,6 +71,20 @@ types and collations. The unique constraint follows tenant, date and
 dimensions in declaration order. Review grants on summary fields separately
 from raw data. Test policies and compare both queries before cutover.
 
+## Limit work before ranking
+
+During publication, Onto sets PostgreSQL's transaction-local
+`onto.refresh_month` to the first day of the requested month (YYYY-MM-DD).
+The example uses it before `row_number()` because each feed's ranking
+starts over every month. Without the setting the view returns all months.
+Onto still filters the view by tenant and date. The setting is a performance
+hint and provides no access control.
+
+Only apply this shortcut to calculations that need no earlier or later
+months. Keep full history for rolling windows and lifetime counts. Check
+`EXPLAIN (ANALYZE, BUFFERS)` on representative data. A date index or
+partitioning may help if the source scan still dominates.
+
 ## Operate and recover
 
 Schedule refreshes outside Onto. Set `max_age` to cover the slowest required
@@ -82,10 +96,12 @@ slice. The publisher serializes writes per target, waits up to five seconds
 for locks and allows two minutes per statement. Retry the same command after
 an interruption. Unchanged groups keep their IDs.
 
-Check that the registered months cover the requested interval before
-querying. Onto cannot infer intended coverage from arbitrary SQL. MCP
-`describe` reports tenant-specific publication state, missing registered
-months and oldest timestamps. Missing or incompatible coverage blocks
+Before querying, check that every required month appears in MCP
+`describe` under `objects.daily.publication.registered` (sorted `YYYY-MM`
+strings for the caller's tenant). Require `state` to be `fresh` for a
+current dashboard. Treat absent metadata as unverified. An empty `missing`
+list only confirms that registered months have been published. Onto cannot
+infer intended coverage from arbitrary SQL. Missing or incompatible coverage blocks
 reads. A failed or stale refresh leaves the last complete result readable.
 Check `onto status --check` before using it. Failed attempts can only be
 recorded when the metadata store is writable. Monitor job exits separately.

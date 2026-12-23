@@ -27,6 +27,7 @@ with the original binary and reconcile later writes separately.
 
 ## CLI reference
 
+Run `onto --version` to print the installed version without loading a project.
 Run `onto` for commands grouped by task. Use `onto --help` or
 `onto <command> --help` (also `-h`) outside or inside a project. Help
 does not open data sources. Later argument values such as the key in

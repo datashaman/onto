@@ -40,6 +40,12 @@ def refresh(tenant="north", month="2026-11", **opts):
 
 def test():
     setup()
+    # Standalone reads cover both months. A publisher must scope its input before ranking.
+    assert h.sql("SELECT count(*) FROM reporting.daily_input") == "5"
+    assert h.sql("""SET LOCAL onto.refresh_month='2026-10-01';
+                 SELECT array_agg(day) FROM reporting.daily_input""").splitlines()[-1] == "{2026-10-31}"
+    h.sql("""ALTER TABLE reporting.daily ADD CHECK (
+          current_setting('onto.refresh_month')::date = date_trunc('month', day::timestamp)::date)""")
     policy = h.config.read_text()
     for invalid in [
         policy.replace("reporting.daily_input", "reporting.daily_input;DROP"),
@@ -164,6 +170,13 @@ def test():
             "INSERT INTO reporting.daily_publications(tenant,month) VALUES ('north','2026-12-01')"
         )
         assert state() == "unpublished"
+        for user, session, expected in [
+            ("alice", sid, ["2026-10", "2026-11", "2026-12"]),
+            ("bob", h.request("bob"), ["2026-10", "2026-11"]),
+        ]:
+            publication = json.loads(h.call(user, session, "describe"))["objects"]["daily"]["publication"]
+            assert publication["registered"] == expected
+            assert "months" not in publication
         h.call("alice", sid, "query", status="denied", sql="select * from daily")
         refresh(month="2026-12")
         h.sql("""CREATE OR REPLACE VIEW reporting.daily_input AS

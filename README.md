@@ -53,6 +53,7 @@ On Apple silicon macOS or x86-64 Linux with glibc 2.38 or newer, install with
 
 ```sh
 brew install datashaman/tap/onto
+onto --version
 ```
 
 You can also [download a binary and checksum](https://github.com/datashaman/onto/releases/latest)

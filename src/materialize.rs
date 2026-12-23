@@ -162,7 +162,19 @@ impl Rule {
     pub async fn summary(&self, tenant: &str) -> Value {
         match self.read(tenant).await {
             Ok(v) => {
-                json!({"state":v["state"],"oldest_publication":v["oldest_publication"],"oldest_coverage":v["oldest_coverage"],"missing":v["missing"]})
+                let registered: Vec<_> = v["months"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(|m| &m["month"])
+                    .collect();
+                json!({
+                    "state": v["state"],
+                    "oldest_publication": v["oldest_publication"],
+                    "oldest_coverage": v["oldest_coverage"],
+                    "missing": v["missing"],
+                    "registered": registered,
+                })
             }
             Err(_) => json!({"state":"unavailable"}),
         }
@@ -251,6 +263,11 @@ impl Rule {
             .map(|f| format!("d.{0} IS DISTINCT FROM s.{0}", quote(f)))
             .collect::<Vec<_>>()
             .join(" OR ");
+        // Views can narrow complete window partitions before ranking. Keep the outer bounds.
+        sqlx::query("SELECT set_config('onto.refresh_month', $1, true)")
+            .bind(month)
+            .execute(&mut *db)
+            .await?;
         let filter = format!(
             "{} COLLATE \"C\"=$1 AND {day_col}>=$2::text::date AND {day_col}<$2::text::date+interval '1 month'",
             quote(scope),
