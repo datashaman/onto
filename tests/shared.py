@@ -1345,6 +1345,7 @@ objects:""",
         assert submit(plan(7)) == dict(status="conflict")
         inspect_report(ids[6])
         if upgrade:
+            sql("INSERT INTO charges VALUES ('south','ch_30',80000,'usd',0)")
             pending = submit(plan(30, 60000))
             assert pending["status"] == "pending"
             receipt = status(ids[0])
@@ -1358,6 +1359,9 @@ objects:""",
         alice = request("alice")
         if upgrade:
             assert subprocess.check_output([BIN, "audit", "refunds", "north", ids[6]], env=env) == audit
+            for user, amount in (("alice", 100000), ("bob", 80000)):
+                row = call(user, request(user), "get", object="Charge", key="ch_30")
+                assert json.loads(row)["amount"] == amount
             assert status(pending["approval_id"])["status"] == "pending"
             assert status(ids[0]) == receipt
             assert submit(args) == data and len(Stripe.attempts) == attempts

@@ -701,7 +701,7 @@ version. The operator history includes the original edit, evidence and reason.
 Decisions appear once in `onto events` as `keep`, `accept` or `replace`. Undo cannot
 reverse a decision. To override a released value again, make a fresh correction.
 
-Onto v0.29.0 can read snapshots from v0.13.0 through v0.28.0. Back up the project and upgrade all readers
+Onto v1.0.0 can read its own snapshots and those written by v0.13.0 through v0.29.0. Back up the project and upgrade all readers
 and writers together before recording decisions. Older binaries cannot interpret
 release entries. Reviews use the same database and snapshot backups as history.
 
@@ -726,6 +726,8 @@ complete line. Resume strictly after that cursor and deduplicate by `event_id`.
 OpenLineage delivery is independent.
 
 ### Back up and restore
+
+For v0.29.0 projects, follow the [v1 migration guide](migration.md) before installing the new binary.
 
 1. Stop servers and writers. Record the Onto version and last processed cursor.
 2. Back up the entire project including hidden `.onto/versions`, configuration,
@@ -1061,7 +1063,7 @@ Run `onto doctor` for offline checks of configuration, file access, required env
 
 ### Check pull requests
 
-The [GitHub Action](../action.yml) uses a verified v0.29.0 Linux x86-64 archive. Obtain the reviewed release commit and archive SHA-256 independently of the candidate branch. In a consumer repository, set `ONTO_ACTION_COMMIT` to that full 40-character commit and `ONTO_ARCHIVE_SHA256` to the 64 lowercase hex digits for `onto-linux-x86_64.tar.gz`. Set `ONTO_CHECKOUT` to your trusted Onto checkout at that commit and render the [workflow template](../examples/github/policy-review.yml).
+The [GitHub Action](../action.yml) requires a verified v1.0.0 Linux x86-64 archive. Obtain the reviewed release commit and archive SHA-256 independently of the candidate branch. In a consumer repository, set `ONTO_ACTION_COMMIT` to that full 40-character commit and `ONTO_ARCHIVE_SHA256` to the 64 lowercase hex digits for `onto-linux-x86_64.tar.gz`. Set `ONTO_CHECKOUT` to your trusted Onto checkout at that commit and render the [workflow template](../examples/github/policy-review.yml).
 
 ```sh
 mkdir -p .github/workflows

@@ -44,6 +44,7 @@ def rehearse(project, version, cursor, store):
         return values
 
     expected = state(old)
+    original = json.loads(cli(old, "get", "local", "Listing", "1", "--at", version))
     backup = project.parent / "backup"
     shutil.copytree(project, backup)
     database = store.get("DATABASE_URL")
@@ -57,6 +58,10 @@ def rehearse(project, version, cursor, store):
     history = json.loads(cli(new, "history", "Listing", "1"))
     assert len(history) == 4 and history[-1]["after"]["price"] == "166000"
     assert event["cursor"] == event["event_id"] and not cli(new, "events", "--after", event["cursor"])
+    current = cli(new, "snapshot", "create").strip()
+    assert current != version
+    for snapshot, price in ((version, original["price"]), (current, "166000")):
+        assert json.loads(cli(new, "get", "local", "Listing", "1", "--at", snapshot))["price"] == price
     project.rename(project.parent / "upgraded")
     shutil.copytree(backup, project)
     if database:

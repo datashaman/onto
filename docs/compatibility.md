@@ -1,9 +1,10 @@
 # MCP client checks
 
-## v0.29.0 working build
+## v1.0.0 candidate and v0.29.0 working build
 
 Checked 23 December 2026 on macOS 15.8.2 ARM64 with disposable client
-homes and synthetic data. See the [binary and scope](release-0.29.0.md).
+homes and synthetic data. The [v1.0.0 debug candidate](release-1.0.0.md) reproduced
+the [v0.29.0 working build](release-0.29.0.md) results below.
 No model turn was submitted.
 
 | Transport | Codex CLI 0.180.0 | Claude Code 2.1.346 |

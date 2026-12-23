@@ -2,8 +2,10 @@
 
 ## Compatibility for v1
 
-These are proposed guarantees for v1.x. Onto is still pre-1.0.
-See the [current verification report](release-0.29.0.md) for tested versions.
+These guarantees apply throughout v1.x. Upgrade from v0.29.0 or an earlier
+v1.x release with all writers stopped. The [migration guide](migration.md)
+describes the first upgrade. See the [v1.0.0 report](release-1.0.0.md)
+for the candidate status and versions tested.
 
 | Interface | Compatibility commitment |
 |---|---|

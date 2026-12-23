@@ -73,7 +73,7 @@ The shared DataFusion pool also reserves space for materialized batches and esti
 
 On TERM or INT, readiness drops and new work receives 503. Allow in-flight responses to finish. Set Compose `stop_grace_period` at least five seconds above the shutdown timeout. A forced shutdown exits nonzero. Reconnect with fresh sessions. Replay lost edit replies with identical parameters and retry keys. Inspect unsettled refunds by their original IDs before explicit reconciliation. Never clear a reservation based on a timeout.
 
-Rehearse upgrades from v0.8.0 with writers stopped. Save exact policy bytes and verified dumps of both databases. Restore into isolated databases with provider egress disabled. Compare counts per dataset and tenant, versions, pending and unsettled IDs, receipts and their audit records before and after startup. Confirm no dispatch occurred. The service limits require no storage migration. Verify an older binary against a separate restored copy before authorizing rollback. Never overwrite unresolved external actions with stale backups.
+Follow the [v0.29.0 to v1.0.0 migration guide](../docs/migration.md#shared-service) with writers stopped. Save exact policy bytes and verified dumps of both databases. Restore into isolated databases with provider egress disabled. Compare counts per dataset and tenant, versions, pending and unsettled IDs, receipts and their audit records before and after startup. Confirm no dispatch occurred. The service limits require no storage migration. Verify an older binary against a separate restored copy before authorizing rollback. Never overwrite unresolved external actions with stale backups.
 
 Keep the Compose variables above set. Stage a reviewed replacement as `deploy/project/next.yaml`.
 
@@ -86,7 +86,7 @@ docker compose exec onto curl -fsS http://127.0.0.1:8080/readyz
 
 Wait for `policy activated` and reconnect clients. On failure restore a known good file atomically and signal again. A changed policy invalidates pending approvals. Recreate containers when changing secrets.
 
-For a v0.6.0 rehearsal record pending and unsettled IDs privately first. Stop new requests, let outstanding requests finish and stop all writers. Back up the unchanged policy, role definitions and both databases in a new protected directory outside the checkout.
+Record pending and unsettled IDs privately first. Stop new requests, let outstanding requests finish and stop all writers. Back up the unchanged policy, role definitions and both databases in a new protected directory outside the checkout.
 
 ```sh
 docker compose stop proxy onto
@@ -100,7 +100,7 @@ for name in crm edits; do
 done
 ```
 
-Retain encrypted copies independently. For an existing external v0.6.0 deployment perform these backups at the original database host. Keep using the original stores and credentials when upgrading. The sample volumes are for a fresh installation.
+Retain encrypted copies independently. For an existing external deployment perform these backups at the original database host. Keep using the original stores and credentials when upgrading. The sample volumes are for a fresh installation.
 
 Practice restore only in an isolated project with the same roles, no writers and no provider access. The following creates fresh database names on a separately provisioned recovery stack. Set `RECOVERY_PROJECT` to that stack's name.
 

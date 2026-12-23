@@ -91,10 +91,10 @@ for spreadsheets and databases and [REST collections](docs/usage.md#read-rest-co
 
 ## Upgrading
 
-Stop writers and [back up the project](docs/usage.md#back-up-and-restore)
-before upgrading. Test the new binary on a disposable copy. Check
+Follow the [v0.29.0 to v1.0.0 migration guide](docs/migration.md) to stop
+writers, back up the project and rehearse recovery. Check
 [client coverage](docs/compatibility.md) and the
-[proposed compatibility guarantees](docs/reference.md#compatibility-for-v1)
+[v1 compatibility guarantees](docs/reference.md#compatibility-for-v1)
 before relying on a particular workflow.
 
 ## Documentation

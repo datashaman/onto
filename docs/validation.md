@@ -1,6 +1,6 @@
 # Manual release checks
 
-Record candidate commit, date, platform and pass, fail or skipped for each check. Keep account and operation identifiers, credentials and receipts private. CI exercises the simulated provider independently.
+Record candidate commit, date, platform and pass, fail or unverified for each check. Keep account and operation identifiers, credentials and receipts private. CI exercises the simulated provider independently.
 
 - [ ] Hand an installed binary to a first-time user. Time from launching `onto demo --interactive` to confirmed refund without coaching. Record elapsed time, threshold, reviewer and outcome. Target under five minutes.
 - [ ] Open an approved and an interrupted demo report offline. Use only the keyboard to expand permissions and follow a queue link. Check narrow screens, focus visibility, empty states and UTC timestamps.
@@ -8,11 +8,11 @@ Record candidate commit, date, platform and pass, fail or skipped for each check
 
 ## Release hardening
 
-Use the [v0.29.0 report](release-0.29.0.md) and [release decision criteria](specs/release-hardening.md#1-release-decision).
+Use the [v1.0.0 report](release-1.0.0.md), [migration guide](migration.md) and [release decision criteria](specs/stable-release.md#4-release-decision).
 Use an isolated host with Python 3.11+, PostgreSQL tools and OpenSSL.
 Verify both binaries against trusted release or main CI digests before
 running them. Set `OLD` and `NEW` to their absolute executable paths.
-Use v0.28.0 as the baseline. Keep real customer data and credentials out
+Use v0.29.0 as the baseline. Keep real customer data and credentials out
 of these disposable fixtures.
 
 ```sh
@@ -40,7 +40,7 @@ checksums. Install and run `brew test` against that formula. Never publish
 the temporary tap. After publication compare the tag commit and all four
 asset digests with the tested artifacts and confirm both public formula
 URLs and checksums. In separate clean environments run
-`brew install datashaman/tap/onto` and, from v0.28.0,
+`brew install datashaman/tap/onto` and, from v0.29.0,
 `brew update && brew upgrade onto`. Check `command -v onto`,
 `brew list --versions onto`, the executable hash, demo and saved project.
 Stop the announcement on failure. Document recovery and issue a new patch
@@ -113,8 +113,7 @@ python3 -B tests/benchmark.py --binary target/debug/onto --smoke --output /tmp/o
 python3 -B tests/benchmark.py --binary target/release/onto --output /tmp/onto-candidate.json
 ```
 
-For v0.29.0 use the following pair instead of the historical v0.8.0
-comparison. Use the same reference host, isolated service memory limit
+Compare the v1.0.0 candidate with published v0.29.0. Use the same reference host, isolated service memory limit
 and current harness for both builds.
 
 ```sh
