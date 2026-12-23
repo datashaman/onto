@@ -24,7 +24,7 @@ The next release helps operators monitor source health and data freshness on a s
 | [v0.21.0 · Guided source onboarding](guided-onboarding.md) | Released | Choose worksheets or tables, review field grants and open Explorer. Preview spreadsheets without declaring a permanent key. |
 | [v0.22.0 · Relationship discovery](relationship-discovery.md) | Released | Find likely links across sources, inspect unmatched references and approve relationships in Author. |
 | [v0.23.0 · Schema drift and guided migration](schema-drift.md) | Released | Compare live sources with a reviewed schema, trace broken dependencies and approve simple column renames in Author. |
-| [v0.24.0 · Data freshness and scheduled monitoring](source-freshness.md) | Proposed | Check source health and update times, schedule checks and see permission-aware warnings in Explorer and MCP. |
+| [v0.24.0 · Data freshness and scheduled monitoring](source-freshness.md) | In progress | Check source health and update times, schedule checks and see permission-aware warnings in Explorer and MCP. |
 
 ## Who chooses Onto and why
 

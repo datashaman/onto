@@ -30,6 +30,7 @@
 <div id="layout">
 <aside>
 <label for="object">Object</label><select id="object"></select>
+<button id="refreshStatus" hidden>Refresh status</button>
 <details id="schema" open><summary>Object details</summary>
 <p id="table"></p>
 <h2>Fields</h2><dl id="fields"></dl>
@@ -46,6 +47,10 @@
 <button id="conflicts" hidden>Review source changes</button>
 </nav>
 <h1 id="title" tabindex="-1"></h1>
+<div id="freshness" hidden>
+<strong id="observation" role="status"></strong>
+<div>Based on the newest update in the feed. Individual records may be older. Refreshing status leaves displayed rows unchanged.</div>
+</div>
 <form id="criteria" autocomplete="off">
 <div class="bar">
 <label>Search<input id="search" type="search" aria-describedby="scope" placeholder="Find text in these records"></label>

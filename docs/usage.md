@@ -101,6 +101,94 @@ directory or move your existing configuration aside. Init never replaces an
 ontology or an existing test suite. Review suggested links and sensitive fields
 before adding grants. Detection is incomplete. New columns stay unpublished.
 
+## Monitor source freshness
+
+Add a rule to a source object in a trusted local project. This inventory
+feed should receive an update every two hours. A check older than 15 minutes
+means the monitor is overdue.
+
+```yaml
+objects:
+  inventory:
+    source: inventory.csv
+    key: sku
+    properties: {sku: {}, available: {}, updated_at: {}}
+    freshness: {field: updated_at, max_age: 2h, check_every: 15m}
+```
+
+Use positive whole durations in seconds, minutes, hours or days (`s`, `m`,
+`h`, `d`). Choose a direct property without identifier protection or actions.
+Use RFC 3339 text with an offset, such as `2026-12-23T10:00:00Z`, or a native
+timestamp whose timezone survives the read. Nulls are ignored. An empty or
+all-null feed, any invalid value or any future time makes freshness unknown.
+**One recent row can make the feed fresh.** Check individual records separately
+when every row matters. Corrections and file modification times do not count.
+
+```sh
+onto status                         # saved checks only, even during outages
+onto status --refresh --json --check # read sources and publish a complete report
+onto status --check                 # detect stale data or missed checks offline
+```
+
+A live check verifies connectivity, declared columns, types and keys even
+without a rule. Those objects show unconfigured data and monitor states.
+An overdue observation shows historical source health and unknown freshness.
+With `--check`, exit 1 means a source failed, evidence is missing or a rule
+is unhealthy. Exit 0 means all checks passed or a report was produced without
+`--check`. Exit 2 means the command failed, for example due to invalid
+configuration, a competing refresh or a storage error. Rerun with `--refresh`
+after fixing the problem. Only one writer can publish at a time.
+
+Explorer and local MCP `describe` show warnings only for monitored objects
+when the purpose can read all rows, the key and the timestamp without
+justification, and neither field has historical corrections. **Refresh status**
+rereads saved checks without reloading records. Fetch records separately.
+Warnings do not block queries or actions. See the
+[inventory walkthrough](specs/source-freshness.md#1-walkthrough).
+
+### Schedule checks
+
+Run as the same OS user as Explorer. Use absolute paths, supply credentials
+outside the command and allow time for checks to finish before `check_every`.
+Onto does not schedule jobs or prompt for login during refresh. For Sheets,
+provide an unlocked credential store or a short-lived access token. Send
+nonzero exits to your job monitor and run a separate offline check to catch
+a stopped scheduler. A five-minute cron entry works for the example above.
+
+```cron
+*/5 * * * * ONTO_DIR=/srv/inventory /usr/local/bin/onto status --refresh --json --check
+```
+
+For a systemd user timer, save `onto-status.service` and `onto-status.timer`
+in `~/.config/systemd/user/`.
+
+```ini
+# onto-status.service
+[Service]
+Type=oneshot
+WorkingDirectory=/srv/inventory
+ExecStart=/usr/local/bin/onto status --refresh --json --check
+```
+
+```ini
+# onto-status.timer
+[Timer]
+OnStartupSec=1min
+OnUnitActiveSec=5min
+
+[Install]
+WantedBy=timers.target
+```
+
+Run `systemctl --user daemon-reload` and `systemctl --user enable --now onto-status.timer`.
+The user manager must remain active between logins.
+
+Keep logs and `.onto/status.json` private and out of Git. Expiry times can
+reveal update times. Moving a project, changing its YAML or changing an
+alias can invalidate evidence. Supply the same alias settings to readers.
+Refresh after replacing a source behind an unchanged address because Onto
+may be unable to detect the replacement.
+
 ## Check for schema drift
 
 Run these commands only in a trusted local project. They use configured
@@ -369,7 +457,7 @@ version. The operator history includes the original edit, evidence and reason.
 Decisions appear once in `onto events` as `keep`, `accept` or `replace`. Undo cannot
 reverse a decision. To override a released value again, make a fresh correction.
 
-Onto v0.23.0 can read snapshots from v0.13.0 through v0.22.0. Back up the project and upgrade all readers
+Onto v0.24.0 can read snapshots from v0.13.0 through v0.23.0. Back up the project and upgrade all readers
 and writers together before recording decisions. Older binaries cannot interpret
 release entries. Reviews use the same database and snapshot backups as history.
 
@@ -729,7 +817,7 @@ Run `onto doctor` for offline checks of configuration, file access, required env
 
 ### Check pull requests
 
-The [GitHub Action](../action.yml) uses a verified v0.23.0 Linux x86-64 archive. Obtain the reviewed release commit and archive SHA-256 independently of the candidate branch. In a consumer repository, set `ONTO_ACTION_COMMIT` to that full 40-character commit and `ONTO_ARCHIVE_SHA256` to the 64 lowercase hex digits for `onto-linux-x86_64.tar.gz`. Set `ONTO_CHECKOUT` to your trusted Onto checkout at that commit and render the [workflow template](../examples/github/policy-review.yml).
+The [GitHub Action](../action.yml) uses a verified v0.24.0 Linux x86-64 archive. Obtain the reviewed release commit and archive SHA-256 independently of the candidate branch. In a consumer repository, set `ONTO_ACTION_COMMIT` to that full 40-character commit and `ONTO_ARCHIVE_SHA256` to the 64 lowercase hex digits for `onto-linux-x86_64.tar.gz`. Set `ONTO_CHECKOUT` to your trusted Onto checkout at that commit and render the [workflow template](../examples/github/policy-review.yml).
 
 ```sh
 mkdir -p .github/workflows

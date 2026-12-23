@@ -170,6 +170,36 @@ def mcp(purpose, **settings):
             assert rpc("tools/call", dict(name="act_CorrectPrice", arguments=args), 4)["isError"]
 
 
+def freshness():
+    spec = (ROOT / "docs/specs/source-freshness.md").read_text()
+    yaml = spec.split("```yaml\n")[1].split("```")[0]
+    Path("ontology.yaml").write_text(yaml)
+    feed = Path("inventory.csv")
+    feed.write_text("sku,available,updated_at\nA12,7,2020-01-01T00:00:00Z\n")
+    run("status", "--refresh")
+
+    def describe(purpose):
+        with session(purpose) as rpc:
+            result = rpc("tools/call", dict(name="describe", arguments={}), 2)
+            return json.loads(result["content"][0]["text"])["objects"]["inventory"]
+
+    row = describe("planning")["status"]
+    assert set(row) == {"data", "source", "checked_at", "monitor"} and row["data"] == "stale"
+    assert "status" not in describe("picking")
+    with session("planning") as rpc:
+        Path("ontology.yaml").write_text(yaml + "# changed\n")
+        result = rpc("tools/call", dict(name="describe", arguments={}), 2)
+        assert json.loads(result["content"][0]["text"])["objects"]["inventory"]["status"]["source"] == "unknown"
+        Path("ontology.yaml").write_text(yaml)
+    Path(".onto/status.json").write_text("invalid")
+    assert describe("planning")["status"]["source"] == "unknown"
+    run("status", "--refresh")
+    with sqlite3.connect(".onto/edits.sqlite") as db:
+        db.execute("""INSERT INTO edits(actor,purpose,reason,action,object,key,before,after)
+            VALUES('test','planning','test','prior','inventory','A12','{}','{"updated_at":"hidden"}')""")
+    assert "status" not in describe("planning")
+
+
 def correction(**settings):
     shutil.copytree(LISTINGS / "data", "data")
     for name in ("ontology.yaml", "onto.tests.yaml"):
@@ -266,6 +296,7 @@ def postgres_source(socket):
         DATABASE_URL="invalid", **settings)
     config = Path("ontology.yaml")
     yaml = config.read_text()
+    run("status", "--refresh", "--check", **settings)
     run("drift", "--baseline", "crm-schema.json", **settings)
     run("drift", "--from", "crm-schema.json", "--check", **settings)
     sql("ALTER TABLE sales.orders RENAME COLUMN buyer_id TO client_id")
@@ -451,6 +482,7 @@ def spreadsheets(**store):
   Correct: {on: orders, set: [amount], rules: ["amount > 0"], purposes: [local]}"""))
     order = json.loads(cli("get", "local", "orders", "001"))
     cli("doctor", "--connect")
+    cli("status", "--refresh", "--check")
     assert order["buyer"] == {"id": "007", "name": "Ana"} and order["approved"] is False
     assert "memo" not in order and order["ratio"] == 1.25
     assert json.loads(cli("get", "local", "orders", "002"))["memo"] == "  A & B  "
@@ -588,7 +620,7 @@ def postgres():
         subprocess.run(["pg_ctl", "-D", "pg", "stop"], check=True)
 
 
-for scenario in [offline, google_auth, http_sources, interactive, discovery, correction, temporal, spreadsheets] + ([postgres] if "--postgres" in sys.argv else []):
+for scenario in [offline, freshness, google_auth, http_sources, interactive, discovery, correction, temporal, spreadsheets] + ([postgres] if "--postgres" in sys.argv else []):
     with tempfile.TemporaryDirectory() as tmp:
         os.chdir(tmp)
         try:

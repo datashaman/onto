@@ -44,7 +44,7 @@ impl Editor {
         let old = &self.original;
         old.objects.iter().all(|(name, obj)| {
             candidate.objects.get(name).is_some_and(|next| {
-                obj.properties.keys().all(|key| next.properties.contains_key(key)) && next.tenant_key == obj.tenant_key
+                obj.properties.keys().all(|key| next.properties.contains_key(key)) && next.tenant_key == obj.tenant_key && next.freshness == obj.freshness
             })
         }) && candidate.objects.iter().all(|(name, obj)| {
             let previous = old.objects.get(name);

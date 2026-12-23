@@ -52,7 +52,7 @@ impl Local {
                 };
                 build_objects(&o, None, &mut BTreeMap::new())
                     .await
-                    .map_err(|_| "cannot validate sources or rules, run onto doctor --connect")?;
+                    .map_err(|_| "cannot validate sources or rules, run onto status --refresh and onto doctor --connect")?;
 
                 let listener = TcpListener::bind(addr)
                     .await

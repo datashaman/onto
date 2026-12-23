@@ -237,7 +237,7 @@ impl OntoMcp {
         Ok(tools)
     }
 
-    fn describe(&self) -> Result<Value> {
+    async fn describe(&self) -> Result<Value> {
         let mut objects = Map::new();
         let mut visible = BTreeMap::new(); // object -> fields this purpose can see, for filtering links
         for (obj, ob) in &self.o.objects {
@@ -290,6 +290,7 @@ impl OntoMcp {
                 (format!("act_{name}"), info)
             })
             .collect();
+        status::attach(&self.o, &self.pool, &self.purpose, &mut objects).await;
         let mut result = json!({ "purpose": self.purpose, "objects": objects, "actions": actions });
         if self.local_http {
             result["edit_store"] = json!(if matches!(self.pool,Store::Local(_)) { "SQLite" } else { "PostgreSQL" });
@@ -348,7 +349,7 @@ impl OntoMcp {
             return Ok(serde_json::to_string_pretty(&data)?);
         }
         match name {
-            "describe" => Ok(serde_json::to_string_pretty(&self.describe()?)?),
+            "describe" => Ok(serde_json::to_string_pretty(&self.describe().await?)?),
             "get" => {
                 let out = get(&self.o, &self.pool, &self.user, &self.purpose, text("justification"), text("object"), text("key")).await?;
                 Ok(serde_json::to_string_pretty(&out)?)

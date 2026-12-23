@@ -411,6 +411,8 @@ function objectForm(obj) {
       const property = obj.properties[column];
       const line = add(panel,"section",""); line.className = "bar";
       add(line,"strong",column);
+      if (obj.freshness?.field === column)
+        add(line,"span","Freshness · maximum age "+obj.freshness.max_age+" · check every "+obj.freshness.check_every);
       const type = field(line,column+" · type",property.type || "",["text","integer","real","boolean"],v => {
         if (v) property.type=v; else delete property.type;
       });

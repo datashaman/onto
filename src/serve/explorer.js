@@ -658,6 +658,7 @@ function render() {
   clearRead();
   const {name, mode, key} = view;
   object.value = name;
+  showStatus();
   const item = catalog[name];
   el("back").hidden = !trail.length;
   for (const id of ["records","get","query","graph","conflicts"]) {
@@ -740,6 +741,53 @@ function graph() {
     (from,label,to,reverse) => go(reverse ? from : to,"graph",undefined,{edge:from+"."+label}),"Browse records");
 }
 
+let statusTimer, statusRequest = 0;
+function statusLabel(s) {
+  if (s.monitor === "overdue") return "Overdue · last check "+s.source;
+  if (s.monitor === "never_checked") return "Never checked";
+  if (s.source === "unavailable") return "Source unavailable";
+  return s.data === "fresh" ? "Fresh" : s.data === "stale" ? "Stale" : "Freshness unknown";
+}
+
+function showStatus() {
+  for (const option of object.options) {
+    const s = catalog[option.value].status;
+    option.text = option.value + (s ? " · "+statusLabel(s)+(s.checked_at ? " · "+new Date(s.checked_at).toLocaleString() : "") : "");
+  }
+  const s = catalog[object.value]?.status;
+  el("freshness").hidden = !s;
+  el("refreshStatus").hidden = !Object.values(catalog).some(o => o.status);
+  text("observation",s ? statusLabel(s)+(s.checked_at ? " · Checked "+new Date(s.checked_at).toLocaleString() : "") : "");
+  el("freshness").classList.toggle("warning",!!s && s.data !== "fresh");
+}
+
+async function refreshStatus() {
+  clearTimeout(statusTimer);
+  const id = ++statusRequest;
+  const current = catalog;
+  const expire = () => {
+    if (id !== statusRequest || current !== catalog) return;
+    for (const item of Object.values(catalog)) if (item.status) item.status = {};
+    showStatus();
+    text("observation",catalog[object.value]?.status ? "Status unavailable. Try again." : "");
+  };
+  statusTimer = setTimeout(expire,10000);
+  try {
+    const next = JSON.parse(await call("describe", {})).objects;
+    if (id !== statusRequest || current !== catalog) return;
+    for (const [name,item] of Object.entries(catalog)) item.status = next[name]?.status;
+    showStatus();
+  } catch { expire(); }
+  finally {
+    if (id === statusRequest && current === catalog) scheduleStatus();
+  }
+}
+function scheduleStatus() {
+  clearTimeout(statusTimer);
+  if (!el("refreshStatus").hidden) statusTimer = setTimeout(refreshStatus,30000);
+}
+el("refreshStatus").onclick = refreshStatus;
+
 function show(description, tools) {
   catalog = description.objects;
   text("purpose", description.purpose);
@@ -769,6 +817,7 @@ function show(description, tools) {
     if (names.includes("Listing")) object.value = "Listing";
     el("schema").open = !matchMedia("(max-width: 760px)").matches;
     go(object.value);
+    scheduleStatus();
     object.focus();
   } else {
     text("status", "No visible fields. Review grants and run onto test.");
@@ -779,6 +828,10 @@ function show(description, tools) {
 const tokenKey = "onto.local.token";
 
 function reset(forget = true) {
+  clearTimeout(statusTimer);
+  statusRequest++;
+  el("freshness").hidden = el("refreshStatus").hidden = true;
+  text("observation","");
   if (forget) {
     try { sessionStorage.removeItem(tokenKey); } catch { /* Storage blocked. */ }
   }

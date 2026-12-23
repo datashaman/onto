@@ -13,6 +13,38 @@ mod browser;
 #[cfg(test)]
 mod tests;
 
+const SERVICE: &str = "org.datashaman.onto.google";
+#[cfg(target_os = "linux")]
+static UNATTENDED: AtomicBool = AtomicBool::new(false);
+
+// A refresh runs in its own CLI process. Never ask a desktop user to unlock a scheduled job.
+pub fn unattended() -> Result<()> {
+    #[cfg(target_os = "macos")]
+    {
+        #[link(name = "Security", kind = "framework")]
+        unsafe extern "C" { fn SecKeychainSetUserInteractionAllowed(allowed: u8) -> i32; }
+        // SAFETY: Security.framework takes a Boolean by value. Disable UI for this process only.
+        if unsafe { SecKeychainSetUserInteractionAllowed(0) } != 0 { return Err(STORE.into()); }
+    }
+    #[cfg(target_os = "linux")]
+    UNATTENDED.store(true, Ordering::Relaxed);
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn unlocked(next: Option<&Grant>) -> Result<Option<Grant>> {
+    use dbus_secret_service::{EncryptionType, SecretService};
+    let service = SecretService::connect(EncryptionType::Dh).map_err(|_| STORE)?;
+    let items = service.search_items([("service", SERVICE), ("username", "sheets"), ("target", "default")].into())
+        .map_err(|_| STORE)?;
+    if !items.locked.is_empty() { return Err(STORE.into()); }
+    let [item] = items.unlocked.as_slice() else { return Err(LOGIN.into()) };
+    if let Some(grant) = next {
+        item.set_secret(&serde_json::to_vec(grant)?, "text/plain").map_err(|_| STORE)?;
+    }
+    Ok(Some(serde_json::from_slice(&item.get_secret().map_err(|_| STORE)?).map_err(|_| LOGIN)?))
+}
+
 const SCOPE: &str = "https://www.googleapis.com/auth/spreadsheets.readonly";
 const TOKEN: &str = "https://oauth2.googleapis.com/token";
 const CLIENT: &str = "Install a Google Desktop app client at ~/.config/onto/google-client.json with chmod 600";
@@ -76,7 +108,7 @@ impl Vault {
             return Err(STORE.into());
         }
         let home = std::env::home_dir().filter(|p| p.is_absolute()).ok_or(CLIENT)?;
-        let entry = Entry::new("org.datashaman.onto.google", "sheets").map_err(|_| STORE)?;
+        let entry = Entry::new(SERVICE, "sheets").map_err(|_| STORE)?;
         Ok(Self {
             home,
             entry: Arc::new(entry),
@@ -86,6 +118,8 @@ impl Vault {
         desktop(&self.home.join(".config/onto/google-client.json"))
     }
     fn read(&self) -> Result<Option<Grant>> {
+        #[cfg(target_os = "linux")]
+        if UNATTENDED.load(Ordering::Relaxed) { return unlocked(None); }
         match self.entry.get_password() {
             Ok(s) => Ok(Some(serde_json::from_str(&s).map_err(|_| LOGIN)?)),
             Err(keyring::Error::NoEntry) => Ok(None),
@@ -105,6 +139,10 @@ impl Vault {
         lock.lock().map_err(|_| STORE)?;
         if expected.is_some() && self.read()?.as_ref() != expected {
             return Err(CHANGED.into());
+        }
+        #[cfg(target_os = "linux")]
+        if UNATTENDED.load(Ordering::Relaxed) {
+            return if unlocked(next)?.as_ref() == next { Ok(()) } else { Err(STORE.into()) };
         }
         if let Some(grant) = next {
             self.entry

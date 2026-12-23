@@ -112,6 +112,9 @@ td button {padding:5px 12px;white-space:pre-wrap}
 .author input[type=checkbox] {display:inline;width:auto;margin-right:8px;accent-color:#174c40}
 .author .bar {align-items:baseline}
 .author #message {margin:16px 0;padding:10px 14px;border-left:4px solid #256a56;background:#edf5ef}
+#refreshStatus {margin-top:10px}
+#freshness {background:#ecf5ee;border-left:4px solid #256a56;padding:12px;margin:12px 0;font-size:14px;overflow-wrap:anywhere}
+#freshness.warning {background:#fff4e3;border-color:#b46507;color:#823414}
 .author #message.error,.author .warning {color:#923415;background:#fff4e3;border-color:#b46507;padding:10px}
 .author #access {overflow:auto;border-top:1px solid #ccd5cf;margin-top:24px}
 .author #form form {margin:16px 0}

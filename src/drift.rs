@@ -90,6 +90,7 @@ async fn inspect(
     ob: &mut Object,
     tables: &BTreeMap<String, typed::Table>,
     previous: Option<&Source>,
+    mut latest: Option<&mut status::Latest>,
 ) -> Result<(Source, bool)> {
     let path = ob.source.as_deref().unwrap();
     let db = relational::matches(path) || path.starts_with("postgres:");
@@ -180,6 +181,10 @@ async fn inspect(
                         }
                     }
                 }
+                if let (Some(scan), Some(rule)) = (latest.as_deref_mut(), &ob.freshness)
+                    && let Some(col) = batch.column_by_name(&rule.field) {
+                    scan.observe(col)?;
+                }
                 if let Some(col) = batch.column_by_name(&ob.key) {
                     for i in 0..col.len() {
                         let k = ScalarValue::try_from_array(col, i)?.to_string();
@@ -240,6 +245,12 @@ async fn inspect(
     ))
 }
 
+pub async fn check_source(ob: &mut Object, latest: &mut status::Latest) -> Result<bool> {
+    let declared = ob.properties.len();
+    let (source, valid) = inspect(ob, &BTreeMap::new(), None, Some(latest)).await?;
+    Ok(valid && ob.properties.len() == declared && ob.properties.keys().all(|f| source.columns.contains_key(f)))
+}
+
 async fn snapshot(yaml: &str, base: Option<&SchemaFile>) -> Result<(SchemaFile, BTreeSet<String>)> {
     let mut o = load(yaml)?;
     let mut invalid = BTreeSet::new();
@@ -256,7 +267,7 @@ async fn snapshot(yaml: &str, base: Option<&SchemaFile>) -> Result<(SchemaFile, 
         if ob.source.is_none() {
             continue;
         }
-        let (s, valid) = inspect(ob, &tables, base.and_then(|b| b.objects.get(name))).await?;
+        let (s, valid) = inspect(ob, &tables, base.and_then(|b| b.objects.get(name)), None).await?;
         if !valid {
             invalid.insert(name.clone());
         }
@@ -321,6 +332,9 @@ fn impact(
     let key = field.is_none_or(|f| f == ob.key);
     if key {
         add(format!("key {name}.{}", ob.key), false)
+    }
+    if let Some(rule) = &ob.freshness && field.is_none_or(|f| f == rule.field) {
+        add(format!("freshness {name}.{}", rule.field), false);
     }
     for (p, user) in &o.purposes {
         for r in &user.reads {
@@ -516,7 +530,9 @@ async fn compare(
                 continue;
             }
             let refs = impact(o, n, Some(old), &derived, unresolved);
-            let blocker = if old == &ob.key
+            let blocker = if ob.freshness.as_ref().is_some_and(|r| &r.field == old) {
+                "Review the freshness rule manually"
+            } else if old == &ob.key
                 || ob.links.contains_key(new)
                 || ob.properties.keys().any(|k| k.eq_ignore_ascii_case(new))
             {

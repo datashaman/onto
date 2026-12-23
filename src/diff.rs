@@ -172,6 +172,7 @@ fn compare(a: &Ontology, b: &Ontology) -> Result<Report> {
         let (old, new) = (a.objects.get(name), b.objects.get(name));
         if let (Some(x), Some(y)) = (old, new) {
             for (kind, changed) in [
+                ("freshness", x.freshness != y.freshness),
                 ("source", x.source != y.source),
                 ("http", x.http != y.http),
                 ("sql", x.sql != y.sql),
@@ -216,6 +217,15 @@ fn compare(a: &Ontology, b: &Ontology) -> Result<Report> {
             }
         }
         for &p in &purposes {
+            let visible = |o: &Ontology, obj: Option<&Object>| -> Result<bool> {
+                let Some(ob) = obj else { return Ok(false) };
+                let Some(rule) = &ob.freshness else { return Ok(false) };
+                Ok(o.purposes.contains_key(p)
+                    && operator::decision(o,p,&format!("{name}.{}",ob.key))? == "allowed"
+                    && operator::decision(o,p,&format!("{name}.{}",rule.field))? == "allowed")
+            };
+            let (was, now) = (visible(a, old)?,visible(b, new)?);
+            if was != now { out.control("status", direction(now), p, name); }
             if old.is_none() || new.is_none() || !a.purposes.contains_key(p) || !b.purposes.contains_key(p) {
                 continue;
             }

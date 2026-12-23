@@ -8,6 +8,7 @@ onto auth status google                               # local readiness only, ze
 onto auth logout google                               # remove the local grant
 onto demo [--interactive [--output <file>]]
 onto doctor [--connect]
+onto status [--refresh] [--json] [--check]             # saved or live local source checks
 onto discover --links [purpose]                         # scan current local data for relationships
 onto drift [--from FILE] [--json] [--check]             # local source schema and impact
 onto drift --baseline FILE                             # new private schema file
@@ -52,6 +53,8 @@ See [recorded versions](usage.md#recorded-versions) for capture requirements, co
 
 See [compare purposes](usage.md#compare-purposes) for the difference between
 schema visibility, relationship traversal and an action grant.
+
+See [Monitor source freshness](usage.md#monitor-source-freshness) for rules, exit codes and scheduling.
 
 ## The ontology
 

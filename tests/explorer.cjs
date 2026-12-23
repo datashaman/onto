@@ -33,7 +33,26 @@ async function check(browser, width) {
   await page.fill("#token",token);
   await page.keyboard.press("Enter");
   await wait("#workspace");
-  if (purpose === "preview") {
+  if (purpose === "freshness") {
+    await wait("tbody tr");
+    const update = async stamp => {
+      const fs = require("node:fs");
+      fs.writeFileSync("inventory.csv","sku,available,updated_at\nA12,9,"+stamp+"\n");
+      require("node:child_process").execFileSync(process.argv[4],["status","--refresh"],{env:{PATH:process.env.PATH}});
+      await page.locator("#refreshStatus").press("Enter");
+    };
+    await page.fill("#search","A12");
+    await update("2020-01-01T00:00:00Z");
+    await wait("#observation:has-text('Stale')");
+    await update(new Date().toISOString());
+    await wait("#observation:has-text('Fresh')");
+    assert.equal(await page.inputValue("#search"),"A12");
+    assert((await page.locator("#object option").first().textContent()).includes("Fresh"));
+    await fits();
+    await click("tbody button");
+    await wait("#observation:has-text('Fresh')");
+    await fits();
+  } else if (purpose === "preview") {
     await wait("tbody tr");
     assert.equal(await page.locator("tbody tr").count(),10);
     assert(await page.locator("#query").isHidden());
@@ -452,6 +471,6 @@ async function check(browser, width) {
   const browser = await chromium.launch({channel:"chrome"});
   try {
     await check(browser,1200);
-    if (["local","playground","timeline","reconcile","database","sheet","preview"].includes(purpose)) await check(browser,390);
+    if (["local","playground","timeline","reconcile","database","sheet","preview","freshness"].includes(purpose)) await check(browser,390);
   } finally { await browser.close(); }
 })().catch(e => { console.error(e); process.exitCode = 1; });

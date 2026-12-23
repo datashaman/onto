@@ -30,7 +30,8 @@ async fn fetch(client: &Client, mut url: reqwest::Url, token: &str, ranges: &[St
         StatusCode::UNAUTHORIZED => {
             return Err(Unauthorized.into());
         }
-        StatusCode::FORBIDDEN | StatusCode::NOT_FOUND => {
+        StatusCode::FORBIDDEN => return Err("Google Sheets viewer access forbidden".into()),
+        StatusCode::NOT_FOUND => {
             return Err("check spreadsheet ID and viewer permissions".into());
         }
         StatusCode::TOO_MANY_REQUESTS => {
@@ -278,6 +279,16 @@ mod tests {
         assert_eq!(b.num_rows(), 2);
         assert_eq!(b.column_by_name("id").unwrap().as_string::<i32>().value(0), "001");
         assert_eq!(b.column_by_name("amount").unwrap().data_type(), &DataType::Int64);
+        let mut feed = doc.clone();
+        for (row, text) in [(0, "updated"), (1, "2026-12-23T10:00:00Z"), (3, "2026-12-23T13:00:00+02:00")] {
+            feed["sheets"][0]["data"][0]["rowData"][row]["values"][1] = json!({"userEnteredValue":{"stringValue":text}});
+        }
+        let tab = decode(&feed, "doc", "sales", wanted.clone())?.remove(0);
+        let inventory: Object = serde_norway::from_str("key: id\nproperties: {id: {type: text}, updated: {type: text}}")?;
+        let batch = Table::parse(tab.rows?, None)?.batch(&inventory)?;
+        let mut latest = status::Latest::default();
+        latest.observe(batch.column_by_name("updated").unwrap())?;
+        assert_eq!(latest.newest(), Some("2026-12-23T11:00:00Z".parse()?));
         assert!(decode(&doc, "other", "sales", wanted.clone()).is_err());
         doc["sheets"][0]["properties"]["title"] = json!("Renamed");
         assert!(decode(&doc, "doc", "sales", wanted.clone()).is_err());

@@ -135,6 +135,13 @@ def exercise(project):
     run("drift", "--json", fail=True)
     mode = "cursor"
     assert not Path(".onto").exists()
+    for mode, expected in [(401, "auth_required"), (403, "forbidden"), (429, "unavailable"), ("fail", "unavailable"), ("cursor", "reachable")]:
+        calls.clear()
+        assert expected in run("status", "--refresh", "--json")
+        count = len(calls)
+        assert count == (1 if isinstance(mode, int) else 2)
+        assert expected in run("status", "--json") and len(calls) == count
+    assert "unknown" in run("status", "--json", SHOP_HTTP_URL=endpoint+"2")
     Path("customers.csv").write_text("id,name,email\n007,Ana,ana@example.test\n")
     config.write_text(yaml.replace("    http:", "    http:\n      cache_seconds: 30")
                       .replace("purposes:", """    links: {buyer: {via: buyer_id, to: customers}}
@@ -177,6 +184,9 @@ purposes:""").replace("reads: []", "reads: [orders.*, customers.id, customers.na
     assert "→" not in run("discover", "--links", fail=True)
     mode = "cursor"
     config.write_text(joined)
+    calls.clear()
+    run("status", "--refresh", "--check")
+    assert len(calls) == 2
     calls.clear()
     sql = ("SELECT email, name, amount FROM orders o JOIN customers c ON o.buyer_id=c.id "
            "JOIN projection p ON o.id=p.id JOIN workbook w ON o.id=w.id")
