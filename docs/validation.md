@@ -22,6 +22,7 @@ driver=$(mktemp -d)
 npm install --prefix "$driver" --no-audit --no-fund --ignore-scripts playwright-core@1.66.1
 NODE_PATH="$driver/node_modules" python3 -B tests/guided.py target/debug/onto --browser
 NODE_PATH="$driver/node_modules" python3 -B tests/assist.py target/debug/onto --browser
+NODE_PATH="$driver/node_modules" python3 -B tests/quality.py target/debug/onto --browser
 NODE_PATH="$driver/node_modules" python3 -B tests/status.py target/debug/onto --browser
 NODE_PATH="$driver/node_modules" python3 -B tests/drift.py target/debug/onto --browser
 NODE_PATH="$driver/node_modules" python3 -B tests/relationships.py target/debug/onto --browser

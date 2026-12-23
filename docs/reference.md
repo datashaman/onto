@@ -8,6 +8,7 @@ onto auth status google                               # local readiness only, ze
 onto auth logout google                               # remove the local grant
 onto demo [--interactive [--output <file>]]
 onto doctor [--connect]
+onto status --promote OBJECT --observation ID [--json] # approve reviewed quality measurements
 onto status [--refresh] [--json] [--check]             # saved or live local source checks
 onto discover --links [purpose]                         # scan current local data for relationships
 onto drift [--from FILE] [--json] [--check]             # local source schema and impact
@@ -57,6 +58,7 @@ schema visibility, relationship traversal and an action grant.
 
 See [Describe an ontology in plain language](usage.md#describe-an-ontology-in-plain-language) for model setup and privacy.
 
+See [Check data quality](usage.md#check-data-quality) for rule violations, anomaly warnings and baseline approval.
 See [Monitor source freshness](usage.md#monitor-source-freshness) for rules, exit codes and scheduling.
 
 ## The ontology

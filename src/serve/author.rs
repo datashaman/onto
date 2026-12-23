@@ -22,6 +22,7 @@ fn document(yaml: &str, assisted: bool) -> Result<Value> {
     let mut check = model.clone();
     if let Some(objects) = check["objects"].as_object_mut() {
         for obj in objects.values_mut() {
+            if let Some(fields) = obj.as_object_mut() { fields.remove("quality"); }
             for path in ["/http/cache_seconds", "/http/offset/size"] {
                 if let Some(v) = obj.pointer_mut(path) && v.is_u64() { *v = json!(""); }
             }
@@ -62,7 +63,7 @@ impl Editor {
         let old = &self.original;
         old.objects.iter().all(|(name, obj)| {
             candidate.objects.get(name).is_some_and(|next| {
-                obj.properties.keys().all(|key| next.properties.contains_key(key)) && next.tenant_key == obj.tenant_key && next.freshness == obj.freshness
+                obj.properties.keys().all(|key| next.properties.contains_key(key)) && next.tenant_key == obj.tenant_key && next.freshness == obj.freshness && next.quality == obj.quality
             })
         }) && candidate.objects.iter().all(|(name, obj)| {
             let previous = old.objects.get(name);

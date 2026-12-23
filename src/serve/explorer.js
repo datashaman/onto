@@ -749,16 +749,28 @@ function statusLabel(s) {
   return s.data === "fresh" ? "Fresh" : s.data === "stale" ? "Stale" : "Freshness unknown";
 }
 
+function statusSummary(item) {
+  const {status:s,quality:q} = item || {};
+  const parts = [];
+  if (s) parts.push(statusLabel(s));
+  if (q) parts.push("Quality "+q.state);
+  const time = s?.checked_at || q?.checked_at;
+  if (time) parts.push("Checked "+new Date(time).toLocaleString());
+  return parts.join(" · ");
+}
+
 function showStatus() {
   for (const option of object.options) {
-    const s = catalog[option.value].status;
-    option.text = option.value + (s ? " · "+statusLabel(s)+(s.checked_at ? " · "+new Date(s.checked_at).toLocaleString() : "") : "");
+    const label = statusSummary(catalog[option.value]);
+    option.text = option.value + (label ? " · "+label : "");
   }
-  const s = catalog[object.value]?.status;
-  el("freshness").hidden = !s;
-  el("refreshStatus").hidden = !Object.values(catalog).some(o => o.status);
-  text("observation",s ? statusLabel(s)+(s.checked_at ? " · Checked "+new Date(s.checked_at).toLocaleString() : "") : "");
-  el("freshness").classList.toggle("warning",!!s && s.data !== "fresh");
+  const item = catalog[object.value];
+  const {status:s,quality:q} = item || {};
+  el("freshness").hidden = !s && !q;
+  el("refreshStatus").hidden = !Object.values(catalog).some(o => o.status || o.quality);
+  text("observation",statusSummary(item));
+  el("freshnessNote").hidden = !s;
+  el("freshness").classList.toggle("warning",!!((s && s.data !== "fresh") || (q && q.state !== "pass")));
 }
 
 async function refreshStatus() {
@@ -767,15 +779,21 @@ async function refreshStatus() {
   const current = catalog;
   const expire = () => {
     if (id !== statusRequest || current !== catalog) return;
-    for (const item of Object.values(catalog)) if (item.status) item.status = {};
+    for (const item of Object.values(catalog)) {
+      if (item.status) item.status = {};
+      if (item.quality) item.quality = {state:"unknown"};
+    }
     showStatus();
-    text("observation",catalog[object.value]?.status ? "Status unavailable. Try again." : "");
+    text("observation",statusSummary(catalog[object.value]) ? "Status unavailable. Try again." : "");
   };
   statusTimer = setTimeout(expire,10000);
   try {
     const next = JSON.parse(await call("describe", {})).objects;
     if (id !== statusRequest || current !== catalog) return;
-    for (const [name,item] of Object.entries(catalog)) item.status = next[name]?.status;
+    for (const [name,item] of Object.entries(catalog)) {
+      item.status = next[name]?.status;
+      item.quality = next[name]?.quality;
+    }
     showStatus();
   } catch { expire(); }
   finally {

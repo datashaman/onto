@@ -42,6 +42,7 @@ mod doctor;
 mod discover;
 mod drift;
 mod status;
+mod quality;
 mod relationships;
 mod guide;
 mod lineage;
@@ -98,6 +99,8 @@ struct Object {
     http: Option<rest::Config>,
     #[serde(default, deserialize_with = "security::required_if_present")]
     freshness: Option<status::Rule>,
+    #[serde(default, deserialize_with = "security::required_if_present")]
+    quality: Option<quality::Config>,
     #[serde(skip)]
     remote: Option<Arc<rest::Remote>>,
     #[serde(skip)]
@@ -964,7 +967,7 @@ async fn plan_rule(ctx: &SessionContext, rule: &str) -> Result<DataFrame> {
     Ok(df)
 }
 
-const USAGE: &str = "usage: onto auth <login|status|logout> google\n       onto compare <left-purpose> <right-purpose> [--json]\n       onto conflicts <purpose> [<Object> <key>]\n       onto snapshot <create|list>\n       onto events [--after CURSOR] [--follow]\n       onto changes <purpose> <Object> <key> --from VERSION --to VERSION [--impact]\n       onto diff <revision | --from FILE> [--json] [--check]\n       onto status [--refresh] [--json] [--check]\n       onto drift [--baseline FILE | --from FILE] [--check] [--json] [--review]\n       onto doctor [--connect]\n       onto discover --links [purpose]\n       onto author [--assist [--new]]\n       onto serve [--local [purpose]]\n       onto approvals <list|unsettled>\n       onto approvals <show|approve|reject|reconcile|cancel> <approval-id>\n       onto audit <dataset> <tenant> <request-id-or-receipt-or-approval-id>\n       onto history <dataset> <tenant> <Object> <key>\n       onto demo [--interactive [--output FILE]]\n       onto inspect <dataset> <tenant> --output FILE\n       onto init [--playground]\n       onto init <Google Sheets URL>\n       onto init --guided <./FILE.xlsx|sheets://alias|database> [--schema NAME]\n       onto init <directory> [Object=key ...]\n       onto init <./FILE.xlsx|sheets://alias> [--sheet NAME ...] [Object=key ...]\n       onto init https://host/path --alias NAME [--auth bearer|api_key|none] [--items FIELD] [--object NAME] [--cursor PARAM FIELD | --offset PARAM LIMIT SIZE | --next FIELD PARAM] [Object=key]\n       onto init sqlite://./FILE [--table NAME ...]\n       onto init <postgres|mysql|mariadb>://alias --schema NAME [--table NAME ...]\n       onto test\n       onto explain <purpose> <Object.field>\n       onto history <Object> <key>\n       onto policies\n       onto query <purpose> <sql> [justification] [--at VERSION]\n       onto get <purpose> <Object> <key> [justification] [--at VERSION]\n       onto act <purpose> <Action> <key> <params-json> <reason>\n       onto mcp <purpose>";
+const USAGE: &str = "usage: onto auth <login|status|logout> google\n       onto compare <left-purpose> <right-purpose> [--json]\n       onto conflicts <purpose> [<Object> <key>]\n       onto snapshot <create|list>\n       onto events [--after CURSOR] [--follow]\n       onto changes <purpose> <Object> <key> --from VERSION --to VERSION [--impact]\n       onto diff <revision | --from FILE> [--json] [--check]\n       onto status [--refresh] [--json] [--check]\n       onto status --promote OBJECT --observation ID [--json]\n       onto drift [--baseline FILE | --from FILE] [--check] [--json] [--review]\n       onto doctor [--connect]\n       onto discover --links [purpose]\n       onto author [--assist [--new]]\n       onto serve [--local [purpose]]\n       onto approvals <list|unsettled>\n       onto approvals <show|approve|reject|reconcile|cancel> <approval-id>\n       onto audit <dataset> <tenant> <request-id-or-receipt-or-approval-id>\n       onto history <dataset> <tenant> <Object> <key>\n       onto demo [--interactive [--output FILE]]\n       onto inspect <dataset> <tenant> --output FILE\n       onto init [--playground]\n       onto init <Google Sheets URL>\n       onto init --guided <./FILE.xlsx|sheets://alias|database> [--schema NAME]\n       onto init <directory> [Object=key ...]\n       onto init <./FILE.xlsx|sheets://alias> [--sheet NAME ...] [Object=key ...]\n       onto init https://host/path --alias NAME [--auth bearer|api_key|none] [--items FIELD] [--object NAME] [--cursor PARAM FIELD | --offset PARAM LIMIT SIZE | --next FIELD PARAM] [Object=key]\n       onto init sqlite://./FILE [--table NAME ...]\n       onto init <postgres|mysql|mariadb>://alias --schema NAME [--table NAME ...]\n       onto test\n       onto explain <purpose> <Object.field>\n       onto history <Object> <key>\n       onto policies\n       onto query <purpose> <sql> [justification] [--at VERSION]\n       onto get <purpose> <Object> <key> [justification] [--at VERSION]\n       onto act <purpose> <Action> <key> <params-json> <reason>\n       onto mcp <purpose>";
 
 #[tokio::main]
 async fn main() -> Result<()> {

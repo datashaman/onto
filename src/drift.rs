@@ -185,6 +185,7 @@ async fn inspect(
                     && let Some(col) = batch.column_by_name(&rule.field) {
                     scan.observe(col)?;
                 }
+                if let Some(scan) = latest.as_deref_mut() { scan.capture(&batch)?; }
                 if let Some(col) = batch.column_by_name(&ob.key) {
                     for i in 0..col.len() {
                         let k = ScalarValue::try_from_array(col, i)?.to_string();
@@ -335,6 +336,12 @@ fn impact(
     }
     if let Some(rule) = &ob.freshness && field.is_none_or(|f| f == rule.field) {
         add(format!("freshness {name}.{}", rule.field), false);
+    }
+    for (owner, obj) in &o.objects {
+        if let Some(q) = &obj.quality && let Ok(deps) = q.dependencies(o,owner)
+            && deps.get(name).is_some_and(|fields|field.is_none_or(|f|fields.contains(f))) {
+            add(format!("quality {owner}"), false);
+        }
     }
     for (p, user) in &o.purposes {
         for r in &user.reads {
@@ -530,7 +537,9 @@ async fn compare(
                 continue;
             }
             let refs = impact(o, n, Some(old), &derived, unresolved);
-            let blocker = if ob.freshness.as_ref().is_some_and(|r| &r.field == old) {
+            let blocker = if refs.iter().any(|r|r["reference"].as_str().is_some_and(|s|s.starts_with("quality "))) {
+                "Review quality checks manually"
+            } else if ob.freshness.as_ref().is_some_and(|r| &r.field == old) {
                 "Review the freshness rule manually"
             } else if old == &ob.key
                 || ob.links.contains_key(new)

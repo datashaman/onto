@@ -26,7 +26,7 @@ The next release lets operators check incoming data against business rules and s
 | [v0.23.0 · Schema drift and guided migration](schema-drift.md) | Released | Compare live sources with a reviewed schema, trace broken dependencies and approve simple column renames in Author. |
 | [v0.24.0 · Data freshness and scheduled monitoring](source-freshness.md) | Released | Check source health and update times, schedule checks and see permission-aware warnings in Explorer and MCP. |
 | [v0.25.0 · Natural language ontology authoring](natural-language-authoring.md) | Released | Create or revise an ontology conversationally, review the effects on access and export validated YAML. |
-| [v0.26.0 · Data quality rules and anomaly detection](data-quality.md) | Proposed | Check values and relationships, detect unusual changes against an approved baseline and surface permission-aware warnings. |
+| [v0.26.0 · Data quality rules and anomaly detection](data-quality.md) | In progress | Check values and relationships, detect unusual changes against an approved baseline and surface permission-aware warnings. |
 
 ## Who chooses Onto and why
 

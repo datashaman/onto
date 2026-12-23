@@ -189,6 +189,74 @@ alias can invalidate evidence. Supply the same alias settings to readers.
 Refresh after replacing a source behind an unchanged address because Onto
 may be unable to detect the replacement.
 
+## Check data quality
+
+A feed can be fresh and still contain the wrong prices. In a trusted local
+project, add `quality` to a source object. This example checks every listing
+and compares the delivery to one you approve.
+
+```yaml
+quality:
+  check_every: 15m
+  rules:
+    priced: {field: price, required: true}
+    positive: {field: price, min: 1}
+    lifecycle: {field: status, allowed: [active, sold, withdrawn]}
+  anomalies:
+    volume: {metric: row_count, change_pct: 25}
+    typical_price: {metric: median, field: price, change_pct: 30}
+    missing_price: {metric: missing_rate, field: price, increase_pp: 5}
+    statuses: {metric: new_categories, field: status}
+```
+
+1. Run `onto status --refresh --check`. Inspect the rule counts and metrics
+   against a delivery you trust. The first check exits 1 when comparisons
+   have no baseline. Rules alone need no baseline.
+2. Copy the promotion command from the report, for example
+   `onto status --promote Listing --observation YOUR_OBSERVATION_ID`.
+   This approves the saved measurements for that object without opening
+   sources. A newer refresh, expired check or previous promotion invalidates
+   the ID. If approval fails, review the latest report again.
+3. Run `onto status --check` and [schedule refreshes](#schedule-checks).
+   **Rule violations, missing evidence and overdue checks exit 1.**
+   Unusual changes alone exit 0. Monitor `warn` entries in
+   `objects[].quality.anomalies` with `--json`. Projects with quality checks
+   use report version 2. Other projects retain version 1.
+4. Investigate changes upstream. A scheduled refresh never promotes a
+   delivery. To accept a lasting change, review the new figures and
+   explicitly promote again. Promotion requires passing rules, complete
+   measurements and fresh data if freshness is configured.
+
+Use separate names for each check. A required value cannot be null or
+blank. Other field rules skip missing values. Bounds are inclusive. Use
+`{field: reference, unique: true}` to count every row in a duplicate group,
+`{link: agent, exists: true}` to check a declared link, or
+`{assert: 'sale_price <= list_price'}` for a boolean row expression.
+False and null both violate an assertion. Use arithmetic, comparisons,
+boolean operators and null tests on declared fields. Functions and
+subqueries are rejected. CSV columns are text. Use a numeric source for
+price bounds and medians.
+
+Changes must exceed the configured limit to warn. Missing rates use
+percentage points. Any movement away from zero warns for relative checks.
+Category comparisons count new distinct text values, with a maximum of
+1,000 distinct values per check. An empty feed has no median or missing
+rate. Incomplete evidence is unknown. Exact medians and uniqueness checks
+use memory proportional to the input and share the query memory limit.
+
+Checks use upstream values before corrections. Local Explorer and MCP
+`describe` show only the verdict and check time when all involved rows,
+keys and fields are readable without justification or corrections.
+Refresh status to reload the saved result. Checks never block reads or
+edits. In assisted Author, select the object's quality context explicitly
+to share checks and assertions with the model.
+
+Protect `.onto/status.json` and, for category checks, `.onto/quality.key`.
+Back them up together. Changed configuration or source identity requires
+a fresh review. Losing the key invalidates the affected comparisons.
+If state is damaged, restore it or move it aside and review a new baseline.
+See the [worked example](specs/data-quality.md#1-walkthrough).
+
 ## Check for schema drift
 
 Run these commands only in a trusted local project. They use configured
@@ -513,7 +581,7 @@ version. The operator history includes the original edit, evidence and reason.
 Decisions appear once in `onto events` as `keep`, `accept` or `replace`. Undo cannot
 reverse a decision. To override a released value again, make a fresh correction.
 
-Onto v0.25.0 can read snapshots from v0.13.0 through v0.24.0. Back up the project and upgrade all readers
+Onto v0.26.0 can read snapshots from v0.13.0 through v0.25.0. Back up the project and upgrade all readers
 and writers together before recording decisions. Older binaries cannot interpret
 release entries. Reviews use the same database and snapshot backups as history.
 
@@ -873,7 +941,7 @@ Run `onto doctor` for offline checks of configuration, file access, required env
 
 ### Check pull requests
 
-The [GitHub Action](../action.yml) uses a verified v0.25.0 Linux x86-64 archive. Obtain the reviewed release commit and archive SHA-256 independently of the candidate branch. In a consumer repository, set `ONTO_ACTION_COMMIT` to that full 40-character commit and `ONTO_ARCHIVE_SHA256` to the 64 lowercase hex digits for `onto-linux-x86_64.tar.gz`. Set `ONTO_CHECKOUT` to your trusted Onto checkout at that commit and render the [workflow template](../examples/github/policy-review.yml).
+The [GitHub Action](../action.yml) uses a verified v0.26.0 Linux x86-64 archive. Obtain the reviewed release commit and archive SHA-256 independently of the candidate branch. In a consumer repository, set `ONTO_ACTION_COMMIT` to that full 40-character commit and `ONTO_ARCHIVE_SHA256` to the 64 lowercase hex digits for `onto-linux-x86_64.tar.gz`. Set `ONTO_CHECKOUT` to your trusted Onto checkout at that commit and render the [workflow template](../examples/github/policy-review.yml).
 
 ```sh
 mkdir -p .github/workflows

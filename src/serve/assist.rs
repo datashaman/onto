@@ -286,7 +286,7 @@ fn messages(r: &Value) -> Result<(Value, Value)> {
                 entry["source"] = json!(handle);
                 bindings[handle] = item["source"].clone();
             }
-            for key in ["sql", "rules", "approval"] {
+            for key in ["sql", "rules", "approval", "quality"] {
                 if include(format!("{group}/{name}/{key}"))
                     && let Some(v) = item.get(key)
                 {
@@ -398,7 +398,7 @@ fn apply(r: &Value, changes: &Value, bindings: &Value, mut remaining: usize) -> 
             if !visible(&path) {
                 return Err("Include the affected schema before changing it".into());
             }
-            for key in ["sql", "rules", "approval"] {
+            for key in ["sql", "rules", "approval", "quality"] {
                 if old.get(key).is_some()
                     && old.get(key) != new.get(key)
                     && !visible(&format!("{path}/{key}"))

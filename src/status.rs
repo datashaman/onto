@@ -21,7 +21,9 @@ pub struct Rule {
     check_every: TimeDelta,
 }
 
-fn duration<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<TimeDelta, D::Error> {
+pub fn duration<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<TimeDelta, D::Error> {
     let s = String::deserialize(d)?;
     let parse = || {
         let (unit, n) = s.as_bytes().split_last()?;
@@ -50,6 +52,9 @@ fn duration<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<TimeD
 
 pub fn validate(o: &Ontology) -> Result<()> {
     for (n, ob) in &o.objects {
+        if let Some(q) = &ob.quality {
+            q.dependencies(o, n)?;
+        }
         let Some(rule) = &ob.freshness else { continue };
         if o.security.is_some()
             || ob.source.is_none()
@@ -73,12 +78,31 @@ pub fn validate(o: &Ontology) -> Result<()> {
 type Time = DateTime<Utc>;
 #[derive(Default)]
 pub struct Latest {
+    fields: std::collections::BTreeSet<String>,
+    batches: Vec<RecordBatch>,
     newest: Option<Time>,
     invalid: bool,
 }
 impl Latest {
+    pub fn capture(&mut self, batch: &RecordBatch) -> Result<()> {
+        if self.fields.is_empty() {
+            return Ok(());
+        }
+        let schema = batch.schema();
+        let indices = self
+            .fields
+            .iter()
+            .filter_map(|f| schema.index_of(f).ok())
+            .collect::<Vec<_>>();
+        let projected = batch.project(&indices)?;
+        limits::reserve(projected.get_array_memory_size())?;
+        self.batches.push(projected);
+        Ok(())
+    }
     #[cfg(test)]
-    pub fn newest(&self) -> Option<Time> { self.newest }
+    pub fn newest(&self) -> Option<Time> {
+        self.newest
+    }
     pub fn observe(&mut self, col: &ArrayRef) -> Result<()> {
         use datafusion::arrow::datatypes::TimeUnit;
         for i in 0..col.len() {
@@ -136,6 +160,8 @@ struct Observation {
     expires: Option<Time>,
     invalid: bool,
     binding: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    quality: Option<quality::Evidence>,
 }
 
 fn binding(ob: &Object) -> String {
@@ -199,6 +225,7 @@ async fn probe(ob: &mut Object, table: Option<&typed::Table>, latest: &mut Lates
         if let Some(rule) = &ob.freshness {
             latest.observe(batch.column_by_name(&rule.field).ok_or("missing column")?)?;
         }
+        latest.capture(&batch)?;
         Ok(true)
     } else {
         drift::check_source(ob, latest).await
@@ -206,7 +233,31 @@ async fn probe(ob: &mut Object, table: Option<&typed::Table>, latest: &mut Lates
 }
 
 type Entries = BTreeMap<String, Observation>;
-async fn refresh(o: &mut Ontology) -> Result<Entries> {
+fn quality_binding(o: &Ontology, n: &str, q: &quality::Config, key: &[u8]) -> Result<String> {
+    let sources = q
+        .dependencies(o, n)?
+        .keys()
+        .map(|k| binding(&o.objects[k]))
+        .collect::<Vec<_>>();
+    let key_id = if q.categories() {
+        temporal::hash(key)
+    } else {
+        String::new()
+    };
+    Ok(temporal::hash(format!("{sources:?}{key_id}").as_bytes()))
+}
+async fn refresh(o: &mut Ontology, mut previous: Entries, key: &[u8]) -> Result<Entries> {
+    let mut data = quality::Data::new();
+    let mut fields = quality::Dependencies::new();
+    let mut bindings = BTreeMap::new();
+    for (n, ob) in &o.objects {
+        if let Some(q) = &ob.quality {
+            bindings.insert(n.clone(), quality_binding(o, n, q, key)?);
+            for (target, columns) in q.dependencies(o, n)? {
+                fields.entry(target).or_default().extend(columns);
+            }
+        }
+    }
     let mut results = BTreeMap::new();
     let mut groups: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for (name, ob) in &o.objects {
@@ -240,7 +291,10 @@ async fn refresh(o: &mut Ontology) -> Result<Entries> {
         };
         for n in names {
             let ob = o.objects.get_mut(&n).unwrap();
-            let mut latest = Latest::default();
+            let mut latest = Latest {
+                fields: fields.remove(&n).unwrap_or_default(),
+                ..Latest::default()
+            };
             let source = match &group {
                 Err(e) => classify(e.as_ref()),
                 Ok(tables) => {
@@ -270,6 +324,9 @@ async fn refresh(o: &mut Ontology) -> Result<Entries> {
             } else {
                 None
             };
+            if source == Health::Reachable && !latest.fields.is_empty() {
+                data.insert(n.clone(), latest.batches);
+            }
             results.insert(
                 n,
                 Observation {
@@ -278,8 +335,19 @@ async fn refresh(o: &mut Ontology) -> Result<Entries> {
                     expires,
                     invalid,
                     binding: binding(ob),
+                    quality: None,
                 },
             );
+        }
+    }
+    for (n, v) in &mut results {
+        if let Some(q) = &o.objects[n].quality {
+            let e = quality::Evidence::new(
+                bindings.remove(n).ok_or(UNSAFE)?,
+                v.checked_at,
+                previous.remove(n).and_then(|v| v.quality),
+            );
+            v.quality = Some(q.observe(o, n, &data, key, e).await);
         }
     }
     Ok(results)
@@ -360,11 +428,11 @@ fn directory(create: bool) -> Result<Option<File>> {
     Ok(Some(dir))
 }
 
-fn report_file() -> Result<Option<File>> {
+fn private_file(path: &str) -> Result<Option<File>> {
     let f = match OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(FILE)
+        .open(path)
     {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         other => other?,
@@ -381,11 +449,45 @@ fn report_file() -> Result<Option<File>> {
     Ok(Some(f))
 }
 
+fn category_key(o: &Ontology, create: bool) -> Result<Vec<u8>> {
+    if !o
+        .objects
+        .values()
+        .any(|ob| ob.quality.as_ref().is_some_and(quality::Config::categories))
+    {
+        return Ok(vec![]);
+    }
+    const PATH: &str = ".onto/quality.key";
+    if directory(false)?.is_some()
+        && let Some(file) = private_file(PATH)?
+    {
+        let mut key = vec![];
+        file.take(33).read_to_end(&mut key)?;
+        if key.len() != 32 {
+            return Err(UNSAFE.into());
+        }
+        return Ok(key);
+    }
+    if !create {
+        return Ok(vec![]);
+    }
+    let key = [
+        uuid::Uuid::new_v4().into_bytes(),
+        uuid::Uuid::new_v4().into_bytes(),
+    ]
+    .concat();
+    let mut tmp = tempfile::NamedTempFile::new_in(".onto")?;
+    tmp.write_all(&key)?;
+    tmp.as_file().sync_all()?;
+    tmp.persist_noclobber(PATH)?;
+    Ok(key)
+}
+
 fn read(o: &Ontology, max: usize) -> Result<Entries> {
     let Some(_dir) = directory(false)? else {
         return Ok(Entries::new());
     };
-    let Some(file) = report_file()? else {
+    let Some(file) = private_file(FILE)? else {
         return Ok(Entries::new());
     };
     let mut bytes = vec![];
@@ -395,7 +497,7 @@ fn read(o: &Ontology, max: usize) -> Result<Entries> {
     }
     let serve::Unique(v) = serde_json::from_slice(&bytes)?;
     let saved: Report = serde_json::from_value(v)?;
-    if saved.version != 1 {
+    if !matches!(saved.version, 1 | 2) {
         return Err(UNSAFE.into());
     }
     if saved.project != project()? || saved.revision != o.revision {
@@ -410,6 +512,15 @@ fn read(o: &Ontology, max: usize) -> Result<Entries> {
             .get(name)
             .filter(|ob| ob.source.is_some())
             .ok_or(UNSAFE)?;
+        if let Some(q) = &ob.quality
+            && (saved.version != 2
+                || !v
+                    .quality
+                    .as_ref()
+                    .is_some_and(|e| e.valid(q, v.checked_at, v.source == Health::Reachable)))
+        {
+            return Err(UNSAFE.into());
+        }
         if v.expires.is_some_and(|end| {
             v.source != Health::Reachable
                 || v.invalid
@@ -421,7 +532,17 @@ fn read(o: &Ontology, max: usize) -> Result<Entries> {
             return Err(UNSAFE.into());
         }
     }
-    Ok(saved.objects)
+    let key = category_key(o, false)?;
+    let mut entries = saved.objects;
+    for (n, v) in &mut entries {
+        if let Some(q) = &o.objects[n].quality {
+            let expected = quality_binding(o, n, q, &key)?;
+            if let Some(e) = &mut v.quality {
+                e.mismatched = e.binding != expected;
+            }
+        }
+    }
+    Ok(entries)
 }
 
 async fn corrected(pool: &Store, name: &str, field: &str) -> Result<bool> {
@@ -445,7 +566,12 @@ async fn corrected(pool: &Store, name: &str, field: &str) -> Result<bool> {
 }
 
 pub async fn attach(o: &Ontology, pool: &Store, purpose: &str, objects: &mut Map<String, Value>) {
-    if o.security.is_some() || !o.objects.values().any(|ob| ob.freshness.is_some()) {
+    if o.security.is_some()
+        || !o
+            .objects
+            .values()
+            .any(|ob| ob.freshness.is_some() || ob.quality.is_some())
+    {
         return;
     }
     let saved = limits::load()
@@ -453,6 +579,40 @@ pub async fn attach(o: &Ontology, pool: &Store, purpose: &str, objects: &mut Map
         .filter(|_| fs::read("ontology.yaml").is_ok_and(|yaml| temporal::hash(&yaml) == o.revision))
         .and_then(|l| read(o, l.bytes).ok())
         .unwrap_or_default();
+    for (name, ob) in &o.objects {
+        let Some(q) = &ob.quality else { continue };
+        let Ok(deps) = q.dependencies(o, name) else {
+            continue;
+        };
+        let mut visible = true;
+        for (target, fields) in deps {
+            for f in fields {
+                if o.purposes[purpose].filters.contains_key(&target)
+                    || objects
+                        .get(&target)
+                        .is_none_or(|info| info["fields"][&f] != "readable")
+                    || corrected(pool, &target, &f).await.unwrap_or(true)
+                {
+                    visible = false;
+                    break;
+                }
+            }
+            if !visible {
+                break;
+            }
+        }
+        if visible && let Some(info) = objects.get_mut(name) {
+            let entry = saved.get(name).and_then(|v| {
+                v.quality
+                    .as_ref()
+                    .filter(|e| !e.mismatched)
+                    .map(|e| (v.checked_at, e))
+            });
+            let row = q.evaluate(entry.map(|(_, e)| e), Utc::now(), false);
+            info["quality"] =
+                json!({"checked_at":entry.map(|(t,_)|t),"state":quality::verdict(&row)});
+        }
+    }
     for (name, info) in objects {
         let ob = &o.objects[name];
         let Some(r) = &ob.freshness else { continue };
@@ -473,27 +633,37 @@ pub async fn attach(o: &Ontology, pool: &Store, purpose: &str, objects: &mut Map
     }
 }
 
-const USAGE: &str = "usage: onto status [--refresh] [--json] [--check]\nFreshness measures the newest update anywhere in the source. It does not guarantee every row is current.";
+const USAGE: &str = "usage: onto status [--refresh] [--json] [--check]\n       onto status --promote OBJECT --observation ID [--json]\nFreshness measures the newest update anywhere in the source. It does not guarantee every row is current.";
 pub async fn run(args: &[&str]) -> Result<bool> {
     if args == ["--help"] {
         println!("{USAGE}");
         return Ok(false);
     }
     let (mut live, mut json_out, mut check) = (false, false, false);
-    for arg in args {
-        match *arg {
+    let (mut promote, mut observation) = (None, None);
+    let mut args = args.iter().copied();
+    while let Some(arg) = args.next() {
+        match arg {
+            "--promote" if promote.is_none() => promote = Some(args.next().ok_or(USAGE)?),
+            "--observation" if observation.is_none() => {
+                observation = Some(args.next().ok_or(USAGE)?)
+            }
             "--refresh" if !live => live = true,
             "--json" if !json_out => json_out = true,
             "--check" if !check => check = true,
             _ => return Err(USAGE.into()),
         }
     }
+    if promote.is_some() != observation.is_some() || promote.is_some() && (live || check) {
+        return Err(USAGE.into());
+    }
     if let Some(dir) = std::env::var_os("ONTO_DIR") {
         std::env::set_current_dir(dir).map_err(|_| "cannot open ONTO_DIR")?
     }
     let yaml = fs::read_to_string("ontology.yaml").map_err(|_| "cannot read ontology.yaml")?;
-    let mut o = load(&yaml)
-        .map_err(|_| "invalid ontology.yaml, check freshness rules and run onto doctor")?;
+    let mut o = load(&yaml).map_err(
+        |_| "invalid ontology.yaml, check freshness and quality rules and run onto doctor",
+    )?;
     let count = o.objects.values().filter(|ob| ob.source.is_some()).count();
     if count == 0 || o.security.is_some() {
         return Err("status requires local sources".into());
@@ -503,12 +673,24 @@ pub async fn run(args: &[&str]) -> Result<bool> {
         return Err("too many sources".into());
     }
     let mut lock = None;
-    let entries = if live {
+    let quality_enabled = o.objects.values().any(|ob| ob.quality.is_some());
+    let version = if quality_enabled { 2 } else { 1 };
+    if live || promote.is_some() {
         let dir = directory(true).map_err(|_| UNSAFE)?.ok_or(UNSAFE)?;
         dir.try_lock()
             .map_err(|_| "cannot lock project, another refresh may be running")?;
-        report_file().map_err(|_| UNSAFE)?;
+        private_file(FILE).map_err(|_| UNSAFE)?;
         lock = Some(dir);
+    }
+    let mut entries = if live {
+        let old = if quality_enabled {
+            read(&o, limits.bytes).map_err(|_| {
+                "invalid status state, recover or move the damaged report aside before rebaselining"
+            })?
+        } else {
+            Entries::new()
+        };
+        let key = category_key(&o, true).map_err(|_| UNSAFE)?;
         if o.objects.values().any(|ob| {
             ob.source
                 .as_deref()
@@ -520,7 +702,7 @@ pub async fn run(args: &[&str]) -> Result<bool> {
         limits::scoped(&limits, async {
             let deadline = Instant::now() + limits.timeout;
             limits::start(deadline);
-            let result = tokio::time::timeout_at(deadline, refresh(&mut o))
+            let result = tokio::time::timeout_at(deadline, refresh(&mut o, old, &key))
                 .await
                 .map_err(|_| "status refresh timed out")??;
             if limits::finish().is_some() || Instant::now() > deadline {
@@ -535,23 +717,46 @@ pub async fn run(args: &[&str]) -> Result<bool> {
     let now = Utc::now();
     let mut rows = vec![];
     let mut unhealthy = false;
+    let mut promoted = false;
     for (name, ob) in &o.objects {
         if ob.source.is_none() {
             continue;
         }
         let mut row = evaluate(ob, entries.get(name), now);
         unhealthy |= row["reason"] != "ok";
+        if let Some(q) = &ob.quality {
+            let fresh = matches!(row["data"].as_str(), Some("fresh" | "unconfigured"))
+                && row["source"] == "reachable";
+            let mut evidence = entries
+                .get_mut(name)
+                .and_then(|v| v.quality.as_mut())
+                .filter(|e| !e.mismatched);
+            let mut result = q.evaluate(evidence.as_deref(), now, fresh);
+            if promote == Some(name.as_str())
+                && result["promotion_id"].as_str() == observation
+                && let Some(e) = evidence.as_mut()
+            {
+                e.promote();
+                promoted = true;
+                result = q.evaluate(Some(e), now, fresh);
+            }
+            unhealthy |= matches!(quality::verdict(&result), "fail" | "unknown");
+            row["quality"] = result;
+        }
         row["object"] = json!(name);
         rows.push(row);
     }
-    let report = json!({"version":1,"evaluated_at":now,"objects":rows});
+    if promote.is_some() && !promoted {
+        return Err("observation changed or ineligible, review onto status again".into());
+    }
+    let report = json!({"version":version,"evaluated_at":now,"objects":rows});
     let encoded = serde_json::to_string(&report)?;
     if encoded.len() > limits.bytes {
         return Err("status exceeds output limit".into());
     }
     if let Some(dir) = lock {
         let state = Report {
-            version: 1,
+            version,
             project: project()?,
             revision: o.revision,
             objects: entries,
@@ -570,7 +775,7 @@ pub async fn run(args: &[&str]) -> Result<bool> {
         {
             return Err("project changed during refresh".into());
         }
-        report_file().map_err(|_| UNSAFE)?;
+        private_file(FILE).map_err(|_| UNSAFE)?;
         tmp.persist(FILE).map_err(|_| "cannot publish status")?;
     }
     if json_out {
@@ -592,6 +797,9 @@ pub async fn run(args: &[&str]) -> Result<bool> {
                 text("data"),
                 text("monitor")
             );
+            if let Some(q) = row.get("quality") {
+                quality::print(text("object"), q)
+            }
             match text("reason") {
                 "max_age_exceeded" => {
                     let rule = o.objects[text("object")].freshness.as_ref().unwrap();
@@ -630,6 +838,7 @@ mod tests {
             expires: Some(t + TimeDelta::minutes(5)),
             invalid: false,
             binding: binding(&ob),
+            quality: None,
         };
         let at = |seconds| evaluate(&ob, Some(&v), t + TimeDelta::seconds(seconds));
         assert_eq!(at(-1)["source"], "unknown");

@@ -49,6 +49,7 @@ jobs:
           python3 -B tests/drift.py target/debug/onto
           python3 -B tests/assist.py target/debug/onto
           python3 -B tests/status.py target/debug/onto
+          python3 -B tests/quality.py target/debug/onto
           python3 -B tests/local.py target/debug/onto
           python3 -B tests/relational.py target/debug/onto
           python3 -B tests/relational.py target/debug/onto --docker

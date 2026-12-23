@@ -417,6 +417,12 @@ function objectForm(obj) {
     field(row,"Key",obj.key,columns,v => obj.key=v);
     add(panel,"p","Use exact column names. For databases use sqlite://./file.db#table or mysql://alias/schema/table. MariaDB and PostgreSQL use mariadb:// and postgres://.");
     add(panel,"p","For HTTP use rest://alias. For spreadsheets use xlsx://./file.xlsx#Tab or sheets://alias/tab_id. Choose a permanent text or integer key. Review existing edits before changing the source, key or types.");
+    if (obj.quality) {
+      add(panel,"h2","Source quality · check every "+obj.quality.check_every);
+      for (const group of [obj.quality.rules,obj.quality.anomalies])
+        for (const [name,check] of Object.entries(group || {}))
+          add(panel,"p",name+" · "+JSON.stringify(check));
+    }
     add(panel,"h2","Properties");
     for (const column of columns) {
       const property = obj.properties[column];

@@ -33,7 +33,12 @@ async function check(browser, width) {
   await page.fill("#token",token);
   await page.keyboard.press("Enter");
   await wait("#workspace");
-  if (purpose === "freshness") {
+  if (purpose === "quality") {
+    await wait("#observation:has-text('Quality fail')");
+    await click("#refreshStatus");
+    await wait("#observation:has-text('Quality fail')");
+    await fits();
+  } else if (purpose === "freshness") {
     await wait("tbody tr");
     const update = async stamp => {
       const fs = require("node:fs");
@@ -471,6 +476,6 @@ async function check(browser, width) {
   const browser = await chromium.launch({channel:"chrome"});
   try {
     await check(browser,1200);
-    if (["local","playground","timeline","reconcile","database","sheet","preview","freshness"].includes(purpose)) await check(browser,390);
+    if (["local","playground","timeline","reconcile","database","sheet","preview","freshness","quality"].includes(purpose)) await check(browser,390);
   } finally { await browser.close(); }
 })().catch(e => { console.error(e); process.exitCode = 1; });

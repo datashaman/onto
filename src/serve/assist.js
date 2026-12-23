@@ -37,7 +37,7 @@ function contextFields(doc) {
   parent.replaceChildren();
   for (const group of ["objects","purposes","actions"]) for (const key of keys(doc[group])) {
     const item=doc[group][key];
-    for (const part of ["",...["sql","rules","approval"].filter(k=>has(item,k))]) {
+    for (const part of ["",...["sql","rules","approval","quality"].filter(k=>has(item,k))]) {
       const path=[group,key,part].filter(Boolean).join("/");
       const label=add(parent,"label","");
       const input=add(label,"input","");

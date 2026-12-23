@@ -173,6 +173,7 @@ fn compare(a: &Ontology, b: &Ontology) -> Result<Report> {
         if let (Some(x), Some(y)) = (old, new) {
             for (kind, changed) in [
                 ("freshness", x.freshness != y.freshness),
+                ("quality", x.quality != y.quality),
                 ("source", x.source != y.source),
                 ("http", x.http != y.http),
                 ("sql", x.sql != y.sql),
@@ -226,6 +227,19 @@ fn compare(a: &Ontology, b: &Ontology) -> Result<Report> {
             };
             let (was, now) = (visible(a, old)?,visible(b, new)?);
             if was != now { out.control("status", direction(now), p, name); }
+            let quality_visible = |o: &Ontology, obj: Option<&Object>| -> Result<bool> {
+                let Some(q) = obj.and_then(|ob|ob.quality.as_ref()) else {return Ok(false)};
+                let Some(user) = o.purposes.get(p) else {return Ok(false)};
+                for (target, fields) in q.dependencies(o,name)? {
+                    if user.filters.contains_key(&target) {return Ok(false)}
+                    for field in fields {
+                        if operator::decision(o,p,&format!("{target}.{field}"))? != "allowed" {return Ok(false)}
+                    }
+                }
+                Ok(true)
+            };
+            let (was, now) = (quality_visible(a,old)?,quality_visible(b,new)?);
+            if was != now { out.control("quality_status", direction(now), p, name); }
             if old.is_none() || new.is_none() || !a.purposes.contains_key(p) || !b.purposes.contains_key(p) {
                 continue;
             }

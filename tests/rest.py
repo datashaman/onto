@@ -183,6 +183,18 @@ purposes:""").replace("reads: []", "reads: [orders.*, customers.id, customers.na
     mode = "fail"
     assert "→" not in run("discover", "--links", fail=True)
     mode = "cursor"
+    config.write_text(joined.replace("    links:", """    quality:
+      check_every: 15m
+      rules:
+        buyer_present: {link: buyer, exists: true}
+        valid_amount: {field: amount, min: 1}
+    links:"""))
+    for mode, verdict in [("fail", "unknown"), ("cursor", "pass")]:
+        calls.clear()
+        report = run("status", "--refresh", "--json")
+        assert len(calls) == 2
+        assert f'"valid_amount":{{"state":"{verdict}"' in report, report
+        assert f'"buyer_present":{{"state":"{verdict}"' in report, report
     config.write_text(joined)
     calls.clear()
     run("status", "--refresh", "--check")
