@@ -29,6 +29,8 @@ Use the same rules from the CLI, the browser explorer or an MCP client.
 - **Catch schema changes.** [Check for schema drift](docs/usage.md#check-for-schema-drift)
   in CI and review column renames before changing access.
 
+For how BI and platform work divide around Onto, see the [intelligence operating model](docs/intelligence-operating-model.md).
+
 ## Set up Onto with your AI agent
 
 Paste this into Claude Code, Codex or another agent with terminal access.

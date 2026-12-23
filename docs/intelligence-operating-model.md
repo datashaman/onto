@@ -28,18 +28,26 @@ Platform practitioners own the machinery that delivers intelligence:
 - Maintain CLI, Explorer and MCP interfaces and develop integrations with other consumption tools as requirements emerge.
 - Test, release and maintain the platform.
 
-Ideally, onboarding a business domain or changing a metric should not require changing Onto's implementation. A new technical capability belongs in the platform; a new business definition belongs in the governed project configuration wherever supported.
+Ideally, onboarding a business domain or changing a metric should not require changing Onto's implementation. A new technical capability belongs in the platform; a new business definition belongs in the governed project configuration. Today `ontology.yaml` covers objects, links, purposes, actions, rules, freshness, data quality checks and materialized objects. Metrics are not yet a first-class definition: an aggregate's grouping lives in a reviewed PostgreSQL view, and a new source type needs a platform change.
 
 ## Two development lifecycles
 
-| Business intelligence engineering | Platform engineering |
-| --- | --- |
-| Agree on a revenue metric | Add a database connector |
-| Correct a customer definition | Extend query capabilities |
-| Define a daily aggregate and freshness target | Improve aggregate refresh performance |
-| Onboard a business domain | Add a source type |
-| Reconcile figures with source owners | Improve observability |
-| Maintain business rules and policy tests | Release platform versions |
+Typical business intelligence engineering changes:
+
+- Agree on a revenue metric.
+- Correct a customer definition.
+- Define a daily aggregate and freshness target.
+- Onboard a business domain.
+- Reconcile figures with source owners.
+- Maintain business rules and policy tests.
+
+Typical platform engineering changes:
+
+- Add a database connector or source type.
+- Extend query capabilities.
+- Improve aggregate refresh performance.
+- Improve observability.
+- Release platform versions.
 
 The distinction is about accountability, not necessarily separate teams. Source onboarding, security and data quality require collaboration.
 
