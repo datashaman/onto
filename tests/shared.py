@@ -1219,7 +1219,19 @@ class Stripe(BaseHTTPRequestHandler):
         self.reply(item)
 
 
-def sandbox():
+def restore_shared():
+    # Only this fixture's private cluster. Keep the originals intact for rollback.
+    for db, variable in [("log", "DATABASE_URL"), ("crm", "CRM_DATABASE_URL")]:
+        connection = ["-h", os.getcwd(), "-U", "onto", "-p", str(port)]
+        restored = "restored_" + db
+        sql("CREATE DATABASE " + restored, "postgres")
+        subprocess.run(["pg_dump", *connection, "-Fc", "-f", db + ".dump", db], check=True)
+        subprocess.run(["pg_restore", *connection, "-e", "-d", restored, db + ".dump"], check=True)
+        env[variable] = env[variable].replace("/" + db + "?", "/" + restored + "?")
+
+
+def sandbox(upgrade=None):
+    global BIN
     policy = (
         (SPECS / "execution.md")
         .read_text()
@@ -1332,9 +1344,27 @@ objects:""",
         assert submit(args) == data
         assert submit(plan(7)) == dict(status="conflict")
         inspect_report(ids[6])
+        if upgrade:
+            pending = submit(plan(30, 60000))
+            assert pending["status"] == "pending"
+            receipt = status(ids[0])
+            audit = subprocess.check_output([BIN, "audit", "refunds", "north", ids[6]], env=env)
+            attempts = len(Stripe.attempts)
         stop()
+        if upgrade:
+            restore_shared()
+            BIN = upgrade
         start()
         alice = request("alice")
+        if upgrade:
+            assert subprocess.check_output([BIN, "audit", "refunds", "north", ids[6]], env=env) == audit
+            assert status(pending["approval_id"])["status"] == "pending"
+            assert status(ids[0]) == receipt
+            assert submit(args) == data and len(Stripe.attempts) == attempts
+            assert review("lee", "unsettled") == []
+            assert [r["approval_id"] for r in review("priya", "unsettled")] == [ids[6]]
+            print("Restored shared approvals, receipt, audit and replay passed")
+            return
         assert [r["approval_id"] for r in review("priya", "unsettled")] == [ids[6]]
         assert review("lee", "unsettled") == []
         assert review("sam", "approve", ids[6])["status"] == "already_decided"
@@ -1540,6 +1570,7 @@ objects:
 
 
 if __name__ == "__main__":
+    upgrade = Path(sys.argv[3]).resolve() if sys.argv[2:3] == ["--upgrade-to"] else None
     with tempfile.TemporaryDirectory() as tmp, fixture(sys.argv[1], tmp) as opts:
         def rejected(settings):
             p = subprocess.run([BIN, "serve"], env=settings, capture_output=True, timeout=12)
@@ -1619,7 +1650,9 @@ if __name__ == "__main__":
             exercise()
             reliable_edits()
             approvals()
-            sandbox()
+            sandbox(upgrade)
+            if upgrade:
+                sys.exit(0)
             assert sql("SELECT * FROM edits", "log") == "1"
         finally:
             stop()

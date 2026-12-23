@@ -1,5 +1,26 @@
 # MCP client checks
 
+## v0.29.0 working build
+
+Checked 23 December 2026 on macOS 15.8.2 ARM64 with disposable client
+homes and synthetic data. See the [binary and scope](release-0.29.0.md).
+No model turn was submitted.
+
+| Transport | Codex CLI 0.180.0 | Claude Code 2.1.346 |
+|---|---|---|
+| Stdio | Scoped discovery, hidden field, denied and invalid actions, saved correction and reconnect passed. | Connected. Tool calls unverified. |
+| Local HTTP | Preview without mutation, confirmation, rejected replay, competing edit, direct action and reconnect passed. | Connected twice. Tool calls unverified. |
+| Shared HTTP | Tenant denial, masking, approval, replay, stale version, expired session and reconnect with reduced grants passed. | Connected. Tool calls unverified. |
+
+The local fixture independently rejects the old bearer token after restart.
+For manual Claude Code verification, use an authorized test account with
+synthetic data only. Disable unrelated tools. Follow the [per-transport
+checks](specs/release-hardening.md#4-native-clients), inspect the actual
+tool calls and independently check history. Record account requirements
+and client version without recording credentials or raw conversations.
+
+## Historical stdio checks
+
 The following checks used the v0.8.0 working build based on `7bce891` on 21 December 2026, macOS 15.8.2 ARM64. Neither client test submitted a model turn.
 
 | Client | Transport | Evidence | Result |
@@ -33,7 +54,7 @@ The HTTP fixture separately verifies that a restart rejects old tokens and
 sessions. If a client cannot reference an environment variable safely, use
 [stdio](agents.md#agents-mcp). Never put a literal token in client settings.
 
-### Local action previews in v0.12.0
+### Historical local action previews in v0.12.0
 
 Checked on 22 December 2026 UTC on macOS ARM64 using the working build
 based on `f816d60`. Codex CLI 0.179.0 discovered the confirmation tool,
@@ -41,7 +62,7 @@ previewed a valid string amount over local HTTP, then used the existing direct
 action to record one change and verified it after restart. The stdio regression
 also passed. The Chrome and HTTP tests exercised confirmation separately.
 Claude Code 2.1.346 connected over stdio and connected twice over local HTTP.
-Claude Code tool calls and Codex confirmation remain unverified.
+That run did not verify Claude Code tool calls or Codex confirmation.
 
 ## Reproduce locally
 

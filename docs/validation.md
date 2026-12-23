@@ -6,6 +6,46 @@ Record candidate commit, date, platform and pass, fail or skipped for each check
 - [ ] Open an approved and an interrupted demo report offline. Use only the keyboard to expand permissions and follow a queue link. Check narrow screens, focus visibility, empty states and UTC timestamps.
 - [ ] Rehearse the [deployment upgrade](../deploy/README.md#reload-backup-and-upgrade) with pending and unsettled IDs. Verify the same IDs survive and no refund is dispatched on restart.
 
+## Release hardening
+
+Use the [v0.29.0 report](release-0.29.0.md) and [release decision criteria](specs/release-hardening.md#1-release-decision).
+Use an isolated host with Python 3.11+, PostgreSQL tools and OpenSSL.
+Verify both binaries against trusted release or main CI digests before
+running them. Set `OLD` and `NEW` to their absolute executable paths.
+Use v0.28.0 as the baseline. Keep real customer data and credentials out
+of these disposable fixtures.
+
+```sh
+python3 -B tests/upgrade.py "$OLD" "$NEW" --postgres
+python3 -B tests/shared.py "$OLD" --upgrade-to "$NEW"
+```
+
+The first command runs the same CLI and MCP assertions on independent
+stores, then upgrades SQLite and PostgreSQL projects in place. Omit
+`--postgres` for SQLite alone. The second restores both shared databases
+in a private cluster before opening them with the candidate. External
+refunds use a loopback simulator. For native clients repeat the
+[client commands](compatibility.md#reproduce-locally) with each candidate.
+
+For each release archive check the SHA-256 before extracting into an empty
+directory. In a clean home outside the checkout run both help commands,
+`onto demo` and the [CSV walkthrough](usage.md#local-files). Record the
+platform, glibc version on Linux, archive digest and extracted binary hash.
+Check Linux at the supported glibc 2.38 floor separately from hosted CI.
+
+Before tagging, use an isolated Homebrew installation and a disposable
+copy of the tap. Update the formula URLs to the local candidate archives
+using `file://`, set the candidate version explicitly and use the verified
+checksums. Install and run `brew test` against that formula. Never publish
+the temporary tap. After publication compare the tag commit and all four
+asset digests with the tested artifacts and confirm both public formula
+URLs and checksums. In separate clean environments run
+`brew install datashaman/tap/onto` and, from v0.28.0,
+`brew update && brew upgrade onto`. Check `command -v onto`,
+`brew list --versions onto`, the executable hash, demo and saved project.
+Stop the announcement on failure. Document recovery and issue a new patch
+for changed binaries without moving a published tag.
+
 ## Local serving
 
 - [ ] Time a first-time operator following the [local file walkthrough](specs/first-run-usability.md#1-walkthrough) without coaching. Record platform, elapsed time and any help needed. Target under two minutes through verified phone denial.
@@ -73,7 +113,26 @@ python3 -B tests/benchmark.py --binary target/debug/onto --smoke --output /tmp/o
 python3 -B tests/benchmark.py --binary target/release/onto --output /tmp/onto-candidate.json
 ```
 
-Repeat the second command with the v0.8.0 binary and a separate output path. Compare the binary hashes against the intended builds. The policy hash normalizes the ephemeral issuer port. The full run uses 10,000 orders per tenant and measures gets, ordered masked joins, derived totals and paired preview/submission operations. Each combination runs 20 warmups and three samples of 200 operations at concurrency 1 or 8. Results include raw milliseconds, percentiles, successful operations per second, error classes and Linux process peak RSS. The smoke run checks correctness and JSON structure only. Follow the [reference host and release gates](specs/production.md#5-publish-reproducible-performance-evidence) before reporting release performance.
+For v0.29.0 use the following pair instead of the historical v0.8.0
+comparison. Use the same reference host, isolated service memory limit
+and current harness for both builds.
+
+```sh
+python3 -B tests/benchmark.py --binary "$OLD" --output baseline.json
+python3 -B tests/benchmark.py --binary "$NEW" --output candidate.json --mixed-seconds 600
+python3 -B tests/benchmark.py --compare baseline.json candidate.json
+```
+
+The comparison reports ratios of candidate to baseline medians per
+workload and concurrency. Exit 0 means within thresholds, 1 requires
+investigation and 2 indicates invalid inputs. Verify the separate mixed
+duration and operation count, saturation and cancellation checks and RSS.
+Record the cause and explicit release-owner acceptance for any p95 rise
+above 20% or throughput loss above 15%, or fix and repeat. Correctness
+failures cannot be waived. Remove private paths from invocations before
+publishing reports.
+
+Compare the binary hashes against the intended builds. The policy hash normalizes the ephemeral issuer port. The full run uses 10,000 orders per tenant and measures gets, ordered masked joins, derived totals and paired preview/submission operations. Each combination runs 20 warmups and three samples of 200 operations at concurrency 1 or 8. Results include raw milliseconds, percentiles, successful operations per second, error classes and Linux process peak RSS. The smoke run checks correctness and JSON structure only. Follow the [reference host and release gates](specs/production.md#5-publish-reproducible-performance-evidence) before reporting release performance.
 
 ## Temporal ontology
 

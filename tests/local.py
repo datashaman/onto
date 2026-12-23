@@ -55,7 +55,7 @@ def serve(binary, project, *purpose, author=False, **settings):
             assert token not in output and "private-555" not in output
 
 
-def exercise(binary, project, playground=False, temporal=False, reconcile=False, sheet_review=None, **store):
+def exercise(binary, project, playground=False, temporal=False, reconcile=False, sheet_review=None, upgrade=None, **store):
     def cli(*args, fail=False, **settings):
         p = subprocess.run(
             [binary, *args],
@@ -240,6 +240,9 @@ purposes:
         events = [json.loads(line) for line in run("events", "--after", version).splitlines()]
         assert [e["kind"] for e in events] == ["keep", "accept", "replace"]
         assert "private" not in str(events)
+        if upgrade:
+            upgrade(project, version, events[-1]["cursor"], store)
+            return
         csv.write_text(changed.replace("130000", "140000"))
         version = snapshot()
         assert price("2") == "140000" and "140000" in run("query", "local", "SELECT price FROM listing WHERE listing_id='2'")

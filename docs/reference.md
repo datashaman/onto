@@ -1,5 +1,28 @@
 # Onto reference
 
+## Compatibility for v1
+
+These are proposed guarantees for v1.x. Onto is still pre-1.0.
+See the [current verification report](release-0.29.0.md) for tested versions.
+
+| Interface | Compatibility commitment |
+|---|---|
+| Projects | Existing valid ontology and test files retain key types, grant and denial semantics, identifier justifications and action rules. |
+| CLI | Preserve documented commands, flags, exit codes, stdout and stderr roles, JSON fields, types and nullability. Preserve text keys including leading zeros, large integer keys and cursor semantics. |
+| MCP | Preserve supported transports, tool names, required inputs, response shapes, purpose and tenant boundaries, confirmations and retry behavior. |
+| Stored data | Within the documented upgrade window preserve edits, audit history, recorded versions, reconciliation decisions, approvals and retry bindings. Issued IDs still resolve in their original scope. |
+
+Accept additional optional response fields. Treat IDs and cursors as opaque.
+Avoid parsing help text or depending on internal tables or experimental
+client APIs. New required inputs, changed meanings, wider default access
+and lost history are breaking changes. Document deprecations and migrations
+before major-version removals. Security fixes may immediately narrow unsafe
+access with a documented impact and a regression test.
+
+Stop all writers before migration. Mixed-version writers and downgrading
+in place are unsupported. Restore a matching [backup](usage.md#back-up-and-restore)
+with the original binary and reconcile later writes separately.
+
 ## CLI reference
 
 Run `onto` for commands grouped by task. Use `onto --help` or

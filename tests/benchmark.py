@@ -8,6 +8,7 @@ import json
 import math
 from pathlib import Path
 import platform
+from statistics import median
 import ssl
 import subprocess
 import sys
@@ -41,7 +42,7 @@ def table(sid, sql):
     return [[v.strip() for v in line.split("|")[1:-1]] for line in text.splitlines() if line.startswith("|")][1:]
 
 
-def exercise(report, smoke):
+def exercise(report, smoke, mixed_seconds):
     sessions = []
     for _ in range(8):
         session, info = s.request("alice", full=True)
@@ -118,17 +119,80 @@ def exercise(report, smoke):
                             **percentiles,
                         )
                     )
+    if mixed_seconds:
+        start = time.monotonic()
+        batches = 0
+        with ThreadPoolExecutor(8) as pool:
+            while time.monotonic() - start < mixed_seconds:
+                jobs = [pool.submit(op, session) for op, session in
+                        zip((get, ordered, aggregate, reviewed) * 2, sessions)]
+                for job in jobs:
+                    job.result()
+                batches += 1
+        report["mixed"] = dict(seconds=time.monotonic() - start, operations=batches * 8)
     assert len(set(proposals)) == len(proposals) == int(s.sql("SELECT count(*) FROM onto_approvals", "log"))
     assert s.sql("SELECT count(*) FROM onto_edits", "log") == "1"
     get(sid)
 
 
+def compare(before, after):
+    """Reject incomparable runs before applying the release thresholds."""
+    for field in ("platform", "cpu", "postgres", "seed", "normalized_policy_sha256", "budgets"):
+        if not before.get(field) or before[field] != after.get(field):
+            raise ValueError(f"missing or mismatched {field}")
+    expected = {(op, n, i) for op in ("get", "ordered", "aggregate", "reviewed")
+                for n in (1, 8) for i in range(1, 4)}
+
+    def index(report):
+        if report["smoke"] or report["rows_per_tenant"] != 10000 or not report["binary_sha256"]:
+            raise ValueError("expected a full release report")
+        if report["platform"].startswith("Linux") and not report.get("peak_rss_kib", 0) > 0:
+            raise ValueError("missing Linux peak memory")
+        rows = {}
+        for row in report["runs"]:
+            key = row["workload"], row["concurrency"], row["run"]
+            samples = row["samples_ms"]
+            rates = [row[k] for k in ("p50_ms", "p95_ms", "p99_ms", "success_per_second")]
+            if (key in rows or row["errors"] != {} or len(samples) != 200
+                    or not all(type(x) in (int, float) and math.isfinite(x) and x > 0 for x in samples + rates)
+                    or rates[:3] != [sorted(samples)[i] for i in (99, 189, 197)]):
+                raise ValueError(f"invalid measurement {key}")
+            rows[key] = row
+        if rows.keys() != expected:
+            raise ValueError("expected three runs per workload at concurrency 1 and 8")
+        return rows
+
+    old, new = index(before), index(after)
+    results = []
+    for op, n in sorted({k[:2] for k in expected}):
+        def med(rows, field):
+            return median(rows[op, n, i][field] for i in range(1, 4))
+        latency = med(new, "p95_ms") / med(old, "p95_ms")
+        throughput = med(new, "success_per_second") / med(old, "success_per_second")
+        results.append(dict(workload=op, concurrency=n, p95_ratio=latency, throughput_ratio=throughput,
+                            investigate=latency > 1.20 or throughput < 0.85))
+    return results
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--binary", type=Path, required=True)
-    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--binary", type=Path)
+    parser.add_argument("--output", type=Path)
     parser.add_argument("--smoke", action="store_true")
+    parser.add_argument("--mixed-seconds", type=int, default=0)
+    parser.add_argument("--compare", nargs=2, type=Path, metavar=("BASELINE", "CANDIDATE"))
     args = parser.parse_args()
+    if args.compare:
+        if args.binary or args.output or args.smoke or args.mixed_seconds:
+            parser.error("use --compare alone")
+        try:
+            results = compare(*(json.loads(p.read_text()) for p in args.compare))
+        except (ValueError, TypeError, KeyError, OSError, AttributeError, OverflowError) as error:
+            parser.error(str(error))
+        print(json.dumps(results, indent=2))
+        return int(any(r["investigate"] for r in results))
+    if not args.binary or not args.output or args.mixed_seconds < 0:
+        parser.error("supply --binary, --output and a nonnegative duration")
     with args.binary.open("rb") as binary:
         digest = hashlib.file_digest(binary, "sha256").hexdigest()
     report = dict(
@@ -136,7 +200,7 @@ def main():
         rows_per_tenant=100 if args.smoke else 10000,
         seed="series-v1",
         platform=platform.platform(),
-        cpu=platform.processor(),
+        cpu=platform.processor() or platform.machine(),
         invocation=sys.argv,
         postgres=subprocess.check_output(["postgres", "--version"], text=True).strip(),
         binary_sha256=digest,
@@ -145,8 +209,12 @@ def main():
     with tempfile.TemporaryDirectory() as tmp, s.fixture(args.binary, tmp):
         report["normalized_policy_sha256"] = prepare(report["rows_per_tenant"])
         try:
+            report["budgets"] = {"ONTO_MAX_IN_FLIGHT": "8", "ONTO_QUERY_TIMEOUT_MS": "15000",
+                                 "ONTO_QUERY_MEMORY_MIB": "256", "ONTO_MAX_RESULT_ROWS": "1000",
+                                 "ONTO_MAX_RESULT_BYTES": "1048576"}
+            s.env.update(report["budgets"])
             s.start()
-            exercise(report, args.smoke)
+            exercise(report, args.smoke, args.mixed_seconds)
             status = Path(f"/proc/{s.process.pid}/status")
             if status.exists():
                 report["peak_rss_kib"] = int(status.read_text().split("VmHWM:")[1].split()[0])
@@ -160,4 +228,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

@@ -69,8 +69,10 @@ GitHub Actions runs three workflows. Only Release can publish.
 | [Release](../.github/workflows/release.yml) | Version tags | Reuses verified Build artifacts, publishes GitHub assets and updates Homebrew. |
 
 1. Merge the version change in `Cargo.toml` and `Cargo.lock` into `main`.
-2. Wait for a green **CI** run including both **Build** jobs for that commit. Push an
-   annotated stable tag matching the package version, for example
+2. Wait for a green **CI** run including both **Build** jobs for that commit. Complete the
+   [pre-tag checks](validation.md#release-hardening) against those artifacts.
+   If a required check fails or is unverified, stop before publication.
+   Push an annotated stable tag matching the package version, for example
    `git tag -a v0.6.0 <commit> -m "Onto v0.6.0"` followed by `git push origin v0.6.0`.
    **Pushing the tag publishes publicly and updates Homebrew.**
 3. Check the GitHub release and the `homebrew` job. The workflow verifies both

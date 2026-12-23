@@ -29,7 +29,7 @@ The next release verifies upgrades, agent workflows, installation and performanc
 | [v0.26.0 · Data quality rules and anomaly detection](data-quality.md) | Released | Check values and relationships, detect unusual changes against an approved baseline and surface permission-aware warnings. |
 | [v0.27.0 · Cross-source record reconciliation](cross-source-reconciliation.md) | Released | Confirm identities across sources, resolve field conflicts and query unified records with provenance. |
 | [v0.28.0 · First-run usability](first-run-usability.md) | Released | Set up local files interactively, find command examples and recover from empty Explorer results. |
-| [v0.29.0 · Release hardening](release-hardening.md) | Proposed | Verify agent workflows, upgrades and performance against published checks. |
+| [v0.29.0 · Release hardening](release-hardening.md) | In progress | Verify agent workflows, upgrades and performance against published checks. |
 | v1.0.0 · Stable release | Proposed | Rely on documented compatibility guarantees for projects, commands, MCP tools and stored decisions. |
 
 ## Who chooses Onto and why

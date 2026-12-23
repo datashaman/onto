@@ -89,6 +89,14 @@ For scripts, `onto init ./data` creates a project with all reads denied.
 Run `onto init --help` for examples, or see [guided setup](docs/usage.md#guided-setup)
 for spreadsheets and databases and [REST collections](docs/usage.md#read-rest-collections) for APIs.
 
+## Upgrading
+
+Stop writers and [back up the project](docs/usage.md#back-up-and-restore)
+before upgrading. Test the new binary on a disposable copy. Check
+[client coverage](docs/compatibility.md) and the
+[proposed compatibility guarantees](docs/reference.md#compatibility-for-v1)
+before relying on a particular workflow.
+
 ## Documentation
 
 | Goal | Guide |

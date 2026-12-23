@@ -12,8 +12,10 @@ jobs:
         include:
           - runner: macos-15
             platform: macos-arm64
+            baseline: ca2fdf569f51b83c1cbaa84179db274305b3308c327e296ea447cdec43aadd83
           - runner: ubuntu-24.04
             platform: linux-x86_64
+            baseline: db439e245fd9d1a0b11383f067130a8151f34eec58eda0de5661f9d374a89e9f
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v7
@@ -42,6 +44,31 @@ jobs:
         run: |
           tar -czf onto-${{ matrix.platform }}.tar.gz -C target/release onto
           shasum -a 256 onto-${{ matrix.platform }}.tar.gz > onto-${{ matrix.platform }}.tar.gz.sha256
+      - name: Check clean install and upgrade from v0.28.0
+        env:
+          ARCHIVE: onto-${{ matrix.platform }}.tar.gz
+          BASELINE_SHA: ${{ matrix.baseline }}
+        run: |
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
+          mkdir "$tmp/old" "$tmp/new" "$tmp/home"
+          shasum -a 256 -c "$ARCHIVE.sha256"
+          tar -xzf "$ARCHIVE" -C "$tmp/new"
+          curl -fsSL --retry 3 "https://github.com/datashaman/onto/releases/download/v0.28.0/$ARCHIVE" -o "$tmp/base.tgz"
+          echo "$BASELINE_SHA  $tmp/base.tgz" | shasum -a 256 -c -
+          tar -xzf "$tmp/base.tgz" -C "$tmp/old"
+          export HOME="$tmp/home"
+          unset ONTO_DIR DATABASE_URL
+          (cd "$tmp/home" && "$tmp/new/onto" --help && "$tmp/new/onto" init --help && "$tmp/new/onto" demo)
+          python3 -B tests/guided.py "$tmp/new/onto"
+          if [ "$RUNNER_OS" = Linux ]; then
+            PATH="$(pg_config --bindir):$PATH"
+            export PATH
+            python3 -B tests/upgrade.py "$tmp/old/onto" "$tmp/new/onto" --postgres
+            python3 -B tests/shared.py "$tmp/old/onto" --upgrade-to "$tmp/new/onto"
+          else
+            python3 -B tests/upgrade.py "$tmp/old/onto" "$tmp/new/onto"
+          fi
       - uses: actions/upload-artifact@v7
         with:
           name: onto-${{ matrix.platform }}

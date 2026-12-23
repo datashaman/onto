@@ -145,6 +145,25 @@ with tempfile.TemporaryDirectory() as tmp:
         decide("reject", "C2", source="Contacts", key="S6")
         assert review("scan")["anchors"][1]["state"] == "proposed"
         decide("confirm", "C2", members={"Contacts": "S5"})
+    if "--upgrade-to" in sys.argv:
+        def evidence():
+            history = cli("reconcile", "steward", "Customer", "--history", customer, "--json")
+            rejected = cli("reconcile", "steward", "Customer", "--history-pair", "C2", "Contacts", "S6", "--json")
+            assert json.loads(rejected)["history"]
+            with serve(binary, Path.cwd(), "steward", **options) as (endpoint, credential, _, _):
+                global url, token, sid
+                url, token = endpoint, credential
+                sid = session()
+                field = tool("reconcile_provenance", view="Customer", id=customer, field="email")
+                assert field["state"] == "chosen"
+            return json.loads(history), json.loads(rejected), field
+        before = evidence()
+        binary = Path(sys.argv[sys.argv.index("--upgrade-to") + 1])
+        assert evidence() == before
+        config.write_text(yaml.replace("Customer.id, Customer.name", "Customer.id"))
+        assert "denied" in cli("explain", "support", "Customer.name")
+        assert json.loads(cli("get", "support", "Customer", customer)) == {"id": customer}
+        config.write_text(yaml)
     contacts.write_text("id,name,email,phone\n"+"\n".join(reversed(original[contacts].decode().splitlines()[1:]))+"\n")
     assert json.loads(cli("get", "steward", "Customer", customer))["balance"] == 120
     contacts.write_bytes(original[contacts])

@@ -1,8 +1,11 @@
 """Optional smoke checks against installed clients. No model requests or persistent registrations."""
 
+from contextlib import closing
+from http.client import HTTPConnection
 import json
 import os
 from pathlib import Path
+from urllib.parse import urlsplit
 import signal
 import shlex
 from local import serve
@@ -44,10 +47,10 @@ env = {{ ONTO_DIR = {json.dumps(str(d))} }}
         print('{"method":"initialized"}', file=p.stdin, flush=True)
         tid = rpc("thread/start", ephemeral=True, cwd=str(d))["thread"]["id"]
         server = rpc("mcpServerStatus/list", threadId=tid, serverName="onto")["data"][0]
-        if reconnect and local_config:
+        if reconnect and not http:
             row = json.loads(tool("get", object="Item", key="1")["content"][0]["text"])
             assert row["amount"] == "250" and "secret" not in row
-            print("Codex local reconnect and persisted edit passed")
+            print("Codex reconnect and persisted edit passed")
             return
         if reconnect:
             row = json.loads(tool("get", object="Order", key="42")["content"][0]["text"])
@@ -63,7 +66,23 @@ env = {{ ONTO_DIR = {json.dumps(str(d))} }}
             assert tool("get", object="Item", key="missing")["isError"]
             assert "confirm_Fix" in server["tools"] and "preview_Hidden" not in server["tools"]
             preview = tool("preview_Fix", key="1", amount="250", reason="test")
-            assert json.loads(preview["content"][0]["text"])["status"] == "ready"
+
+            def history():
+                return json.loads(subprocess.check_output([binary, "history", "Item", "1"], cwd=d, env=env))
+
+            def confirm(draft):
+                proposal = json.loads(draft["content"][0]["text"])
+                assert proposal["status"] == "ready"
+                result = tool("confirm_Fix", preview_id=proposal["preview_id"])
+                return json.loads(result["content"][0]["text"])["status"]
+
+            assert not history()
+            assert confirm(preview) == "recorded"
+            assert confirm(preview) == "unavailable" and len(history()) == 1
+            stale = tool("preview_Fix", key="1", amount="300", reason="stale")
+            assert not tool("act_Fix", key="1", amount="200", reason="competing")["isError"]
+            assert confirm(stale) == "conflict" and len(history()) == 2
+            print("Codex confirmation, replay and competing edit passed")
         try:
             denied = tool("act_Hidden", key="1", amount="300" if local_config else 300, reason="test")
         except AssertionError as error:
@@ -72,8 +91,8 @@ env = {{ ONTO_DIR = {json.dumps(str(d))} }}
             assert denied["isError"]
         assert tool("act_Fix", key="1", amount="0" if local_config else 0, reason="test")["isError"]
         assert not tool("act_Fix", key="1", amount="250" if local_config else 250, reason="test")["isError"]
-        history = json.loads(subprocess.check_output([binary, "history", "Item", "1"], cwd=d, env=env))
-        assert len(history) == 1 and history[0]["after"]["amount"] == ("250" if local_config else 250)
+        edits = json.loads(subprocess.check_output([binary, "history", "Item", "1"], cwd=d, env=env))
+        assert len(edits) == (3 if local_config else 1) and edits[-1]["after"]["amount"] == ("250" if local_config else 250)
         print("Codex discovery, read, denial, rule and persisted edit passed")
     finally:
         p.terminate()
@@ -145,6 +164,11 @@ actions:
         signal.alarm(60)
         for reconnect in (False, True):
             with serve(binary, d, "staff") as (url, token, output, _):
+                if reconnect:
+                    with closing(HTTPConnection(urlsplit(url).netloc, timeout=5)) as conn:
+                        conn.request("POST", "/mcp", "{}", {"Authorization": "Bearer " + env["ONTO_LOCAL_TOKEN"],
+                                                            "Content-Type": "application/json"})
+                        assert conn.getresponse().status == 401
                 env["ONTO_LOCAL_TOKEN"] = token
                 if client == "codex":
                     block = "[mcp_servers.onto]" + output.split("[mcp_servers.onto]")[1].split("\n\n")[0]
@@ -207,6 +231,7 @@ actions:
         signal.signal(signal.SIGALRM, signal.default_int_handler)
         signal.alarm(60)
         codex(d, env)
+        codex(d, env, reconnect=True)
     else:
         subprocess.run(["claude", "mcp", "add", "onto", "--", binary, "mcp", "staff"], cwd=d, env=env, check=True)
         status = subprocess.check_output(["claude", "mcp", "get", "onto"], cwd=d, env=env, text=True, timeout=30)

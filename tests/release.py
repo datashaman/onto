@@ -170,6 +170,28 @@ def mcp(purpose, **settings):
             assert rpc("tools/call", dict(name="act_CorrectPrice", arguments=args), 4)["isError"]
 
 
+def contract():
+    Path("codes.csv").write_text("id,name,secret\n001,Ana,hidden\n")
+    Path("numbers.json").write_text('{"id":9007199254740993,"name":"Ion","secret":"hidden"}\n')
+    Path("ontology.yaml").write_text("""objects:
+  Code: {source: codes.csv, key: id, properties: {id: {}, name: {}, secret: {}}}
+  Number: {source: numbers.json, key: id, properties: {id: {}, name: {}, secret: {}}}
+purposes:
+  local: {reads: [Code.id, Code.name, Number.id, Number.name]}
+actions: {}
+""")
+    Path("onto.tests.yaml").write_text("cases: [{purpose: local, read: Code.secret, expect: allowed}]")
+    failed = subprocess.run([BINARY, "test"], env=ENV, capture_output=True, timeout=10)
+    assert failed.returncode == 1 and b"actual denied" in failed.stdout and b"failed" in failed.stderr
+    with session("local") as rpc:
+        for obj, key, name in [("Code", "001", "Ana"), ("Number", 9007199254740993, "Ion")]:
+            expected = {"id": key, "name": name}
+            assert json.loads(run("get", "local", obj, str(key))) == expected
+            args = dict(name="get", arguments=dict(object=obj, key=str(key)))
+            result = rpc("tools/call", args, 2 if obj == "Code" else 3)
+            assert not result["isError"] and json.loads(result["content"][0]["text"]) == expected
+
+
 def freshness():
     spec = (ROOT / "docs/specs/source-freshness.md").read_text()
     yaml = spec.split("```yaml\n")[1].split("```")[0]
@@ -620,7 +642,12 @@ def postgres():
         subprocess.run(["pg_ctl", "-D", "pg", "stop"], check=True)
 
 
-for scenario in [offline, freshness, google_auth, http_sources, interactive, discovery, correction, temporal, spreadsheets] + ([postgres] if "--postgres" in sys.argv else []):
+scenarios = [contract, correction]
+if "--contract" not in sys.argv:
+    scenarios += [offline, freshness, google_auth, http_sources, interactive, discovery, temporal, spreadsheets]
+if "--postgres" in sys.argv:
+    scenarios.append(postgres)
+for scenario in scenarios:
     with tempfile.TemporaryDirectory() as tmp:
         os.chdir(tmp)
         try:
