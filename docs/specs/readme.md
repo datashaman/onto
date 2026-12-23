@@ -8,7 +8,7 @@ The first release succeeds when a developer can **see a permitted correction and
 
 ## Roadmap
 
-For v1.0.0, operators should be able to upgrade from v0.29.0 without rewriting projects, changing agent permissions or losing recorded decisions.
+The next release targets dashboards that repeatedly scan millions of rows to answer the same questions.
 
 | Version | Status | What users can do |
 |---|---|---|
@@ -30,7 +30,8 @@ For v1.0.0, operators should be able to upgrade from v0.29.0 without rewriting p
 | [v0.27.0 · Cross-source record reconciliation](cross-source-reconciliation.md) | Released | Confirm identities across sources, resolve field conflicts and query unified records with provenance. |
 | [v0.28.0 · First-run usability](first-run-usability.md) | Released | Set up local files interactively, find command examples and recover from empty Explorer results. |
 | [v0.29.0 · Release hardening](release-hardening.md) | Released | Run upgrade rehearsals, client checks and performance comparisons. |
-| [v1.0.0 · Stable release](stable-release.md) | In progress | Rely on documented compatibility guarantees for projects, commands, MCP tools and stored decisions. |
+| [v1.0.0 · Stable release](stable-release.md) | Released | Rely on documented compatibility guarantees for projects, commands, MCP tools and stored decisions. |
+| [v1.1.0 · Materialized aggregates](materialized-aggregates.md) | Proposed | Refresh tenant-scoped PostgreSQL summaries and check how current the published results are. |
 
 ## Who chooses Onto and why
 
