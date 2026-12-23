@@ -429,7 +429,7 @@ impl Service {
             let success = |result: Value| reply(Status::OK, json!({"jsonrpc":"2.0","id":id,"result":result}));
             let name = params["name"].as_str().unwrap_or_default();
             let read = method == "tools/list" || (method == "tools/call"
-                && (matches!(name, "query" | "get" | "describe" | "reconcile_provenance" | "incoming" | "timeline" | "changes" | "impact" | "get_at" | "undo_preview" | "conflicts" | "reconcile_preview" | "cancel_preview") || name.starts_with("preview_")));
+                && (matches!(name, "query" | "query_fresh" | "get" | "describe" | "reconcile_provenance" | "incoming" | "timeline" | "changes" | "impact" | "get_at" | "undo_preview" | "conflicts" | "reconcile_preview" | "cancel_preview") || name.starts_with("preview_")));
             let dispatch = async {
                 match method {
                     "initialize" => {
@@ -486,7 +486,7 @@ impl Service {
                         operation = name.to_owned();
                         trace.operation = match name {
                             "approval_status" => "status",
-                            "query" => "query",
+                            "query" | "query_fresh" => "query",
                             "get" | "reconcile_provenance" | "incoming" | "timeline" | "get_at" | "changes" | "impact" | "conflicts" => "get",
                             "undo_preview" | "reconcile_preview" | "cancel_preview" => "preview",
                             "reconcile_confirm" => "action",
@@ -595,7 +595,10 @@ impl Service {
                         }
                         recorded = result.is_ok() && name != "describe";
                         tool_error = result.is_err();
-                        let text = result.unwrap_or_else(|_| "operation unavailable".to_owned());
+                        let text = result.unwrap_or_else(|e| match e.downcast_ref::<materialize::CoverageError>() {
+                            Some(problem) => problem.to_string(),
+                            None => "operation unavailable".to_owned(),
+                        });
                         let mut data = json!({"isError":tool_error,"content":[{"type":"text","text":text}]});
                         if let Some(scope) = editable && !tool_error {
                             let version = match version {

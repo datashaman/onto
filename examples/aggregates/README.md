@@ -85,6 +85,110 @@ months. Keep full history for rolling windows and lifetime counts. Check
 `EXPLAIN (ANALYZE, BUFFERS)` on representative data. A date index or
 partitioning may help if the source scan still dominates.
 
+## Require fresh coverage in one read
+
+A shared dashboard can call `query_fresh` with the following MCP arguments.
+Use the [full dashboard SQL](dashboard.sql) for the chart. The simpler
+query below counts runs for the selected dates.
+
+```json
+{
+  "object": "daily",
+  "from_month": "2025-11",
+  "through_month": "2026-11",
+  "sql": "SELECT sum(total_runs) AS runs FROM daily WHERE venture_id = 11 AND feed_channel = 'rss' AND day BETWEEN DATE '2026-11-15' AND DATE '2026-11-30'",
+  "format": "json"
+}
+```
+
+This returns seven runs for the north example. Declare every required
+month, including months without activity. PostgreSQL checks the ledger
+and reads the rows in one snapshot. Only the named summary and the
+inclusive month range are available to SQL. Existing grants, masking,
+identifier justification and result limits apply. Missing, incompatible,
+failed, future-dated or expired coverage prevents a result, even for
+`LIMIT 0`. Check MCP `isError`. If this tool is missing or fails, stop
+or use an independently authorized source. Never silently retry through
+`query`, which permits older results.
+
+Each month has its own source snapshot. A successful read guarantees
+coverage within `max_age`. Changes committed since the last check may
+still be pending.
+
+## Refresh changed brands only
+
+Stay with monthly publication unless **every** source writer records
+all affected brands and months transactionally. Use a fresh example
+database, apply [setup.sql](setup.sql) and then
+[incremental.sql](incremental.sql) before publishing. Add this block
+under `objects.daily.materialize` in the example policy.
+
+```yaml
+incremental:
+  dimension: venture_id
+  outbox: reporting.daily_changes
+```
+
+Use one dedicated, logged, non-inherited table per summary. The selected
+dimension must be a declared grouping column with the same type and
+collation as its nullable outbox counterpart. Keep only the generated
+ID unique so source writers never compete for one pending brand key.
+Grant source writers INSERT only on the event columns, and grant the
+publisher SELECT and DELETE. Never give the MCP service publisher
+credentials. Onto installs no triggers. The sample view starts from feeds
+and uses the runs primary key to rank days within each selected feed.
+
+Enable tracking **before** backfill. Run the existing refresh loop for all
+registered months. The first refresh builds the entire month. Here is a
+single correction on the disposable fixture with a known, fixed mapping.
+
+```sql
+BEGIN;
+UPDATE reporting.runs SET success_runs = 7
+WHERE scope = 'north' AND feed_id = 1 AND day = DATE '2026-11-20';
+INSERT INTO reporting.daily_changes (tenant, month, venture_id)
+VALUES ('north', DATE '2026-11-01', 11);
+COMMIT;
+```
+
+```sh
+onto refresh daily --tenant north --month 2026-11
+onto status --json --check
+onto refresh daily --tenant north --month 2026-11 --full
+```
+
+An incremental refresh recomputes the entire affected brand-month,
+including vanished groups. Record both sides of moves, old keys on deletes
+and all affected historical months on mapping changes. Serialize conflicting
+mapping and run changes, or append a null brand for every possibly affected
+tenant-month to force full rebuilds. If tracking was bypassed, stop jobs,
+restore tracking and reconcile **every** affected slice with `--full`
+before relying on fresh coverage. An idle queue cannot detect missed writes.
+
+Only captured event IDs are deleted in the publication transaction.
+Rollback retains them. New or delayed commits remain for the next run.
+The CLI reports mode, reason, events and distinct keys. A failed attempt,
+full marker or change to all published brands forces a full retry.
+A successful idle check advances coverage and preserves publication time.
+Schedule periodic full checks, compare with the raw query and monitor
+`pending.events`, `pending.oldest_age_seconds`, vacuum activity and disk
+usage. A null `pending` means the operator could not inspect the queue.
+Never expire pending work by age. Keep the previous monthly target
+current until the new policy and backfill are verified.
+
+To measure the cost locally, run the following on an isolated development
+machine with space for 10 million synthetic records.
+
+```sh
+python3 -B tests/dashboard_benchmark.py target/debug/onto
+```
+
+The benchmark uses an unlogged synthetic runs table, four source writers
+for non-idle cases and one or four authenticated readers. It compares
+tracked refreshes with `--full` on the same view, then checks all rows
+after draining and vacuuming. Timings include client startup. Use a
+production-like staging database to assess durable write costs.
+
 ## Operate and recover
 
 Schedule refreshes outside Onto. Set `max_age` to cover the slowest required
@@ -96,13 +200,10 @@ slice. The publisher serializes writes per target, waits up to five seconds
 for locks and allows two minutes per statement. Retry the same command after
 an interruption. Unchanged groups keep their IDs.
 
-Before querying, check that every required month appears in MCP
-`describe` under `objects.daily.publication.registered` (sorted `YYYY-MM`
-strings for the caller's tenant). Require `state` to be `fresh` for a
-current dashboard. Treat absent metadata as unverified. An empty `missing`
-list only confirms that registered months have been published. Onto cannot
-infer intended coverage from arbitrary SQL. Missing or incompatible coverage blocks
-reads. A failed or stale refresh leaves the last complete result readable.
+Use `describe` for diagnostics. Its `publication.registered` list includes
+all registered months in the tenant. An empty `missing` list only confirms
+those months have been published. Use `query_fresh` for a checked read.
+A failed or stale refresh leaves the last complete result readable.
 Check `onto status --check` before using it. Failed attempts can only be
 recorded when the metadata store is writable. Monitor job exits separately.
 

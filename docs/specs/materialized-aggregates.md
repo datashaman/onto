@@ -9,12 +9,11 @@ result was last refreshed.
 
 ## 1. Why this release
 
-In the synthetic CDE Platform Dashboard trial an external summary reduced
+In a synthetic dashboard trial, an external summary reduced
 10 million daily records to 10,000 rows. The median single-client Onto read
 fell from 4.835 s to 16.3 ms. Four concurrent raw reads exhausted the 4 GiB
 pool. All 40 summary reads completed at a median of 32.4 ms. These are
-local observations on PostgreSQL 18.6 with mock OAuth. Production latency
-and comparisons with Foundry remain unknown.
+local observations on PostgreSQL 18.6 with mock OAuth. Production latency remains unknown.
 
 The trial also exposed two correctness failures. Truncating the live table
 blocked reads and produced empty results. Overlapping monthly replacements
@@ -88,7 +87,7 @@ measure types. The target adds a generated, stable single-column object key
 and a unique constraint on scope, day and every dimension. Preserve IDs
 when measures change. Never reuse a deleted ID for a different group.
 
-For the CDE example, join runs to a single feed on **tenant and feed ID**.
+In the dashboard example, join runs to a single feed on **tenant and feed ID**.
 Require a unique feed mapping. Use the same join and missing-feed semantics
 as the raw reference query. Include only the following measures.
 
@@ -102,7 +101,7 @@ as the raw reference query. Include only the following measures.
   that month. Count a feed again in a new month.
 
 Provide a reference query and a dashboard query in the example. Preserve
-the two windows used by CDE. Filter by tenant, permitted brands and channel
+the two date windows. Filter by tenant, permitted brands and channel
 first. An empty permitted brand list yields no rows. Group by calendar
 month and client type from the start of the end month minus twelve months
 through the selected end date, inclusive. Apply the selected start date
@@ -207,7 +206,7 @@ purpose grants, private tenant predicates and identifier checks on reads.
 A summary is a separate disclosure decision. Aggregation cannot reconstruct
 a subject filter that was discarded. Reject unsupported subject-scoped
 summaries and actions targeting a materialized object. Test overlapping keys
-and differently authorized users. Leave Laravel authorization and business
+and differently authorized users. Keep brand authorization and business
 writes in the application. Do not add an MCP refresh tool or result cache.
 
 Record last successful publication time in UTC, input definition revision,

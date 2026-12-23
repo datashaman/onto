@@ -66,6 +66,17 @@ impl OntoMcp {
         Ok(out)
     }
 
+    fn readable_summary(&self, name: &str, reason: &str) -> Result<bool> {
+        if let Store::Shared(_) = &self.pool
+            && let Some(ob) = self.o.objects.get(name)
+            && ob.materialize.is_some() {
+            for field in ob.properties.keys() {
+                if self.can("read", uid("Field", &format!("{name}.{field}"))?, reason)? { return Ok(true); }
+            }
+        }
+        Ok(false)
+    }
+
     pub async fn tools(&self) -> Result<Vec<Tool>> {
         // Hints for clients deciding what needs approval; enforcement stays in Cedar and the rules.
         let read_only = ToolAnnotations::new().read_only(true).open_world(false);
@@ -107,6 +118,20 @@ impl OntoMcp {
             )
             .annotate(read_only.clone()),
         ];
+        for name in self.o.objects.keys() {
+            if self.readable_summary(name, "any reason")? {
+                tools.push(Tool::new("query_fresh", "Query one fresh published summary over an inclusive range of calendar months.", schema(json!({
+                    "type":"object", "additionalProperties":false,
+                    "properties":{
+                        "object":{"type":"string"}, "sql":{"type":"string"},
+                        "from_month":{"type":"string"}, "through_month":{"type":"string"},
+                        "format":{"type":"string","enum":["table","json"]}, "justification":{"type":"string"}
+                    },
+                    "required":["object","sql","from_month","through_month"]
+                }))).annotate(read_only.clone()));
+                break;
+            }
+        }
         if self.local_http {
             tools.push(Tool::new("incoming", "List records linking to a target key through a declared source link. Pass next as offset for another page.",
                 schema(json!({"type":"object","additionalProperties":false,"properties":{
@@ -373,8 +398,15 @@ impl OntoMcp {
                 let out = get(&self.o, &self.pool, &self.user, &self.purpose, text("justification"), text("object"), text("key")).await?;
                 Ok(serde_json::to_string_pretty(&out)?)
             }
-            "query" => {
-                let out = query(&self.o, &self.pool, &self.user, &self.purpose, text("justification"), text("sql")).await?;
+            "query" | "query_fresh" => {
+                let range = if name == "query_fresh" {
+                    if !self.readable_summary(text("object"), text("justification").trim())?
+                        || args.contains_key("format") && !matches!(text("format"),"table"|"json") {
+                        return Err("invalid summary request".into());
+                    }
+                    Some(materialize::Range::new(text("object"), text("from_month"), text("through_month"))?)
+                } else { None };
+                let out = query_for(&self.o, &self.pool, &self.user, &self.purpose, text("justification"), text("sql"), range.as_ref()).await?;
                 if text("format") == "json" {
                     return Ok(String::from_utf8(json_rows(&out)?)?);
                 }

@@ -1,5 +1,6 @@
 //! The operator publishes a complete tenant-month. Readers only inspect committed coverage.
 use super::*;
+mod tracking;
 use sqlx::{AssertSqlSafe, Connection, PgConnection, Row};
 use std::collections::BTreeSet;
 
@@ -7,7 +8,8 @@ use std::collections::BTreeSet;
 #[serde(deny_unknown_fields)]
 pub struct Rule {
     input: String,
-    date: String,
+    pub date: String,
+    incremental: Option<Tracking>,
     dimensions: Vec<String>,
     #[serde(deserialize_with = "status::duration")]
     max_age: chrono::TimeDelta,
@@ -21,11 +23,65 @@ pub struct Rule {
     binding: String,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Tracking {
+    dimension: String,
+    outbox: String,
+}
+
+#[derive(Debug)]
+pub struct CoverageError(&'static str);
+impl std::fmt::Display for CoverageError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0)
+    }
+}
+impl Error for CoverageError {}
+
+pub struct Range {
+    pub object: String,
+    pub start: String,
+    pub end: String,
+}
+
+fn month_start(period: &str) -> Result<String> {
+    let date = format!("{period}-01");
+    if period.len() != 7
+        || !period.bytes().enumerate().all(|(i, b)| {
+            if i == 4 {
+                b == b'-'
+            } else {
+                b.is_ascii_digit()
+            }
+        })
+        || period.starts_with("0000")
+        || chrono::NaiveDate::parse_from_str(&date, "%Y-%m-%d").is_err()
+    {
+        return Err("invalid month".into());
+    }
+    Ok(date)
+}
+
+impl Range {
+    pub fn new(name: &str, from: &str, through: &str) -> Result<Self> {
+        if from > through {
+            return Err("reversed range".into());
+        }
+        Ok(Self {
+            object: name.to_owned(),
+            start: month_start(from)?,
+            end: month_start(through)?,
+        })
+    }
+}
+
 fn quote(s: &str) -> String {
     format!("\"{s}\"")
 }
 
 pub fn validate(o: &mut Ontology) -> Result<()> {
+    let mut outboxes = BTreeSet::new();
     for (name, ob) in &mut o.objects {
         let Some(r) = &mut ob.materialize else {
             continue;
@@ -72,6 +128,26 @@ pub fn validate(o: &mut Ontology) -> Result<()> {
             ob.properties.keys().collect::<Vec<_>>(),
         ))?;
         r.input = format!("{}.{}", quote(ns), quote(view));
+        if let Some(t) = &mut r.incremental {
+            let (ns, table) = t.outbox.split_once('.').ok_or("expected schema.outbox")?;
+            if !r.dimensions.contains(&t.dimension)
+                || matches!(
+                    t.dimension.as_str(),
+                    "tenant" | "month" | "created_at" | "id"
+                )
+                || [ns, table].iter().any(|x| !plain(x) || x.len() > 63)
+            {
+                return Err("invalid change tracking".into());
+            }
+            t.outbox = format!("{}.{}", quote(ns), quote(table));
+            if [r.input.as_str(), &r.ledger, &r.target].contains(&t.outbox.as_str())
+                || !outboxes.insert((r.alias.clone(), t.outbox.clone()))
+            {
+                return Err("dedicated outbox required".into());
+            }
+            r.binding
+                .push_str(&serde_json::to_string(&(&t.dimension, &t.outbox))?);
+        }
     }
     Ok(())
 }
@@ -145,6 +221,46 @@ impl Rule {
         )
     }
 
+    pub async fn check_range(
+        &self,
+        c: &mut PgConnection,
+        tenant: &str,
+        range: &Range,
+    ) -> Result<()> {
+        let revision = self.revision(c).await?;
+        // BEGIN can precede a publication visible to the first snapshot.
+        let sql = format!(
+            r#"
+        WITH ledger AS (SELECT * FROM {} WHERE tenant COLLATE "C"=$1),
+        required AS (SELECT m::date AS day FROM generate_series($2::text::timestamp,$3::text::timestamp,interval '1 month') m)
+        SELECT NOT EXISTS(SELECT FROM ledger WHERE revision<>$4)
+            AND count(*)=count(DISTINCT day)
+            AND bool_and(revision IS NOT NULL AND published_at IS NOT NULL AND covered_at IS NOT NULL AND failed IS NOT NULL),
+            bool_or(failed), bool_and(covered_at BETWEEN statement_timestamp()-$5*interval '1 second' AND statement_timestamp()
+                AND published_at<=statement_timestamp())
+        FROM required LEFT JOIN ledger ON month=day"#,
+            self.ledger
+        );
+        let row = sqlx::query(AssertSqlSafe(sql))
+            .bind(tenant)
+            .bind(&range.start)
+            .bind(&range.end)
+            .bind(revision)
+            .bind(self.max_age.num_seconds() as f64)
+            .fetch_one(c)
+            .await?;
+        if !row.try_get::<bool, _>(0)? {
+            return Err(CoverageError("incomplete coverage").into());
+        }
+        if row.try_get::<bool, _>(1)? {
+            return Err(CoverageError("failed publication").into());
+        }
+        if !row.try_get::<bool, _>(2)? {
+            return Err(CoverageError("stale coverage").into());
+        }
+        Ok(())
+    }
+
     pub async fn verify(&self, c: &mut PgConnection, tenant: &str) -> Result<()> {
         if self.report(c, tenant).await?["readable"] != true {
             return Err("incomplete coverage".into());
@@ -180,14 +296,44 @@ impl Rule {
         }
     }
 
+    async fn writer(&self) -> Result<PgConnection> {
+        let source = postgres::source_options(&self.alias, true)?;
+        let var = format!("{}_REFRESH_DATABASE_URL", self.alias.to_ascii_uppercase());
+        let writer =
+            postgres::secure_options(&std::env::var(&var).map_err(|_| format!("set {var}"))?)?;
+        if writer.get_username() == source.get_username()
+            || writer.get_host() != source.get_host()
+            || writer.get_port() != source.get_port()
+            || writer.get_socket() != source.get_socket()
+            || writer.get_database().is_none()
+            || writer.get_database() != source.get_database()
+        {
+            return Err("require separate publisher on the same database".into());
+        }
+        let mut db = PgConnection::connect_with(&writer)
+            .await
+            .map_err(|_| "cannot connect publisher")?;
+        sqlx::raw_sql(
+            "SET search_path=pg_catalog; SET row_security=off;
+             SET lock_timeout='5s'; SET statement_timeout='120s'",
+        )
+        .execute(&mut db)
+        .await
+        .map_err(|_| "cannot configure publisher")?;
+        Ok(db)
+    }
+
     async fn publish(
         &self,
         c: &mut PgConnection,
         ob: &Object,
         tenant: &str,
         month: &str,
-    ) -> Result<(u64, u64, u64, u64)> {
-        let mut tx = c.begin().await?;
+        full: bool,
+    ) -> Result<(u64, u64, u64, u64, String)> {
+        let mut tx = c
+            .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ")
+            .await?;
         let db = &mut *tx;
         let target = &self.target;
         let ledger = &self.ledger;
@@ -273,47 +419,92 @@ impl Rule {
             quote(scope),
             day_col = quote(&self.date)
         );
-        sqlx::query(AssertSqlSafe(format!(
-            "CREATE TEMP TABLE staged ON COMMIT DROP AS SELECT {columns} FROM {} WHERE {filter}",
-            self.input
-        )))
-        .bind(tenant)
-        .bind(month)
-        .execute(&mut *db)
-        .await?;
-        sqlx::query(AssertSqlSafe(format!(
-            "ALTER TABLE pg_temp.staged ADD PRIMARY KEY ({keys})"
-        )))
-        .execute(&mut *db)
-        .await?;
-        let records: i64 = sqlx::query_scalar("SELECT count(*) FROM pg_temp.staged")
-            .fetch_one(&mut *db)
+        let work = if let Some(t) = &self.incremental {
+            Some(t.capture(db, self, tenant, month, &filter, full).await?)
+        } else {
+            None
+        };
+        let mut restrict = String::new();
+        let mut details = String::new();
+        let mut checked = false;
+        if let (Some(t), Some(w)) = (&self.incremental, &work) {
+            details = format!(
+                " mode={} reason={} events={} keys={}",
+                w.mode, w.reason, w.events, w.keys
+            );
+            checked = w.mode == "checked";
+            if w.mode == "incremental" {
+                restrict = format!(
+                    " AND {} = ANY(ARRAY(SELECT DISTINCT k FROM pg_temp.captured))",
+                    quote(&t.dimension)
+                );
+            }
+        }
+        let (inserted, updated, removed) = if checked {
+            sqlx::query(AssertSqlSafe(format!(
+                "SELECT {columns} FROM {} LIMIT 0",
+                self.input
+            )))
+            .execute(&mut *db)
             .await?;
-        let updated = sqlx::query(AssertSqlSafe(format!(
-            "UPDATE {target} d SET {set} FROM pg_temp.staged s WHERE {join} AND ({changed})"
-        )))
-        .execute(&mut *db)
-        .await?
-        .rows_affected();
-        let inserted = sqlx::query(AssertSqlSafe(format!(
-            "INSERT INTO {target} ({columns}) SELECT {columns} FROM pg_temp.staged s
+            (0, 0, 0)
+        } else {
+            sqlx::query(AssertSqlSafe(format!(
+                "CREATE TEMP TABLE staged ON COMMIT DROP AS
+                 SELECT {columns} FROM {} WHERE {filter}{restrict}",
+                self.input
+            )))
+            .bind(tenant)
+            .bind(month)
+            .execute(&mut *db)
+            .await?;
+            sqlx::query(AssertSqlSafe(format!(
+                "ALTER TABLE pg_temp.staged ADD PRIMARY KEY ({keys})"
+            )))
+            .execute(&mut *db)
+            .await?;
+            let updated = sqlx::query(AssertSqlSafe(format!(
+                "UPDATE {target} d SET {set} FROM pg_temp.staged s WHERE {join} AND ({changed})"
+            )))
+            .execute(&mut *db)
+            .await?
+            .rows_affected();
+            let inserted = sqlx::query(AssertSqlSafe(format!(
+                "INSERT INTO {target} ({columns}) SELECT {columns} FROM pg_temp.staged s
              WHERE NOT EXISTS(SELECT FROM {target} d WHERE {join})"
-        )))
-        .execute(&mut *db)
-        .await?
-        .rows_affected();
-        let removed = sqlx::query(AssertSqlSafe(format!(
-            "DELETE FROM {target} d WHERE {filter}
+            )))
+            .execute(&mut *db)
+            .await?
+            .rows_affected();
+            let removed = sqlx::query(AssertSqlSafe(format!(
+                "DELETE FROM {target} d WHERE {filter}{restrict}
              AND NOT EXISTS(SELECT FROM pg_temp.staged s WHERE {join})"
+            )))
+            .bind(tenant)
+            .bind(month)
+            .execute(&mut *db)
+            .await?
+            .rows_affected();
+            (inserted, updated, removed)
+        };
+        if let (Some(t), Some(w)) = (&self.incremental, &work) {
+            t.consume(db, w).await?;
+        }
+        let records: i64 = sqlx::query_scalar(AssertSqlSafe(format!(
+            "SELECT count(*) FROM {target} WHERE {filter}"
         )))
         .bind(tenant)
         .bind(month)
-        .execute(&mut *db)
-        .await?
-        .rows_affected();
+        .fetch_one(&mut *db)
+        .await?;
+        let publication = if checked {
+            ""
+        } else {
+            "published_at=clock_timestamp(),"
+        };
         let n = sqlx::query(AssertSqlSafe(format!(
             "UPDATE {ledger} SET revision=$3,records=$4,attempted_at=transaction_timestamp(),
-             covered_at=transaction_timestamp(),published_at=clock_timestamp(),failed=false,
+             covered_at=transaction_timestamp(),{publication}failed=false,
              duration_ms=(extract(epoch FROM clock_timestamp()-transaction_timestamp())*1000)::bigint
              WHERE {slice}"
         )))
@@ -322,28 +513,20 @@ impl Rule {
             return Err("coverage changed".into());
         }
         tx.commit().await?;
-        Ok((records as u64, inserted, updated, removed))
+        Ok((records as u64, inserted, updated, removed, details))
     }
 }
 
 pub async fn run(args: &[&str]) -> Result<()> {
-    let [name, "--tenant", tenant, "--month", period] = args else {
-        return Err("usage: onto refresh OBJECT --tenant TENANT --month YYYY-MM".into());
+    let full = args.last() == Some(&"--full");
+    let [name, "--tenant", tenant, "--month", period] =
+        args.strip_suffix(&["--full"]).unwrap_or(args)
+    else {
+        return Err("usage: onto refresh OBJECT --tenant TENANT --month YYYY-MM [--full]".into());
     };
-    let month = format!("{period}-01");
-    if !plain(tenant)
-        || period.len() != 7
-        || !period.as_bytes().iter().enumerate().all(|(i, b)| {
-            if i == 4 {
-                *b == b'-'
-            } else {
-                b.is_ascii_digit()
-            }
-        })
-        || period.starts_with("0000")
-        || chrono::NaiveDate::parse_from_str(&month, "%Y-%m-%d").is_err()
-    {
-        return Err("invalid tenant or month".into());
+    let month = month_start(period)?;
+    if !plain(tenant) {
+        return Err("invalid tenant".into());
     }
     if let Some(dir) = std::env::var_os("ONTO_DIR") {
         std::env::set_current_dir(dir)?
@@ -364,35 +547,22 @@ pub async fn run(args: &[&str]) -> Result<()> {
     {
         return Err("unknown tenant".into());
     }
-    let source = postgres::source_options(&r.alias, true)?;
-    let var = format!("{}_REFRESH_DATABASE_URL", r.alias.to_ascii_uppercase());
-    let writer = postgres::secure_options(&std::env::var(&var).map_err(|_| format!("set {var}"))?)?;
-    if writer.get_username() == source.get_username()
-        || writer.get_host() != source.get_host()
-        || writer.get_port() != source.get_port()
-        || writer.get_socket() != source.get_socket()
-        || writer.get_database().is_none()
-        || writer.get_database() != source.get_database()
-    {
-        return Err("require separate publisher on the same database".into());
-    }
-    let mut db = PgConnection::connect_with(&writer)
-        .await
-        .map_err(|_| "cannot connect publisher")?;
-    sqlx::raw_sql(
-        "SET search_path=pg_catalog; SET row_security=off; SET lock_timeout='5s'; SET statement_timeout='120s'",
-    )
-    .execute(&mut db)
-    .await
-    .map_err(|_| "cannot configure publisher")?;
+    let mut db = r.writer().await?;
     let attempt: String = sqlx::query_scalar("SELECT clock_timestamp()::text")
         .fetch_one(&mut db)
         .await
         .map_err(|_| "cannot start refresh")?;
-    match r.publish(&mut db, ob, tenant, &month).await {
-        Ok((rows, inserted, changed, removed)) => {
+    let mut result = r.publish(&mut db, ob, tenant, &month, full).await;
+    if let Err(e) = &result
+        && let Some(sqlx::Error::Database(err)) = e.downcast_ref::<sqlx::Error>()
+        && err.code().as_deref() == Some("40001")
+    {
+        result = r.publish(&mut db, ob, tenant, &month, full).await;
+    }
+    match result {
+        Ok((rows, inserted, changed, removed, details)) => {
             println!(
-                "{name} {tenant} {period} rows={rows} inserted={inserted} changed={changed} removed={removed}"
+                "{name} {tenant} {period} rows={rows} inserted={inserted} changed={changed} removed={removed}{details}"
             );
             Ok(())
         }
@@ -432,6 +602,9 @@ pub async fn status(o: &Ontology, json_out: bool, check: bool) -> Result<bool> {
                 .read(tenant)
                 .await
                 .unwrap_or_else(|_| json!({"state":"unavailable"}));
+            if let Some(t) = &r.incremental {
+                v["pending"] = t.pending(r, tenant).await.unwrap_or(Value::Null);
+            }
             bad |= v["state"] != "fresh";
             v["object"] = json!(name);
             v["tenant"] = json!(tenant);

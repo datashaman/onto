@@ -107,7 +107,7 @@ pub async fn run(args: &[&str]) -> Result<bool> {
                     if shared {
                         serve::validate_source(&o, name, ob).await?;
                     } else {
-                        postgres::batch(path, ob, true, &[], &[]).await?;
+                        postgres::batch(path, ob, true, &[], &[], None).await?;
                     }
                     Result::Ok(())
                 })

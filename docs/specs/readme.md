@@ -33,7 +33,7 @@ The next release lets dashboards require fresh coverage in one call and operator
 | [v1.0.0 · Stable release](stable-release.md) | Released | Rely on documented compatibility guarantees for projects, commands, MCP tools and stored decisions. |
 | [v1.1.0 · Materialized aggregates](materialized-aggregates.md) | Released | Refresh tenant-scoped PostgreSQL summaries and check how current the published results are. |
 | [v1.2.0 · Dashboard coverage](../../examples/aggregates/README.md) | Released | Limit monthly ranking to the requested month, check registered months through MCP and print the CLI version. |
-| [v1.3.0 · Reliable dashboard reads and incremental refreshes](dashboard-refresh.md) | Draft | Require fresh results across a month range and opt into tracked refreshes with full-month recovery. |
+| [v1.3.0 · Reliable dashboard reads and incremental refreshes](dashboard-refresh.md) | In progress | Require fresh results across a month range and opt into tracked refreshes with full-month recovery. |
 
 ## Who chooses Onto and why
 

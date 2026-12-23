@@ -16,7 +16,7 @@ publication tool. No automatic installation of triggers or indexes.
 
 ## 1. What the pilot found
 
-The CDE pilot checks `describe` and then calls `query`. A month can be
+The dashboard pilot checks `describe` and then calls `query`. A month can be
 removed or a refresh can fail between those calls. Ordinary queries
 intentionally allow a previous complete publication after a failed refresh.
 A dashboard that requires fresh data needs a stronger read contract.
@@ -218,8 +218,8 @@ outside Onto and compare with the authorized raw query.
   catch-up time. Repeat the cycle to verify that retained space is reused.
   Report peak and post-vacuum bytes separately from pending event counts.
   Never require an empty queue to occupy zero bytes.
-- Re-run the read-only CDE pilot with `query_fresh` over all 13 months.
-  Preserve Laravel brand authorization and the November 15–30 fixture
+- Run the read-only dashboard pilot with `query_fresh` over all 13 months.
+  Preserve application-level brand authorization and the November 15–30 fixture
   with seven runs and six successes. Reject foreign and all-brand requests.
   Test a missing registration without a separate metadata preflight.
   Keep production traffic unchanged.

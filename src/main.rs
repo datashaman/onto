@@ -175,7 +175,7 @@ impl Object {
             return Ok(());
         }
         if path.starts_with("postgres://") {
-            ctx.register_batch("src", postgres::batch(path, self, schema_only, predicates, private).await?)?;
+            ctx.register_batch("src", postgres::batch(path, self, schema_only, predicates, private, None).await?)?;
             return Ok(());
         }
         if predicates.is_empty() {
@@ -623,6 +623,10 @@ fn read_only() -> SQLOptions {
 
 /// Build a query session for one request. Columns the request may not read become typed NULLs.
 async fn session(o: &Ontology, pool: &Store, user: &str, purpose: &str, justification: &str) -> Result<Session> {
+    session_for(o, pool, user, purpose, justification, None).await
+}
+
+async fn session_for(o: &Ontology, pool: &Store, user: &str, purpose: &str, justification: &str, fresh: Option<&materialize::Range>) -> Result<Session> {
     let mut s = Session { ctx: new_ctx(), views: Vec::new(), derived: BTreeMap::new(), identifiers: Vec::new() };
     let register = |s: &mut Session, obj: &str, df: DataFrame| -> Result<()> {
         let ob = &o.objects[obj];
@@ -659,6 +663,17 @@ async fn session(o: &Ontology, pool: &Store, user: &str, purpose: &str, justific
         s.ctx.register_table(obj.to_lowercase(), view.into_view())?;
         Ok(())
     };
+    if let Some(range) = fresh {
+        let Store::Shared(scope) = pool else { return Err("shared summary required".into()) };
+        let name = &range.object;
+        let ob = o.objects.get(name).ok_or("unknown summary")?;
+        let ctx = new_ctx();
+        let batch = postgres::batch(ob.source.as_deref().ok_or("missing source")?, ob, false,
+            &scope.predicates(name, ob)?, &[], Some(range)).await?;
+        ctx.register_batch("src", batch)?;
+        register(&mut s, name, ctx.table("src").await?)?;
+        return Ok(s);
+    }
     let live=!o.reconciliation.is_empty() && !matches!(pool,Store::Replay(..));
     let built=build_selected(o, Some(pool), &mut s.derived,None,live).await?;
     if !matches!(pool,Store::Replay(..)) {
@@ -761,8 +776,12 @@ fn audit(user: &str, purpose: &str, justification: &str, field: &str) -> Result<
 }
 
 async fn query(o: &Ontology, pool: &Store, user: &str, purpose: &str, justification: &str, sql: &str) -> Result<Vec<RecordBatch>> {
+    query_for(o, pool, user, purpose, justification, sql, None).await
+}
+
+async fn query_for(o: &Ontology, pool: &Store, user: &str, purpose: &str, justification: &str, sql: &str, fresh: Option<&materialize::Range>) -> Result<Vec<RecordBatch>> {
     let justification = justification.trim();
-    let s = session(o, pool, user, purpose, justification).await?;
+    let s = session_for(o, pool, user, purpose, justification, fresh).await?;
     if o.security.is_some() || serve::limits::active() {
         use datafusion::sql::{parser::Statement, sqlparser::ast::Statement as Sql};
         let state = s.ctx.state();
@@ -773,6 +792,7 @@ async fn query(o: &Ontology, pool: &Store, user: &str, purpose: &str, justificat
     }
     let df = s.ctx.sql_with_options(sql, read_only()).await?;
     let inputs = lineage::tables(df.logical_plan(), &s.views);
+    if fresh.is_some() && inputs.is_empty() { return Err("summary reference required".into()); }
     let out = serve::limits::collect(df, true).await?;
     report_reads(pool, &s, user, purpose, justification, "query", &inputs).await?;
     Ok(out)

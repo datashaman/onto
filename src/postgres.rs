@@ -176,7 +176,7 @@ pub async fn discover(alias: &str, args: &[&str]) -> Result<BTreeMap<String, Dat
     Ok(datasets)
 }
 
-pub async fn batch(path: &str, ob: &Object, schema_only: bool, predicates: &[(&str, &str)], private: &[String]) -> Result<RecordBatch> {
+pub async fn batch(path: &str, ob: &Object, schema_only: bool, predicates: &[(&str, &str)], private: &[String], fresh: Option<&materialize::Range>) -> Result<RecordBatch> {
     let (alias, schema, table) = source(path)?;
     let mut conn = connection(alias, !predicates.is_empty()).await?;
     let mut tx = read_only(&mut conn).await?;
@@ -213,7 +213,15 @@ pub async fn batch(path: &str, ob: &Object, schema_only: bool, predicates: &[(&s
     }
     if let Some(rule) = &ob.materialize {
         let tenant = predicates.first().ok_or("aggregate requires tenant")?.1;
-        rule.verify(&mut tx, tenant).await.map_err(|_| "aggregate coverage unavailable, check status")?;
+        if let Some(range) = fresh {
+            rule.check_range(&mut tx, tenant, range).await?;
+            let n = predicates.len();
+            conditions.push(format!(r#""{0}" >= ${1}::text::date AND "{0}" < ${2}::text::date + interval '1 month'"#, rule.date, n+1, n+2));
+        } else {
+            rule.verify(&mut tx, tenant).await.map_err(|_| "aggregate coverage unavailable, check status")?;
+        }
+    } else if fresh.is_some() {
+        return Err("summary required".into());
     }
     // All identifiers pass plain() before interpolation. No caller SQL reaches PostgreSQL.
     let mut sql = format!(r#"SELECT {} FROM "{schema}"."{table}""#, select.join(", "));
@@ -226,6 +234,9 @@ pub async fn batch(path: &str, ob: &Object, schema_only: bool, predicates: &[(&s
     let mut query = sqlx::query(AssertSqlSafe(sql));
     for (_, value) in predicates {
         query = query.bind(value);
+    }
+    if let Some(range) = fresh {
+        query = query.bind(&range.start).bind(&range.end);
     }
     let mut rows = query.fetch(&mut *tx);
     while let Some(row) = rows.try_next().await? {

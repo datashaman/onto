@@ -42,10 +42,17 @@ def test():
     setup()
     # Standalone reads cover both months. A publisher must scope its input before ranking.
     assert h.sql("SELECT count(*) FROM reporting.daily_input") == "5"
-    assert h.sql("""SET LOCAL onto.refresh_month='2026-10-01';
-                 SELECT array_agg(day) FROM reporting.daily_input""").splitlines()[-1] == "{2026-10-31}"
-    h.sql("""ALTER TABLE reporting.daily ADD CHECK (
-          current_setting('onto.refresh_month')::date = date_trunc('month', day::timestamp)::date)""")
+    assert (
+        h.sql(
+            """SET LOCAL onto.refresh_month='2026-10-01';
+                 SELECT array_agg(day) FROM reporting.daily_input"""
+        ).splitlines()[-1]
+        == "{2026-10-31}"
+    )
+    h.sql(
+        """ALTER TABLE reporting.daily ADD CHECK (
+          current_setting('onto.refresh_month')::date = date_trunc('month', day::timestamp)::date)"""
+    )
     policy = h.config.read_text()
     for invalid in [
         policy.replace("reporting.daily_input", "reporting.daily_input;DROP"),
@@ -83,7 +90,54 @@ def test():
                 "publication"
             ]["state"]
 
+        def fresh(
+            sql="select count(*) as n from daily",
+            start="2026-11",
+            end="2026-11",
+            status=200,
+        ):
+            return h.call(
+                "alice",
+                sid,
+                "query_fresh",
+                status,
+                object="daily",
+                sql=sql,
+                from_month=start,
+                through_month=end,
+                format="json",
+            )
+
         assert state() == "fresh"
+        assert json.loads(fresh()) == [{"n": 3}]
+        for user, expected in [("bob", 99), ("eve", None)]:
+            response = h.call(
+                user,
+                h.request(user),
+                "query_fresh",
+                object="daily",
+                from_month="2026-11",
+                through_month="2026-11",
+                format="json",
+                sql="select sum(total_runs) as total from daily",
+            )
+            assert json.loads(response)[0].get("total") == expected, response
+        assert json.loads(fresh(start="2026-10")) == [{"n": 4}]
+        assert fresh(start="2026-09") == "incomplete coverage"
+        for sql in [
+            "select 1",
+            "select * from daily where exists(select * from secret)",
+        ]:
+            fresh(sql, status="denied")
+        fresh(start="2026-12", status="denied")
+        fresh(start="2026-00", status="denied")
+        h.sql(
+            "UPDATE reporting.daily_publications SET covered_at=now()+interval '1 day' WHERE month='2026-10-01'"
+        )
+        assert fresh(start="2026-10") == "stale coverage"
+        assert json.loads(fresh()) == [{"n": 3}]
+        refresh(month="2026-10")
+        refresh("south", "2026-10")
         raw = h.sql((EXAMPLE / "reference.sql").read_text())
         assert raw == "2026-10-01|internal|1|1|0|0\n2026-11-01|internal|2|1|7|6", raw
         table = query((EXAMPLE / "dashboard.sql").read_text())
@@ -104,8 +158,10 @@ def test():
         assert "total_runs" not in h.call("eve", h.request("eve"), "describe")
         ids = "select id from reporting.daily order by id"
         before = h.sql(ids)
-        h.sql("""ALTER TABLE reporting.daily ADD CONSTRAINT valid_total CHECK(total_runs>0);
-              UPDATE reporting.runs SET total_runs=-1 WHERE scope='north' AND day='2026-11-20'""")
+        h.sql(
+            """ALTER TABLE reporting.daily ADD CONSTRAINT valid_total CHECK(total_runs>0);
+              UPDATE reporting.runs SET total_runs=-1 WHERE scope='north' AND day='2026-11-20'"""
+        )
         refresh(code=1)
         assert "7" in query("select total_runs from daily where day=date '2026-11-20'")
         h.sql("REVOKE SELECT ON reporting.daily_input FROM publisher")
@@ -129,13 +185,18 @@ def test():
             "UPDATE reporting.daily_publications SET covered_at=now()-interval '3 hours' WHERE tenant='north'"
         )
         assert state() == "stale"
+        assert fresh("select * from daily limit 0") == "stale coverage"
         h.sql("DELETE FROM reporting.runs WHERE scope='north' AND day>='2026-11-01'")
-        h.sql("""CREATE FUNCTION fail() RETURNS trigger LANGUAGE plpgsql AS $$
+        h.sql(
+            """CREATE FUNCTION fail() RETURNS trigger LANGUAGE plpgsql AS $$
               BEGIN RAISE EXCEPTION 'failure'; END $$;
               CREATE TRIGGER fail BEFORE UPDATE OF published_at ON reporting.daily_publications
-              FOR EACH ROW EXECUTE FUNCTION fail()""")
-        h.sql("""CREATE TRIGGER fail_delete AFTER DELETE ON reporting.daily
-              FOR EACH ROW EXECUTE FUNCTION fail()""")
+              FOR EACH ROW EXECUTE FUNCTION fail()"""
+        )
+        h.sql(
+            """CREATE TRIGGER fail_delete AFTER DELETE ON reporting.daily
+              FOR EACH ROW EXECUTE FUNCTION fail()"""
+        )
         refresh(code=1)
         assert "12" in query("select total_runs from daily")
         h.sql("DROP TRIGGER fail_delete ON reporting.daily")
@@ -148,8 +209,10 @@ def test():
             )
             for _ in range(100):
                 if (
-                    h.sql("""SELECT count(*) FROM pg_locks WHERE relation='reporting.daily_publications'::regclass
-                          AND mode='ShareLock' AND granted""")
+                    h.sql(
+                        """SELECT count(*) FROM pg_locks WHERE relation='reporting.daily_publications'::regclass
+                          AND mode='ShareLock' AND granted"""
+                    )
                     == "1"
                 ):
                     break
@@ -162,6 +225,7 @@ def test():
             writer.result()
         refresh(code=1)
         assert state() == "failed"
+        assert fresh() == "failed publication"
         assert "12" in query("select total_runs from daily")
         h.sql("DROP TRIGGER fail ON reporting.daily_publications")
         assert "rows=0 inserted=0 changed=0 removed=2" in refresh()
@@ -174,22 +238,184 @@ def test():
             ("alice", sid, ["2026-10", "2026-11", "2026-12"]),
             ("bob", h.request("bob"), ["2026-10", "2026-11"]),
         ]:
-            publication = json.loads(h.call(user, session, "describe"))["objects"]["daily"]["publication"]
+            publication = json.loads(h.call(user, session, "describe"))["objects"][
+                "daily"
+            ]["publication"]
             assert publication["registered"] == expected
             assert "months" not in publication
         h.call("alice", sid, "query", status="denied", sql="select * from daily")
         refresh(month="2026-12")
-        h.sql("""CREATE OR REPLACE VIEW reporting.daily_input AS
+        assert json.loads(fresh(start="2026-12", end="2026-12")) == [{"n": 0}]
+        refresh(month="2026-10")
+        # Hold the rows while a reader verifies the ledger, then invalidate both together.
+        with ThreadPoolExecutor(2) as pool:
+            mutation = pool.submit(
+                h.sql,
+                """BEGIN; LOCK reporting.daily IN ACCESS EXCLUSIVE MODE;
+                DELETE FROM reporting.daily WHERE scope='north';
+                DELETE FROM reporting.daily_publications WHERE tenant='north' AND month='2026-11-01';
+                SELECT pg_sleep(2); COMMIT""",
+            )
+            for _ in range(100):
+                if (
+                    h.sql(
+                        """SELECT count(*) FROM pg_locks WHERE relation='reporting.daily'::regclass
+                    AND mode='AccessExclusiveLock' AND granted"""
+                    )
+                    == "1"
+                ):
+                    break
+            else:
+                raise AssertionError("summary lock not acquired")
+            read = pool.submit(
+                fresh, "select count(*) as n from daily", "2026-10", "2026-12"
+            )
+            h.wait_for_lock("crm")
+            mutation.result()
+            assert json.loads(read.result()) == [{"n": 1}]
+        assert fresh(start="2026-10", end="2026-12") == "incomplete coverage"
+        assert json.loads(fresh(start="2026-12", end="2026-12")) == [{"n": 0}]
+        h.sql(
+            """CREATE OR REPLACE VIEW reporting.daily_input AS
               SELECT scope,day,venture_id,feed_channel,client_type,starts,total_runs,success_runs
-              FROM reporting.daily WHERE false""")
+              FROM reporting.daily WHERE false"""
+        )
         assert state() == "incompatible"
+        assert fresh() == "incomplete coverage"
         refresh(code=1)
         h.call("alice", sid, "query", status="denied", sql="select * from daily")
     finally:
         h.stop()
 
 
+def tracked_setup():
+    setup()
+    h.sql((EXAMPLE / "incremental.sql").read_text())
+    h.config.write_text(
+        h.config.read_text().replace(
+            "max_age: 2h",
+            "max_age: 2h\n      incremental: {dimension: venture_id, outbox: reporting.daily_changes}",
+        )
+    )
+
+
+def incremental():
+    tracked_setup()
+    ledger = (
+        " FROM reporting.daily_publications WHERE tenant='north' AND month='2026-11-01'"
+    )
+    events = "INSERT INTO reporting.daily_changes(tenant,month,venture_id) VALUES "
+    mark = events + "('north','2026-11-01',11)"
+    assert "reason=initial" in refresh()
+    refresh(month="2026-10")
+    stamp = h.sql("SELECT published_at" + ledger)
+    assert "mode=checked" in refresh()
+    assert h.sql("SELECT published_at" + ledger) == stamp
+    ids = "SELECT id FROM reporting.daily WHERE venture_id=12"
+    before = h.sql(ids)
+
+    def parity():
+        source = "SELECT * FROM reporting.daily_input WHERE scope='north'"
+        target = """SELECT scope,day,venture_id,feed_channel,client_type,starts,total_runs,success_runs
+                    FROM reporting.daily WHERE scope='north'"""
+        assert (
+            h.sql(
+                f"({source} EXCEPT ALL {target}) UNION ALL ({target} EXCEPT ALL {source})"
+            )
+            == ""
+        )
+        assert h.sql("SELECT records" + ledger) == h.sql(
+            "SELECT count(*) FROM reporting.daily WHERE scope='north' AND day>='2026-11-01'"
+        )
+
+    # Hold the ledger after staging. A delayed lower ID and a concurrent append must survive.
+    h.sql(mark)
+    with ThreadPoolExecutor(3) as pool:
+        late = pool.submit(h.sql, f"BEGIN; {mark}; SELECT pg_sleep(2); COMMIT")
+        for _ in range(100):
+            if h.sql("SELECT last_value FROM reporting.daily_changes_id_seq") == "2":
+                break
+        else:
+            raise AssertionError("late event did not start")
+        h.sql(mark)
+        blocker = pool.submit(
+            h.sql,
+            "BEGIN; LOCK reporting.daily_publications IN SHARE MODE; SELECT pg_sleep(2); COMMIT",
+        )
+        for _ in range(100):
+            if (
+                h.sql(
+                    "SELECT count(*) FROM pg_locks WHERE relation='reporting.daily_publications'::regclass AND mode='ShareLock' AND granted"
+                )
+                == "1"
+            ):
+                break
+        else:
+            raise AssertionError("ledger lock not acquired")
+        writer = pool.submit(refresh)
+        h.wait_for_lock("crm")
+        h.sql(f"SET lock_timeout='250ms'; {mark}")
+        late.result()
+        blocker.result()
+        assert "events=2 keys=1" in writer.result()
+    assert (
+        h.sql("SELECT array_agg(id ORDER BY id) FROM reporting.daily_changes")
+        == "{2,4}"
+    )
+    report = json.loads(cli("status", "--json"))["objects"][0]
+    assert report["pending"]["events"] == 2, report
+    assert "events=2" in refresh()
+    h.sql(
+        f"""BEGIN; INSERT INTO reporting.runs VALUES('north',1,'2026-11-01',4,2);
+          {mark}; {mark}; {events}('south','2026-11-01',11); COMMIT"""
+    )
+    assert "inserted=1 changed=1 removed=0 mode=incremental" in refresh()
+    assert h.sql(ids) == before
+    parity()
+    h.sql(
+        f"""BEGIN; DELETE FROM reporting.runs WHERE scope='north' AND day='2026-11-01';
+          {mark}; COMMIT;
+          CREATE FUNCTION fail_commit() RETURNS trigger LANGUAGE plpgsql AS $$
+          BEGIN RAISE EXCEPTION 'stop'; END $$;
+          CREATE TRIGGER stop BEFORE UPDATE OF published_at ON reporting.daily_publications
+          FOR EACH ROW EXECUTE FUNCTION fail_commit()"""
+    )
+    refresh(code=1)
+    assert h.sql("SELECT count(*) FROM reporting.daily_changes") == "2"
+    assert h.sql("SELECT count(*) FROM reporting.daily WHERE day='2026-11-01'") == "1"
+    h.sql("DROP TRIGGER stop ON reporting.daily_publications")
+    assert "reason=retry" in refresh()
+    parity()
+    h.sql(
+        f"""UPDATE reporting.feeds SET venture_id=13 WHERE scope='north' AND feed_id=1;
+          {events}('north','2026-10-01',11),('north','2026-10-01',13),
+                  ('north','2026-11-01',11),('north','2026-11-01',13)"""
+    )
+    assert "mode=incremental" in refresh()
+    assert "reason=all" in refresh(month="2026-10")
+    parity()
+    h.sql(f"BEGIN; {mark}; ROLLBACK")
+    assert "mode=checked" in refresh()
+    h.sql(
+        f"UPDATE reporting.runs SET day='2026-10-29' WHERE scope='north' AND feed_id=2; "
+        f"{mark}; {events}('north','2026-10-01',11)"
+    )
+    refresh()
+    refresh(month="2026-10")
+    parity()
+    h.sql(events + "('north','2026-11-01',NULL)")
+    assert "reason=marker" in refresh()
+    assert "reason=requested" in cli(
+        "refresh", "daily", "--tenant", "north", "--month", "2026-11", "--full"
+    )
+    assert h.sql("SELECT tenant FROM reporting.daily_changes") == "south"
+    h.sql("ALTER TABLE reporting.daily_changes ALTER COLUMN venture_id TYPE text")
+    refresh(code=1)
+
+
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as tmp, h.fixture(sys.argv[1], tmp):
         test()
+    with tempfile.TemporaryDirectory() as tmp, h.fixture(sys.argv[1], tmp):
+        incremental()
         print("Aggregate checks passed")

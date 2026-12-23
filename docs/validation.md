@@ -175,6 +175,7 @@ trust-authenticated cluster. Allow several GiB of disk and memory.
 
 ```sh
 python3 -B tests/aggregate_benchmark.py "$NEW" > aggregate-results.log
+python3 -B tests/dashboard_benchmark.py "$NEW" > dashboard-results.log
 ```
 
 The deterministic workload uses 10,000 then 100,000 feeds, 100 days per
@@ -191,3 +192,15 @@ sparse and widespread changes and disappearing brands. Compare table and
 index sizes, dead tuples, sampled lock waits, vacuum counts and read p95.
 The publication cycle includes client startup. Check vacuum behavior on
 the deployment before changing maintenance settings.
+
+The dashboard benchmark compares incremental publication and forced full
+refresh on the same reviewed view. Check that the one-brand plan ranks
+only the relevant feeds. Compare idle, one, ten and 100 changed brands
+at one and four readers. Check writer p95 and throughput alongside
+refresh latency. Four writers target 40 commits per second in total.
+Each read checks the relationship between the measures, and each run
+drains the queue and compares every summary row with a full rebuild.
+A failed assertion or transport error stops the run. The three recovery
+cycles per size each start with 50,000 pending events and keep appending
+while the publisher catches up. Compare retained bytes across cycles.
+Run on a dedicated host before drawing capacity conclusions.

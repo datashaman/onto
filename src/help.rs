@@ -140,7 +140,7 @@ const COMMANDS: &[Command] = &[
         group: "Check sources",
         name: "refresh",
         summary: "Publish one tenant-month of a PostgreSQL aggregate.",
-        forms: &["<object> --tenant <tenant> --month YYYY-MM"],
+        forms: &["<object> --tenant <tenant> --month YYYY-MM [--full]"],
         example: "daily --tenant north --month 2026-11",
     },
     Command {

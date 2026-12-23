@@ -39,7 +39,7 @@ onto auth status google                               # local readiness only, ze
 onto auth logout google                               # remove the local grant
 onto demo [--interactive [--output <file>]]
 onto doctor [--connect]
-onto refresh <object> --tenant <tenant> --month YYYY-MM
+onto refresh <object> --tenant <tenant> --month YYYY-MM [--full]
 onto status --promote OBJECT --observation ID [--json] # approve reviewed quality measurements
 onto status [--refresh] [--json] [--check]             # saved or live local source checks
 onto reconcile PURPOSE VIEW [--json] [--check]          # inspect identity candidates
@@ -158,15 +158,22 @@ identifier.
 ## Materialized aggregates
 
 For a shared PostgreSQL object, see the [dashboard example](../examples/aggregates/README.md).
-Only the operator command uses `<ALIAS>_REFRESH_DATABASE_URL`. Run
-`onto refresh OBJECT --tenant TENANT --month YYYY-MM` once per registered
+Only operator commands use `<ALIAS>_REFRESH_DATABASE_URL`. Run
+`onto refresh OBJECT --tenant TENANT --month YYYY-MM [--full]` once per registered
 month. The tenant must be assigned in the project. The publisher and
 reader use distinct roles on the same named database and endpoint.
+
+Use [`query_fresh`](../examples/aggregates/README.md#require-fresh-coverage-in-one-read)
+to check and read one summary within an inclusive range of calendar months
+in the same snapshot. Ordinary `query` still allows stale publications.
+[Optional change tracking](../examples/aggregates/README.md#refresh-changed-brands-only)
+requires a dedicated transactional outbox. `--full` forces a monthly rebuild.
 
 For shared projects with materialized objects, `onto status` reads live
 publication metadata. Adding `--refresh` is equivalent. Neither command
 writes. Use `--json` for the objects array with per-tenant state and
-monthly details. Times are UTC Unix seconds. With `--check`, every state
+monthly details. With change tracking, `pending` reports the tenant backlog
+using publisher credentials or null if unavailable. Times are UTC Unix seconds. With `--check`, every state
 other than fresh exits 1. Configuration or usage errors exit 2.
 
 ## Sources
