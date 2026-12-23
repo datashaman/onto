@@ -101,6 +101,53 @@ directory or move your existing configuration aside. Init never replaces an
 ontology or an existing test suite. Review suggested links and sensitive fields
 before adding grants. Detection is incomplete. New columns stay unpublished.
 
+## Check for schema drift
+
+Run these commands only in a trusted local project. They use configured
+credentials and can read every source, including unpublished columns. Keep
+reports and baselines private. They contain field names and dependencies.
+A baseline contains schema metadata only. It cannot restore data.
+
+```sh
+onto drift                            # compare live sources with ontology.yaml
+onto drift --baseline schema.json     # capture once while the project is healthy
+onto drift --from schema.json --check
+```
+
+Without a baseline, **unmapped** means a field is outside the ontology.
+With a baseline, **added** means the field appeared since capture. Neither
+publishes the field, even under a wildcard grant. The scan checks source keys
+and declared types before corrections. It cannot tell whether a field still
+means the same thing. Sparse JSON and HTTP records can omit a field entirely.
+An unobserved field needs review and cannot be matched as a rename.
+
+For a suspected rename, confirm the meaning with the source owner, then run
+`onto drift --from schema.json --review` in a terminal. Author shows the
+affected links, grants and potential dependencies. Approve each replacement
+grant and accept the rename. Review the YAML and access changes before
+download. Author checks live sources again and refuses stale or invalid
+drafts. The existing `onto author` command stays offline.
+
+A rename changes the public property name. Update external queries and policy
+tests. For keys, corrections, actions or SQL dependencies, inspect the listed
+consumers and plan a manual migration. Restore the old source contract if
+necessary. Never edit the correction log to make a check pass.
+
+1. Test the downloaded YAML in a trusted copy with `onto doctor --connect`
+   and `onto test`. Review `onto diff --from <old.yaml> --check` for new grants.
+2. After approving the deployment, capture `onto drift --baseline schema.next.json`.
+   Compare both baselines and replace the old one explicitly. The previous
+   baseline continues to flag a removed published field even after YAML repair.
+3. For rollback, restore compatible sources, YAML and the matching baseline
+   together. Replacing a baseline alone only changes what subsequent scans see.
+
+In trusted CI, use `onto drift --from schema.json --json --check`. Never expose
+live credentials to pull requests from untrusted branches. Exit 0 means no
+blocking findings, 1 means breaking changes or review required, and 2 means
+an error with no report. Without `--check`, completed comparisons exit 0.
+Baseline paths are relative to the calling directory even with `ONTO_DIR`.
+See the [SQLite walkthrough](specs/schema-drift.md#1-walkthrough).
+
 ## Discover relationships
 
 Run this command in a trusted local project with at least two configured
@@ -322,7 +369,7 @@ version. The operator history includes the original edit, evidence and reason.
 Decisions appear once in `onto events` as `keep`, `accept` or `replace`. Undo cannot
 reverse a decision. To override a released value again, make a fresh correction.
 
-Onto v0.22.0 can read snapshots from v0.13.0 through v0.21.0. Back up the project and upgrade all readers
+Onto v0.23.0 can read snapshots from v0.13.0 through v0.22.0. Back up the project and upgrade all readers
 and writers together before recording decisions. Older binaries cannot interpret
 release entries. Reviews use the same database and snapshot backups as history.
 
@@ -682,7 +729,7 @@ Run `onto doctor` for offline checks of configuration, file access, required env
 
 ### Check pull requests
 
-The [GitHub Action](../action.yml) uses a verified v0.22.0 Linux x86-64 archive. Obtain the reviewed release commit and archive SHA-256 independently of the candidate branch. In a consumer repository, set `ONTO_ACTION_COMMIT` to that full 40-character commit and `ONTO_ARCHIVE_SHA256` to the 64 lowercase hex digits for `onto-linux-x86_64.tar.gz`. Set `ONTO_CHECKOUT` to your trusted Onto checkout at that commit and render the [workflow template](../examples/github/policy-review.yml).
+The [GitHub Action](../action.yml) uses a verified v0.23.0 Linux x86-64 archive. Obtain the reviewed release commit and archive SHA-256 independently of the candidate branch. In a consumer repository, set `ONTO_ACTION_COMMIT` to that full 40-character commit and `ONTO_ARCHIVE_SHA256` to the 64 lowercase hex digits for `onto-linux-x86_64.tar.gz`. Set `ONTO_CHECKOUT` to your trusted Onto checkout at that commit and render the [workflow template](../examples/github/policy-review.yml).
 
 ```sh
 mkdir -p .github/workflows

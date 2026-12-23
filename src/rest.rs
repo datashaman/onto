@@ -10,7 +10,7 @@ use transport::Endpoint;
 use typed::{Cell, MAX_CELLS, Table};
 mod transport;
 
-#[derive(Deserialize, PartialEq)]
+#[derive(Deserialize, PartialEq, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
     auth: String,
@@ -26,19 +26,19 @@ pub struct Config {
     cache_seconds: u64,
 }
 
-#[derive(Deserialize, PartialEq)]
+#[derive(Deserialize, PartialEq, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 struct Cursor {
     param: String,
     next: String,
 }
-#[derive(Deserialize, PartialEq)]
+#[derive(Deserialize, PartialEq, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 struct Next {
     param: String,
     field: String,
 }
-#[derive(Deserialize, PartialEq)]
+#[derive(Deserialize, PartialEq, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 struct Offset {
     param: String,
@@ -168,7 +168,7 @@ fn table(rows: Vec<Value>, fields: Option<&HashSet<&str>>) -> Result<Table> {
 }
 
 #[derive(Default)]
-struct Budget {
+pub struct Budget {
     requests: usize,
     bytes: usize,
     rows: usize,
@@ -252,6 +252,15 @@ impl Remote {
         }
         Ok(batches)
     }
+}
+
+pub async fn metadata(ob: &Object, budget: &mut Budget) -> Result<Table> {
+    let remote = ob.remote.as_ref().ok_or("missing binding")?;
+    let c = ob.http.as_ref().unwrap();
+    let mut state = remote.state.lock().await;
+    let endpoint = Endpoint::load(&remote.alias, &c.auth)?;
+    let rows = tokio::time::timeout(DEADLINE, endpoint.fetch(c, budget, &mut state)).await??;
+    table(rows, None)
 }
 
 pub async fn batches(o: &Ontology, doctor: bool) -> Result<Batches> {

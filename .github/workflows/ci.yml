@@ -46,6 +46,7 @@ jobs:
           python3 -B tests/policy.py target/debug/onto
           python3 -B tests/guided.py target/debug/onto
           python3 -B tests/relationships.py target/debug/onto
+          python3 -B tests/drift.py target/debug/onto
           python3 -B tests/local.py target/debug/onto
           python3 -B tests/relational.py target/debug/onto
           python3 -B tests/relational.py target/debug/onto --docker

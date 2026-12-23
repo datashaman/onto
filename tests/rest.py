@@ -129,6 +129,11 @@ def exercise(project):
     run("snapshot", "create", fail=True)
     assert not calls and not Path(".onto/versions").exists()
     assert "2 requests" in run("doctor", "--connect")
+    run("drift", "--baseline", "http-schema.json")
+    run("drift", "--from", "http-schema.json", "--check")
+    mode = "fail"
+    run("drift", "--json", fail=True)
+    mode = "cursor"
     assert not Path(".onto").exists()
     Path("customers.csv").write_text("id,name,email\n007,Ana,ana@example.test\n")
     config.write_text(yaml.replace("    http:", "    http:\n      cache_seconds: 30")

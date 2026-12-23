@@ -121,7 +121,7 @@ impl Table {
         self.rows.iter().map(move |r| r.get(i).unwrap_or(&Cell::Blank))
     }
 
-    fn infer(&self, i: usize) -> std::result::Result<DataType, &'static str> {
+    pub fn infer(&self, i: usize) -> std::result::Result<DataType, &'static str> {
         let mut ty = None;
         for v in self.column(i) {
             match v {
@@ -138,7 +138,7 @@ impl Table {
         ty.ok_or("empty column")
     }
 
-    fn unique(&self, i: usize) -> bool {
+    pub fn unique(&self, i: usize) -> bool {
         let mut seen = HashSet::new();
         self.column(i).all(
             |v| matches!(v,Cell::Literal(DataType::Utf8|DataType::Int64,s) if !s.trim().is_empty() && seen.insert(s)),

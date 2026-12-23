@@ -61,6 +61,9 @@ access. Keep source files unchanged and avoid displaying raw records.
   [`onto discover --links <purpose>`](usage.md#discover-relationships) to check
   candidate relationships. Explain unmatched references and ask the user to
   confirm the business meaning before adding a link. Keep existing grants.
+- For a broken source, [check schema drift](usage.md#check-for-schema-drift)
+  against the last reviewed baseline with operator permission. Confirm the
+  meaning of a renamed field and each new grant before changing the project.
 - Update `onto.tests.yaml` to check an intended read and a denied field when
   available. Run `onto test`. If a check fails, revisit the agreed permissions
   before changing expectations.

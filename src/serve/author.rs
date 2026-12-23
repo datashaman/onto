@@ -68,7 +68,10 @@ impl Editor {
         let export = match request["operation"].as_str() {
             Some("open") => {
                 let mut data = json!({"yaml":self.yaml,"model":self.model,"access":diff::access(&self.original)?});
-                if let Some(scan) = &self.scan { data["scan"] = scan.clone(); }
+                if let Some(scan) = &self.scan {
+                    data["scan"] = scan.clone();
+                    data["scan"].as_object_mut().unwrap().remove("private");
+                }
                 return Ok(data);
             }
             Some("validate") => false,
@@ -78,8 +81,14 @@ impl Editor {
         let model = &request["model"];
         let yaml = if model == &self.model { self.yaml.clone() } else { serde_norway::to_string(model)? };
         let proposed = load(&yaml)?;
+        let editable = if let Some(scan) = self.scan.as_ref().filter(|s| s.get("private").is_some()) {
+            if !drift::approved(&self.model, model, scan, &request["approvals"]) {
+                return Err("Approve the rename and each grant before export. Other changes require manual review.".into());
+            }
+            true
+        } else { self.editable(&proposed) };
         if proposed.security.is_some()
-            || !self.editable(&proposed)
+            || !editable
             || model["actions"] != self.model["actions"]
             || self
                 .original
@@ -105,16 +114,26 @@ impl Editor {
     }
 
     pub async fn respond(self: &Arc<Self>, request: Value, limits: &limits::Limits) -> std::result::Result<Reply, Status> {
+        let export = request["operation"] == "export";
         let editor = self.clone();
         let rows = limits.rows;
         let work = tokio::task::spawn_blocking(move || {
             editor.evaluate(request, rows).unwrap_or_else(|e| json!({"error":e.to_string()}))
         });
-        let data = tokio::time::timeout(limits.timeout, work)
+        let mut data = tokio::time::timeout(limits.timeout, work)
             .await
             .map_err(|_| Status::REQUEST_TIMEOUT)?
             .map_err(|_| Status::INTERNAL_SERVER_ERROR)?;
-        limits::start(tokio::time::Instant::now() + limits.timeout);
+        let deadline = tokio::time::Instant::now() + limits.timeout;
+        limits::start(deadline);
+        if let Some(scan) = self.scan.as_ref().filter(|s| s.get("private").is_some())
+            && export
+            && let Some(yaml) = data["yaml"].as_str()
+            && (!matches!(tokio::time::timeout_at(deadline, drift::recheck(yaml, scan, limits.bytes)).await, Ok(Ok(())))
+                || std::fs::read("ontology.yaml").ok().as_deref() != Some(self.yaml.as_bytes()))
+        {
+            data = json!({"error":"Sources, baseline or corrections changed or could not be verified. Rerun onto drift --review."});
+        }
         let response = reply(Status::OK, data);
         if limits::finish().is_some() {
             return Err(Status::PAYLOAD_TOO_LARGE);

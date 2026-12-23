@@ -3,12 +3,13 @@ const el = id => document.getElementById(id);
 const keys = obj => Object.keys(obj || {}).sort();
 const has = (obj,key) => Object.hasOwn(obj || {},key);
 const panel = el("form");
+let approvals = [], drift = false;
 let token, opening, model, page, name, selected, dirty, timer, revision = 0, preview;
 async function request(operation) {
   const response = await fetch("/author", {
     method:"POST", cache:"no-store", redirect:"error",
     headers:{"Content-Type":"application/json",Authorization:"Bearer "+token},
-    body:JSON.stringify({operation,model})
+    body:JSON.stringify({operation,model,approvals})
   });
   if (!response.ok) throw Error(response.status === 401 ? "Check the private operator token." :
     response.status === 413 ? "Configuration exceeds the server limit." : "Request failed. Check the author server.");
@@ -34,6 +35,7 @@ function changed() {
   dirty = JSON.stringify(model) !== JSON.stringify(opening.model);
   el("state").textContent = dirty ? "Unsaved draft" : "Opening version";
   message("Checking configuration…");
+  if (drift && !dirty) { message("Choose a repair to review."); return; }
   timer = setTimeout(() => validate(revision),180);
 }
 async function validate(id) {
@@ -42,7 +44,7 @@ async function validate(id) {
     if (id !== revision) return;
     preview = result;
     renderReview();
-    message("Configuration valid · Offline checks only");
+    message(drift ? "Configuration valid · Sources rechecked at download" : "Configuration valid · Offline checks only");
     el("download").disabled = false;
   } catch (e) {
     if (id === revision) message(e.message,true);
@@ -69,6 +71,10 @@ el("login").onsubmit = async e => {
 const dismissed = new Set();
 function reset() {
   dismissed.clear();
+  approvals = [];
+  drift = opening.scan?.basis === "baseline";
+  el("suggest").textContent = drift ? "Schema drift" : "Suggested relationships";
+  el("preview").querySelector("p").hidden = drift;
   el("suggest").hidden = !opening.scan;
   model = structuredClone(opening.model);
   changed();
@@ -160,7 +166,56 @@ function scanInputs(draft) {
   return JSON.stringify([objects,draft.purposes]);
 }
 
+function driftReview() {
+  const heading = add(panel,"h1","Schema drift");
+  heading.tabIndex = -1;
+  heading.focus();
+  add(panel,"p","Confirm the meaning with the source owner. Renaming breaks external queries using the old name. Download rechecks live sources.");
+  for (const f of opening.scan.findings) {
+    add(panel,"strong",[f.severity,f.object,f.column,f.kind,f.before,"→",f.after].filter(Boolean).join(" "));
+    if (f.kind === "nullability") add(panel,"p","Nullable "+f.before_nullable+" → "+f.after_nullable);
+    if (f.inferred) add(panel,"p","Type inferred from observed values");
+    for (const r of f.affected) add(panel,"p",r.certainty+" · "+r.reference);
+  }
+  for (const item of opening.scan.suggestions) {
+    const {object,old,new:next,grants,blocker,evidence} = item;
+    const title = object+"."+old+" → "+next;
+    const card = add(panel,"section","");
+    add(card,"h2",title);
+    if (blocker) { add(card,"p",blocker); continue; }
+    if (dismissed.has(item)) {
+      button(card,"Undo dismissal",() => { dismissed.delete(item); show("suggestions"); });
+      continue;
+    }
+    add(card,"p",evidence);
+    const obj = model.objects[object];
+    const accepted = !has(obj.properties,old);
+    const boxes = grants.map(grant => {
+      const box = add(add(card,"label","Approve "+grant),"input","");
+      box.type = "checkbox";
+      box.disabled = box.checked = accepted;
+      return box;
+    });
+    const apply = button(card,accepted ? "Undo rename" : "Accept rename",() => {
+      const [from,to] = accepted ? [next,old] : [old,next];
+      obj.properties = {...obj.properties,[to]:obj.properties[from]};
+      delete obj.properties[from];
+      for (const link of Object.values(obj.links || {})) if (link.via === from) link.via = to;
+      for (const p of Object.values(model.purposes))
+        p.reads = p.reads.map(r => r === object+"."+from ? object+"."+to : r);
+      approvals = opening.scan.suggestions.flatMap(s => has(model.objects[s.object].properties,s.old)
+        ? [] : [s.object+"."+s.old+" → "+s.new,...s.grants]);
+      changed();
+      show("suggestions");
+    });
+    apply.disabled = !accepted && boxes.length > 0;
+    for (const box of boxes) box.onchange = () => { apply.disabled = boxes.some(b => !b.checked); };
+    if (!accepted) button(card,"Dismiss",() => { dismissed.add(item); show("suggestions"); });
+  }
+}
+
 function suggestions(focus) {
+  if (drift) return driftReview();
   const heading = add(panel,"h1","Suggested relationships");
   heading.tabIndex = -1;
   heading.focus();
@@ -232,6 +287,8 @@ function show(section,key,edge,restore) {
   for (const node of [side,panel,el("result")]) node.replaceChildren();
   el("preview").hidden = !review;
   for (const [id,group,title] of [["edit","objects","Objects"],["policies","purposes","Purposes"],["reviewBtn","review","Review"]]) {
+    el(id).hidden = drift && group !== "review";
+    if (el(id).hidden) continue;
     el(id).onclick = () => show(group,keys(model[group])[0]);
     el(id).setAttribute("aria-pressed",page === group);
     if (group === "review") continue;
@@ -422,7 +479,7 @@ function renderReview() {
   add(report,"h2","Policy changes");
   for (const [object,old] of Object.entries(opening.model.objects)) {
     for (const [column,prop] of Object.entries(old.properties)) {
-      if (prop.tags?.includes("identifier") && !model.objects[object].properties[column].tags?.includes("identifier"))
+      if (prop.tags?.includes("identifier") && has(model.objects[object].properties,column) && !model.objects[object].properties[column].tags?.includes("identifier"))
         add(report,"p","Identifier protection removed · "+object+"."+column).className="warning";
     }
   }

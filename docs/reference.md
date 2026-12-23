@@ -9,6 +9,9 @@ onto auth logout google                               # remove the local grant
 onto demo [--interactive [--output <file>]]
 onto doctor [--connect]
 onto discover --links [purpose]                         # scan current local data for relationships
+onto drift [--from FILE] [--json] [--check]             # local source schema and impact
+onto drift --baseline FILE                             # new private schema file
+onto drift --from FILE --review                        # connected rename review in Author
 onto author                                            # offline local editor and YAML export
 onto diff <revision> [--json] [--check]
 onto diff --from <file> [--json] [--check]

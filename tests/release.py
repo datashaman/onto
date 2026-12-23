@@ -266,6 +266,11 @@ def postgres_source(socket):
         DATABASE_URL="invalid", **settings)
     config = Path("ontology.yaml")
     yaml = config.read_text()
+    run("drift", "--baseline", "crm-schema.json", **settings)
+    run("drift", "--from", "crm-schema.json", "--check", **settings)
+    sql("ALTER TABLE sales.orders RENAME COLUMN buyer_id TO client_id")
+    assert "client_id" in run("drift", "--from", "crm-schema.json", **settings)
+    sql("ALTER TABLE sales.orders RENAME COLUMN client_id TO buyer_id")
     assert "postgres://crm/sales/customers" in yaml and "identifier" in yaml
     assert not any(token in yaml for token in ("ignored", "no_key", "pair", "reader@", "private@example.org"))
     run("test")

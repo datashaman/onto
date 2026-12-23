@@ -19,6 +19,26 @@ async function check(browser,width) {
   await page.goto(url);
   await input("Operator token").fill(token);
   await enter("Open project");
+  if (scenario === "drift") {
+    await enter("Dismiss");
+    await enter("Undo dismissal");
+    for (let i = 0; i < 2; ++i) {
+      assert(await page.getByRole("button",{name:"Accept rename"}).isDisabled());
+      await input("Approve sales reads orders.client_id").press("Space");
+      await enter("Accept rename");
+      if (!i) await enter("Undo rename");
+    }
+    await enter("Review & export");
+    await page.getByText("Configuration valid",{exact:false}).waitFor();
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    const download = page.waitForEvent("download");
+    await enter("Download ontology.yaml");
+    await (await download).saveAs(out);
+    assert.deepEqual(errors,[]);
+    await page.close();
+    console.log("Schema repair",width,"passed");
+    return;
+  }
   if (scenario === "links") {
     await page.getByText("orders.buyer_id → buyers.id",{exact:true}).waitFor();
     await enter("Dismiss");

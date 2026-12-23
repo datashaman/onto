@@ -135,31 +135,39 @@ pub async fn discover(input: &str, mut args: &[&str]) -> Result<BTreeMap<String,
 }
 
 // Group by workbook so a join cannot mix two responses from the same spreadsheet.
-pub async fn batches<'a>(
+pub async fn tables<'a>(
     dir: &Path,
     objects: impl Iterator<Item = (&'a str, &'a Object)>,
-) -> Result<BTreeMap<String, RecordBatch>> {
+) -> Result<BTreeMap<String, Table>> {
     let mut books = BTreeMap::<_, Vec<_>>::new();
-    for (name, ob) in objects {
+    for (_, ob) in objects {
         if let Some(s) = ob.source.as_deref().filter(|s| matches(s)) {
             let (base, id) = source(s)?;
-            books.entry(base).or_default().push((name, ob, id));
+            books.entry(base).or_default().push((ob, id));
         }
     }
     let mut out = BTreeMap::new();
     for (base, group) in books {
-        let tabs = group.iter().map(|g| g.2).collect();
-        let root = group[0].1.snapshot_root.as_deref().unwrap_or(dir);
-        let mut tables = BTreeMap::new();
+        let tabs = group.iter().map(|g| g.1).collect();
+        let root = group[0].0.snapshot_root.as_deref().unwrap_or(dir);
         for tab in read(root, base, Selection { tabs, discovery: false, guided: false }).await? {
-            if tables.insert(tab.source, Table::parse(tab.rows?, None)?).is_some() {
+            if out.insert(tab.source, Table::parse(tab.rows?, None)?).is_some() {
                 return Err("ambiguous worksheet".into());
             }
         }
-        for (name, ob, _) in group {
-            let t = tables
-                .get(ob.source.as_ref().unwrap())
-                .ok_or_else(|| format!("{name}: worksheet missing or hidden"))?;
+    }
+    Ok(out)
+}
+
+pub async fn batches<'a>(
+    dir: &Path,
+    objects: impl Iterator<Item = (&'a str, &'a Object)> + Clone,
+) -> Result<BTreeMap<String, RecordBatch>> {
+    let tables = tables(dir, objects.clone()).await?;
+    let mut out = BTreeMap::new();
+    for (name, ob) in objects {
+        if let Some(path) = ob.source.as_deref().filter(|s| matches(s)) {
+            let t = tables.get(path).ok_or_else(|| format!("{name}: worksheet missing or hidden"))?;
             out.insert(name.to_owned(), t.batch(ob).map_err(|e| format!("{name}: {e}"))?);
         }
     }

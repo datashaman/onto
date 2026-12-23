@@ -48,6 +48,8 @@ def exercise(source, *args, **settings):
     run("doctor")
     run("compare", "local", "local")
     run("doctor", "--connect", **settings)
+    run("drift", "--baseline", "database-schema.json", **settings)
+    assert not json.loads(run("drift", "--from", "database-schema.json", "--check", "--json", **settings))["findings"]
     assert not Path(".onto").exists()
     config.write_text(
         text.replace("reads: []", 'reads: ["orders.*", "codes.*", customers.id, customers.name]').replace(

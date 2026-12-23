@@ -88,7 +88,7 @@ async fn catalog(conn: &mut PgConnection, schema: &str, tables: &[String]) -> Re
     let rows = sqlx::query(
         "SELECT c.relname::text, a.attname::text, format_type(a.atttypid,a.atttypmod),
                 EXISTS (SELECT FROM pg_constraint p WHERE p.conrelid = c.oid AND p.contype = 'p' AND p.conkey = ARRAY[a.attnum]),
-                has_table_privilege(c.oid,'DELETE,TRUNCATE') OR has_any_column_privilege(c.oid,'INSERT,UPDATE')
+                has_table_privilege(c.oid,'DELETE,TRUNCATE') OR has_any_column_privilege(c.oid,'INSERT,UPDATE'), NOT a.attnotnull
          FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
          JOIN pg_attribute a ON a.attrelid = c.oid
          WHERE n.nspname = $1 AND c.relkind IN ('r','p') AND a.attnum > 0 AND NOT a.attisdropped
@@ -111,6 +111,7 @@ async fn catalog(conn: &mut PgConnection, schema: &str, tables: &[String]) -> Re
         if row.try_get::<bool, _>(3)? {
             data.key = field.clone();
         }
+        data.nullable.insert(field.clone(), row.try_get(5)?);
         data.fields.insert(field, column_type(row.try_get(2)?));
     }
     for table in tables {
@@ -119,6 +120,23 @@ async fn catalog(conn: &mut PgConnection, schema: &str, tables: &[String]) -> Re
         }
     }
     Ok(out)
+}
+
+pub async fn metadata(path: &str) -> Result<Option<Dataset>> {
+    let (alias, schema, table) = source(path)?;
+    let mut conn = connection(alias, false).await?;
+    let mut tx = read_only(&mut conn).await?;
+    let identity: Option<(String, bool)> = sqlx::query_as(
+        "SELECT c.oid::text, bool_and(has_column_privilege(c.oid,a.attnum,'SELECT'))
+         FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+         JOIN pg_attribute a ON a.attrelid=c.oid AND a.attnum>0 AND NOT a.attisdropped
+         WHERE n.nspname=$1 AND c.relname=$2 GROUP BY c.oid"
+    ).bind(schema).bind(table).fetch_optional(&mut *tx).await?;
+    let Some((oid, readable)) = identity else { return Ok(None) };
+    if !readable { return Err("incomplete column visibility".into()); }
+    let mut data = catalog(&mut tx, schema, &[table.into()]).await?.remove(table).ok_or("missing table")?;
+    data.source = format!("{path}#{oid}");
+    Ok(Some(data))
 }
 
 pub async fn discover(alias: &str, args: &[&str]) -> Result<BTreeMap<String, Dataset>> {

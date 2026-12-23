@@ -78,7 +78,7 @@ fn column(ty: &str) -> Option<DataType> {
 pub(super) async fn catalog(db: &mut MySqlConnection, tables: &[String], discover: bool) -> Result<(Tables, Links)> {
     let mut out = Tables::new();
     let mut rows = sqlx::query(
-        "SELECT c.TABLE_NAME,c.COLUMN_NAME,c.COLUMN_TYPE,k.pk,c.EXTRA,c.PRIVILEGES
+        "SELECT c.TABLE_NAME,c.COLUMN_NAME,c.COLUMN_TYPE,k.pk,c.EXTRA,c.PRIVILEGES,c.IS_NULLABLE
         FROM information_schema.COLUMNS c JOIN information_schema.TABLES t
         ON t.TABLE_SCHEMA=c.TABLE_SCHEMA AND t.TABLE_NAME=c.TABLE_NAME
         LEFT JOIN (SELECT TABLE_SCHEMA,TABLE_NAME,MIN(COLUMN_NAME) AS pk
@@ -109,6 +109,7 @@ pub(super) async fn catalog(db: &mut MySqlConnection, tables: &[String], discove
             && !extra.contains(" generated")
             && row.try_get::<&str, _>(5)?.split(',').any(|v| v == "select")
         {
+            data.nullable.insert(name.clone(), row.try_get::<&str, _>(6)? == "YES");
             data.fields.insert(name, ty);
         } else if discover {
             eprintln!("Skipped unsupported column {table:?}.{name:?}");

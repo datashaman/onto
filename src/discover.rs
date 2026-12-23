@@ -55,6 +55,7 @@ pub(super) struct Dataset {
     pub http: Option<Value>,
     pub source: String,
     pub json: bool,
+    pub nullable: BTreeMap<String, bool>,
     pub fields: BTreeMap<String, DataType>,
     pub links: Map<String, Value>,
     pub key: String,

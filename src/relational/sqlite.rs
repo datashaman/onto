@@ -81,7 +81,7 @@ pub(super) async fn catalog(db: &mut SqliteConnection, tables: &[String], discov
         }
         let data = out.entry(table.clone()).or_default();
         let mut pk = vec![];
-        for row in sqlx::query("SELECT name,type,pk,hidden FROM pragma_table_xinfo(?) ORDER BY cid")
+        for row in sqlx::query("SELECT name,type,pk,hidden,[notnull] FROM pragma_table_xinfo(?) ORDER BY cid")
             .bind(&table)
             .fetch_all(&mut *db)
             .await?
@@ -104,6 +104,7 @@ pub(super) async fn catalog(db: &mut SqliteConnection, tables: &[String], discov
                 && plain(&name)
                 && row.try_get::<i64, _>(3)? == 0
             {
+                data.nullable.insert(name.clone(), row.try_get::<i64, _>(4)? == 0);
                 data.fields.insert(name, ty);
             } else if discover {
                 eprintln!("Skipped unsupported column {table:?}.{name:?}");

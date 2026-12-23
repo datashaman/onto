@@ -78,6 +78,28 @@ pub async fn discover(dir: &str, args: &[&str]) -> Result<Tables> {
     Ok(datasets)
 }
 
+pub async fn metadata(path: &str) -> Result<Option<discover::Dataset>> {
+    let (base, table) = source(path)?;
+    let (engine, location, schema) = database(base)?;
+    let tables = &[table.to_owned()];
+    if engine == "sqlite" {
+        return Ok(sqlite::catalog(&mut sqlite::open(Path::new("."), location).await?, tables, false).await?.0.remove(table));
+    }
+    let mut db = mysql::open(engine, location, schema).await?;
+    let data = mysql::catalog(&mut db, tables, false).await?.0.remove(table);
+    if data.is_none() {
+        // A hidden table is indistinguishable from a missing one in information_schema.
+        let sql = format!("SELECT 1 FROM `{table}` LIMIT 0");
+        if let Err(sqlx::Error::Database(e)) = sqlx::query(AssertSqlSafe(sql)).execute(&mut db).await
+            && e.try_downcast_ref::<sqlx::mysql::MySqlDatabaseError>().is_some_and(|err| err.number() == 1146)
+        {
+            return Ok(None);
+        }
+        return Err("cannot inspect table".into());
+    }
+    Ok(data)
+}
+
 pub async fn batch(dir: &Path, path: &str, ob: &Object, schema_only: bool) -> Result<RecordBatch> {
     let (base, table) = source(path)?;
     let (engine, location, schema) = database(base)?;

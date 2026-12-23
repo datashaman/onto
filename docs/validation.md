@@ -21,11 +21,13 @@ cargo build --locked
 driver=$(mktemp -d)
 npm install --prefix "$driver" --no-audit --no-fund --ignore-scripts playwright-core@1.66.1
 NODE_PATH="$driver/node_modules" python3 -B tests/guided.py target/debug/onto --browser
+NODE_PATH="$driver/node_modules" python3 -B tests/drift.py target/debug/onto --browser
 NODE_PATH="$driver/node_modules" python3 -B tests/relationships.py target/debug/onto --browser
 NODE_PATH="$driver/node_modules" python3 -B tests/explorer.py target/debug/onto
 ```
 
 - [ ] Time the [guided setup walkthrough](specs/guided-onboarding.md#1-walkthrough) on a private test sheet after sign-in. Target under one minute to the first authenticated page. Check all 39 rows, confirm other tabs are excluded and reopen the keyed copy in a fresh shell.
+- [ ] Complete the [drift walkthrough](specs/schema-drift.md#1-walkthrough). Check both purposes and confirm the old baseline still blocks deployment.
 - [ ] Time the [relationship walkthrough](specs/relationship-discovery.md#1-walkthrough) from scan to Explorer traversal. Target under two minutes. Verify the restricted purpose cannot follow the link.
 - [ ] Complete the [authoring walkthrough](specs/visual-ontology-authoring.md#1-walkthrough). Check the exported file in a fresh explorer and verify that stale validation cannot enable download.
 - [ ] Search for `120000`, follow Listing 1 to Agent 7, open Listing 2 via Incoming and retrace the path. Verify the filtered row and focus return. Repeat at 390 pixels using only the keyboard.
