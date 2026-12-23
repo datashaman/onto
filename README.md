@@ -6,6 +6,8 @@ Use the same rules from the CLI, the browser explorer or an MCP client.
 
 ## Why use Onto?
 
+- **Describe a change in plain language.** [Ask Author](docs/usage.md#describe-an-ontology-in-plain-language)
+  to draft objects, links and rules. Review the resulting permissions before accepting.
 - **Control what each task can see.** A purpose grants access to specific fields.
   Onto checks permissions with [Cedar](https://www.cedarpolicy.com/). SQL returns
   NULL for hidden fields and zero rows for objects with no readable fields.

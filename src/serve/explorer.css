@@ -71,16 +71,16 @@ td button {padding:5px 12px;white-space:pre-wrap}
 #result dt,#result dd {border-top:1px solid #d8dfda;padding:12px;margin:0}
 #result dd {white-space:pre-wrap;color:#19362f;font-size:16px}
 #result>button,#result details {margin:14px 8px 0 0}
-#map {overflow:auto;background:radial-gradient(#d4dfd9 1px,transparent 1px) 0 0/16px 16px;border-radius:12px;background-color:#f6f9f7}
-#map svg {display:block;margin:auto}
-#map text {font:600 15px system-ui;text-anchor:middle;dominant-baseline:central;fill:#174c40}
-#map .edge {paint-order:stroke;stroke:#f6f9f7;stroke-width:6px;font-size:13px}
-#map g {cursor:pointer}
-#map rect {stroke:#63867b;fill:white}
-#map .neighbor rect {fill:#d8ede2}
-#map .selected rect {fill:#174c40}
-#map .selected text {fill:white}
-#map g:hover rect {stroke:#b46507;stroke-width:3}
+.objectMap {overflow:auto;background:radial-gradient(#d4dfd9 1px,transparent 1px) 0 0/16px 16px;border-radius:12px;background-color:#f6f9f7}
+.objectMap svg {display:block;margin:auto}
+.objectMap text {font:600 15px system-ui;text-anchor:middle;dominant-baseline:central;fill:#174c40}
+.objectMap .edge {paint-order:stroke;stroke:#f6f9f7;stroke-width:6px;font-size:13px}
+.objectMap g {cursor:pointer}
+.objectMap rect {stroke:#63867b;fill:white}
+.objectMap .neighbor rect {fill:#d8ede2}
+.objectMap .selected rect {fill:#174c40}
+.objectMap .selected text {fill:white}
+.objectMap g:hover rect {stroke:#b46507;stroke-width:3}
 #result ul {list-style:none;padding:0}
 #result li {display:flex;align-items:center;flex-wrap:wrap;gap:12px;padding:8px 0;border-bottom:1px solid #d8dfda;font-size:14px}
 @media(max-width:760px){
@@ -90,7 +90,7 @@ td button {padding:5px 12px;white-space:pre-wrap}
   nav button {padding:8px 6px}
   th,td {min-width:68px;padding:5px}
   #result dt,#result dd {padding:8px 5px}
-  #map svg {max-width:100%;height:auto}
+  .objectMap svg {max-width:100%;height:auto}
 }
 #playground {border-top:1px solid #ccd5cf;margin-top:20px}
 #playground button {margin:12px 8px 0 0}
@@ -125,3 +125,9 @@ td button {padding:5px 12px;white-space:pre-wrap}
 .author #changes pre {white-space:pre-wrap;overflow-wrap:anywhere}
 .author #result:empty {margin:0}
 .author .changed {background:#fff4e3}
+#assist {background:#f2f7f4;border:1px solid #c5d9cc;padding:16px;border-radius:12px;margin:16px 0;overflow-wrap:anywhere}
+#assist pre {white-space:pre-wrap;overflow-wrap:anywhere;max-height:22rem;overflow:auto}
+#assist #context {display:flex;flex-wrap:wrap;gap:10px}
+#assist #context label {margin:0;font-weight:400}
+#assist #proposal {overflow:auto}
+#assist h2 {margin-top:12px}

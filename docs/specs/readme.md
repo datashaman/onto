@@ -25,7 +25,7 @@ The next release lets operators describe an ontology in plain language, answer c
 | [v0.22.0 · Relationship discovery](relationship-discovery.md) | Released | Find likely links across sources, inspect unmatched references and approve relationships in Author. |
 | [v0.23.0 · Schema drift and guided migration](schema-drift.md) | Released | Compare live sources with a reviewed schema, trace broken dependencies and approve simple column renames in Author. |
 | [v0.24.0 · Data freshness and scheduled monitoring](source-freshness.md) | Released | Check source health and update times, schedule checks and see permission-aware warnings in Explorer and MCP. |
-| [v0.25.0 · Natural language ontology authoring](natural-language-authoring.md) | Proposed | Create or revise an ontology conversationally, review the effects on access and export validated YAML. |
+| [v0.25.0 · Natural language ontology authoring](natural-language-authoring.md) | In progress | Create or revise an ontology conversationally, review the effects on access and export validated YAML. |
 
 ## Who chooses Onto and why
 

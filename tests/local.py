@@ -27,7 +27,7 @@ def serve(binary, project, *purpose, author=False, **settings):
     env = dict(PATH=os.environ["PATH"], USER="tester", ONTO_DIR=str(project), **settings)
     with tempfile.TemporaryFile(mode="w+") as log:
         with subprocess.Popen(
-            ([binary, "author"] if author else [binary, "serve", "--local", *purpose]), env=env, stderr=log, stdout=subprocess.PIPE
+            ([binary, "author", *purpose] if author else [binary, "serve", "--local", *purpose]), env=env, stderr=log, stdout=subprocess.PIPE
         ) as proc:
             try:
                 # Read from an independent descriptor so the child keeps appending.

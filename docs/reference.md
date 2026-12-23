@@ -14,6 +14,7 @@ onto drift [--from FILE] [--json] [--check]             # local source schema an
 onto drift --baseline FILE                             # new private schema file
 onto drift --from FILE --review                        # connected rename review in Author
 onto author                                            # offline local editor and YAML export
+onto author --assist [--new]                           # optional conversational editor
 onto diff <revision> [--json] [--check]
 onto diff --from <file> [--json] [--check]
 onto inspect <dataset> <tenant> --output <file>
@@ -53,6 +54,8 @@ See [recorded versions](usage.md#recorded-versions) for capture requirements, co
 
 See [compare purposes](usage.md#compare-purposes) for the difference between
 schema visibility, relationship traversal and an action grant.
+
+See [Describe an ontology in plain language](usage.md#describe-an-ontology-in-plain-language) for model setup and privacy.
 
 See [Monitor source freshness](usage.md#monitor-source-freshness) for rules, exit codes and scheduling.
 

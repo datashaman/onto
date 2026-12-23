@@ -24,6 +24,10 @@ impl Local {
         if let Mode::Preview(data) = mode {
             return Self::bind(App::Preview(data.clone()), TcpListener::bind(addr).await?, "", "").await;
         }
+        if let Mode::Assist(new) = mode {
+            let editor = author::Editor::assisted(*new)?;
+            return Self::bind(App::Author(Arc::new(editor)), TcpListener::bind(addr).await?, "", "").await;
+        }
         let yaml = fs::read_to_string("ontology.yaml").map_err(|_| "cannot read ontology.yaml, check ONTO_DIR")?;
         let o = load(&yaml).map_err(|_| "invalid ontology.yaml, run onto doctor")?;
         if o.security.is_some() {
@@ -65,7 +69,7 @@ impl Local {
                 server.local_http = true;
                 (App::Explorer(Box::new(server)), listener, purpose)
             }
-            Mode::Preview(_) | Mode::Shared => unreachable!(),
+            Mode::Preview(_) | Mode::Assist(_) | Mode::Shared => unreachable!(),
         };
         Self::bind(app, listener, &purpose, backend).await
     }
@@ -173,7 +177,7 @@ Use only on this machine. Inspect history before repeating an edit after a lost 
         let (mime, body) = match (req.method().as_str(), req.uri().path()) {
             ("GET", "/") if author => ("text/html; charset=utf-8", include_str!("author.html")),
             ("GET", "/author.js") if author => {
-                ("text/javascript; charset=utf-8", concat!(include_str!("graph.js"), include_str!("author.js")))
+                ("text/javascript; charset=utf-8", concat!(include_str!("graph.js"), include_str!("author.js"), include_str!("assist.js")))
             }
             ("GET", "/") => ("text/html; charset=utf-8", include_str!("explorer.html")),
             ("GET", "/explorer.js") if matches!(self.app, App::Preview(_)) => {

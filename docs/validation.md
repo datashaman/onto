@@ -21,6 +21,7 @@ cargo build --locked
 driver=$(mktemp -d)
 npm install --prefix "$driver" --no-audit --no-fund --ignore-scripts playwright-core@1.66.1
 NODE_PATH="$driver/node_modules" python3 -B tests/guided.py target/debug/onto --browser
+NODE_PATH="$driver/node_modules" python3 -B tests/assist.py target/debug/onto --browser
 NODE_PATH="$driver/node_modules" python3 -B tests/status.py target/debug/onto --browser
 NODE_PATH="$driver/node_modules" python3 -B tests/drift.py target/debug/onto --browser
 NODE_PATH="$driver/node_modules" python3 -B tests/relationships.py target/debug/onto --browser
@@ -28,6 +29,7 @@ NODE_PATH="$driver/node_modules" python3 -B tests/explorer.py target/debug/onto
 ```
 
 - [ ] Time the [guided setup walkthrough](specs/guided-onboarding.md#1-walkthrough) on a private test sheet after sign-in. Target under one minute to the first authenticated page. Check all 39 rows, confirm other tabs are excluded and reopen the keyed copy in a fresh shell.
+- [ ] Repeat the [dispatch walkthrough](specs/natural-language-authoring.md#1-walkthrough) with synthetic data on local and hosted models. Record elapsed time, provider latency, turns and incorrect grants. Target under three minutes.
 - [ ] Run the [inventory walkthrough](specs/source-freshness.md#1-walkthrough) in under two minutes. Stop the schedule and verify the overdue warning.
 - [ ] Complete the [drift walkthrough](specs/schema-drift.md#1-walkthrough). Check both purposes and confirm the old baseline still blocks deployment.
 - [ ] Time the [relationship walkthrough](specs/relationship-discovery.md#1-walkthrough) from scan to Explorer traversal. Target under two minutes. Verify the restricted purpose cannot follow the link.

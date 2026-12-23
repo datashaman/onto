@@ -282,6 +282,62 @@ Choose a narrower purpose if you exceed 1,000 compatible field pairs or
 the configured query limits. For a worked example, follow the
 [Excel and SQLite walkthrough](specs/relationship-discovery.md#1-walkthrough).
 
+## Describe an ontology in plain language
+
+Start with an existing project or use `onto init` to discover its schema.
+For a blank draft in a directory without `ontology.yaml`, add `--new`.
+Configure an OpenAI-compatible chat completions server with JSON object
+output in the operator's environment. Replace the example address and model with your own.
+
+```sh
+export ONTO_AUTHOR_BASE_URL=http://127.0.0.1:8080/v1
+export ONTO_AUTHOR_MODEL=local-model
+onto author --assist
+```
+
+Use HTTPS for remote servers. Supply `ONTO_AUTHOR_API_KEY` through your
+secret manager if needed. The process sends it only to the configured
+provider. Keep it out of YAML and prompts. Author appends `/chat/completions`
+if needed. Redirects and automatic retries are disabled. For slower models,
+set `ONTO_QUERY_TIMEOUT_MS` up to 120000 before launching.
+
+1. Open the printed address and enter the private operator token. In
+   **Local source bindings and private settings**, associate a short name
+   with a file or connector, for example `{"orders":"orders.csv"}`. The
+   model receives the name. Enter private identities, tenant keys, filters,
+   shared security and execution choices in the local JSON editor. Choose
+   shared mode explicitly for a new shared project.
+2. Describe your goal. For example, “Use orders with columns id, total and
+   updated_at. The key is id. Let dispatch read id and total. Check for
+   updates within two hours with checks due every fifteen minutes.”
+3. Choose the schema to include. SQL, action rules and approval expressions
+   require explicit selection, including when revising a proposal. Select
+   **Preview messages** and inspect the entire conversation. **Send** makes
+   one request. Hosted providers may retain the text and schema names.
+   Keep sensitive values out of the conversation. Clear it to start over.
+4. Answer questions or revise the proposal. Check actual permissions in
+   **Access preview**. Verify each physical column, rule, derived result and
+   inherited grant. Local purposes cannot restrict individual rows. Select
+   **Accept into draft** after review or discard the proposal.
+5. Use **Review & export** to download the accepted draft. Keep a copy
+   before closing the tab. Test it in a trusted project before deployment.
+   Configuration checks leave sources, SQL execution and rule behavior
+   unverified. A freshness rule requires a [scheduled check](#schedule-checks).
+
+If a small model returns invalid changes, clear the conversation, include
+only the relevant schema and ask for one change at a time. In the listings
+example, select Listing and Agent. Ask for a dispatch purpose with explicit
+reads of `Listing.listing_id`, `Listing.agent_id`, `Agent.agent_id`,
+`Agent.name` and `Listing.price`. Accept after checking phone access is
+denied. Clear the conversation, include dispatch and request a separate
+`SetDispatchPrice` action on Listing, restricted to dispatch and setting
+only price with `price > 0` and `price <= 450000`. Check the proposed
+rules and grants even when the configuration passes validation.
+
+Plain `onto author` continues to work offline. Assisted sessions can also
+review shared projects. The model has no tools or access to source records.
+See the [dispatch walkthrough](specs/natural-language-authoring.md#1-walkthrough).
+
 ## Edit the ontology visually
 
 From an existing local project run `onto author`. Open the printed Author URL and
@@ -457,7 +513,7 @@ version. The operator history includes the original edit, evidence and reason.
 Decisions appear once in `onto events` as `keep`, `accept` or `replace`. Undo cannot
 reverse a decision. To override a released value again, make a fresh correction.
 
-Onto v0.24.0 can read snapshots from v0.13.0 through v0.23.0. Back up the project and upgrade all readers
+Onto v0.25.0 can read snapshots from v0.13.0 through v0.24.0. Back up the project and upgrade all readers
 and writers together before recording decisions. Older binaries cannot interpret
 release entries. Reviews use the same database and snapshot backups as history.
 
@@ -817,7 +873,7 @@ Run `onto doctor` for offline checks of configuration, file access, required env
 
 ### Check pull requests
 
-The [GitHub Action](../action.yml) uses a verified v0.24.0 Linux x86-64 archive. Obtain the reviewed release commit and archive SHA-256 independently of the candidate branch. In a consumer repository, set `ONTO_ACTION_COMMIT` to that full 40-character commit and `ONTO_ARCHIVE_SHA256` to the 64 lowercase hex digits for `onto-linux-x86_64.tar.gz`. Set `ONTO_CHECKOUT` to your trusted Onto checkout at that commit and render the [workflow template](../examples/github/policy-review.yml).
+The [GitHub Action](../action.yml) uses a verified v0.25.0 Linux x86-64 archive. Obtain the reviewed release commit and archive SHA-256 independently of the candidate branch. In a consumer repository, set `ONTO_ACTION_COMMIT` to that full 40-character commit and `ONTO_ARCHIVE_SHA256` to the 64 lowercase hex digits for `onto-linux-x86_64.tar.gz`. Set `ONTO_CHECKOUT` to your trusted Onto checkout at that commit and render the [workflow template](../examples/github/policy-review.yml).
 
 ```sh
 mkdir -p .github/workflows

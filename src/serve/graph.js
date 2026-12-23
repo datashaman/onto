@@ -11,19 +11,19 @@ function button(parent, label, click) {
   b.onclick = click;
   return b;
 }
-function drawGraph(catalog, view, edges, openNode, openLink, heading, allEdges=false) {
+function drawGraph(catalog, view, edges, openNode, openLink, heading, allEdges=false, target="result") {
   const names = Object.keys(catalog).sort();
   const neighbors = new Set();
   for (const direction of ["Incoming","Outgoing"]) {
     const reverse = direction === "Incoming";
-    add("result","h2",direction);
-    const links = add("result","ul","");
+    add(target,"h2",direction);
+    const links = add(target,"ul","");
     for (const {from,to,label,forward,incoming} of edges) {
       if (view.name !== (reverse ? to : from)) continue;
       const li = add(links,"li","");
       const edge = from + "." + label;
       const b = button(li,edge + " → " + to,() => openLink(from,label,to,reverse));
-      b.id = direction + "-" + edge;
+      if(target==="result") b.id = direction + "-" + edge;
       if (view.edge === edge) b.setAttribute("aria-current","true");
       if (!forward) add(li,"span","Requires justification");
       else if (reverse && !incoming) add(li,"span","Source key unavailable for browsing");
@@ -31,10 +31,12 @@ function drawGraph(catalog, view, edges, openNode, openLink, heading, allEdges=f
     }
     if (!links.childElementCount) add(links,"li","None");
   }
-  add("result","h2",heading);
-  const frame = add("result","div","");
-  frame.id = "map";
-  const list = add("result","ul","");
+  add(target,"h2",heading);
+  const frame = add(target,"div","");
+  frame.className="objectMap";
+  if(target==="result") frame.id="map";
+  const markerId=target==="result"?"arrow":"proposalArrow";
+  const list = add(target,"ul","");
   const radius = names.length === 1 ? 0 : Math.max(150, names.length * 33);
   const width = radius * 2 + 240, height = radius * 2 + 160;
   function svg(parent, tag, attrs) {
@@ -44,7 +46,7 @@ function drawGraph(catalog, view, edges, openNode, openLink, heading, allEdges=f
     return node;
   }
   const canvas = svg(frame,"svg",{viewBox:"0 0 " + width + " " + height,width,height,"aria-hidden":true});
-  const marker = svg(canvas,"marker",{id:"arrow",markerWidth:7,markerHeight:8,refX:6,refY:4,orient:"auto"});
+  const marker = svg(canvas,"marker",{id:markerId,markerWidth:7,markerHeight:8,refX:6,refY:4,orient:"auto"});
   svg(marker,"path",{d:"M0 0 L7 4 L0 8 Z",fill:"#417766"});
   const nodes = new Map();
   for (const [i,name] of names.entries()) {
@@ -71,7 +73,7 @@ function drawGraph(catalog, view, edges, openNode, openLink, heading, allEdges=f
     const path = a === b ?
       `M${a.x-42} ${a.y-23} c-25 ${-55-lane*30} 109 ${-55-lane*30} 84 0` :
       `M${a.x} ${a.y} Q${x} ${y} ${b.x+(x-b.x)*scale} ${b.y+(y-b.y)*scale}`;
-    const line = svg(canvas,"path",{d:path,stroke:"#417766","stroke-width":2,fill:"none","marker-end":"url(#arrow)"});
+    const line = svg(canvas,"path",{d:path,stroke:"#417766","stroke-width":2,fill:"none","marker-end":"url(#"+markerId+")"});
     if (view.edge === from + "." + label) {
       line.setAttribute("stroke","#b46507");
       line.setAttribute("stroke-width",4);
@@ -79,7 +81,7 @@ function drawGraph(catalog, view, edges, openNode, openLink, heading, allEdges=f
     const mid = line.getPointAtLength(line.getTotalLength()/2);
     const caption = svg(canvas,"text",{x:mid.x,y:mid.y,class:"edge"});
     caption.textContent = label;
-    const control = el((view.name === from ? "Outgoing-" : "Incoming-") + from + "." + label);
+    const control = target==="result" && el((view.name === from ? "Outgoing-" : "Incoming-") + from + "." + label);
     if (control || allEdges) {
       line.setAttribute("cursor","pointer");
       caption.setAttribute("cursor","pointer");

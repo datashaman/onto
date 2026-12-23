@@ -5,10 +5,11 @@ pub(super) struct Editor {
     model: Value,
     original: Ontology,
     scan: Option<Value>,
+    provider: Option<assist::Provider>,
 }
 
-// Only HTTP page size and cache lifetime accept numeric leaves.
-fn document(yaml: &str) -> Result<Value> {
+// Assisted drafts also allow numeric approval expiry in shared projects.
+fn document(yaml: &str, assisted: bool) -> Result<Value> {
     fn supported(v: &Value) -> bool {
         match v {
             Value::Object(m) => m.values().all(supported),
@@ -26,6 +27,11 @@ fn document(yaml: &str) -> Result<Value> {
             }
         }
     }
+    if assisted && let Some(actions) = check["actions"].as_object_mut() {
+        for a in actions.values_mut() {
+            if let Some(v) = a.pointer_mut("/approval/expires_in_seconds") && v.is_u64() { *v = json!(""); }
+        }
+    }
     if !supported(&check) {
         return Err("quote non-string scalars before authoring".into());
     }
@@ -33,10 +39,22 @@ fn document(yaml: &str) -> Result<Value> {
 }
 
 impl Editor {
+    pub fn assisted(new: bool) -> Result<Self> {
+        let provider = assist::Provider::setup(new)?;
+        let yaml = if new {
+            assist::absent()?;
+            "objects: {}\npurposes: {}\nactions: {}\n".to_owned()
+        } else {
+            std::fs::read_to_string("ontology.yaml").map_err(|_| "cannot read ontology.yaml")?
+        };
+        let original = load(&yaml).map_err(|_| "invalid ontology.yaml, run onto doctor")?;
+        let model = document(&yaml,true)?;
+        Ok(Self {yaml, original, model, scan:None, provider:Some(provider)})
+    }
     pub fn open(yaml: String, original: Ontology, scan: Option<Value>) -> Result<Self> {
         let model =
-            document(&yaml).map_err(|_| "unsupported ontology.yaml, check duplicate keys and quote scalar values")?;
-        Ok(Self { yaml, model, original, scan })
+            document(&yaml, false).map_err(|_| "unsupported ontology.yaml, check duplicate keys and quote scalar values")?;
+        Ok(Self { yaml, model, original, scan, provider: None })
     }
 
     // A forged request must not silently drop settings the editor cannot display.
@@ -72,6 +90,7 @@ impl Editor {
                     data["scan"] = scan.clone();
                     data["scan"].as_object_mut().unwrap().remove("private");
                 }
+                if let Some(p) = &self.provider { data["assist"] = p.open(); }
                 return Ok(data);
             }
             Some("validate") => false,
@@ -81,6 +100,26 @@ impl Editor {
         let model = &request["model"];
         let yaml = if model == &self.model { self.yaml.clone() } else { serde_norway::to_string(model)? };
         let proposed = load(&yaml)?;
+        if let Some(p) = &self.provider {
+            check_size(&proposed)?;
+            if document(&yaml,true)? != *model || (!p.new && proposed.security.is_some()!=self.original.security.is_some()) {
+                return Err("Cannot change project mode or lose settings".into());
+            }
+            if export {
+                if p.new { assist::absent()?; }
+                else if std::fs::read("ontology.yaml").ok().as_deref()!=Some(self.yaml.as_bytes()) {
+                    return Err("Project changed. Reopen before exporting.".into());
+                }
+                p.export(&request)?;
+                return Ok(json!({"yaml":yaml}));
+            }
+            let mut report = diff::review(&self.original,&proposed)?;
+            report["yaml"]=json!(yaml);
+            if !p.new || proposed.objects.values().any(|o|o.source.is_some()) {
+                report["review"]=p.review(&request)?;
+            }
+            return Ok(report)
+        }
         let editable = if let Some(scan) = self.scan.as_ref().filter(|s| s.get("private").is_some()) {
             if !drift::approved(&self.model, model, scan, &request["approvals"]) {
                 return Err("Approve the rename and each grant before export. Other changes require manual review.".into());
@@ -99,7 +138,7 @@ impl Editor {
             return Err("Existing names, actions, derived objects and shared settings cannot be changed here.".into());
         }
         check_size(&proposed)?;
-        if document(&yaml)? != *model {
+        if document(&yaml, false)? != *model {
             return Err("cannot round-trip this local configuration".into());
         }
         if export {
@@ -114,6 +153,11 @@ impl Editor {
     }
 
     pub async fn respond(self: &Arc<Self>, request: Value, limits: &limits::Limits) -> std::result::Result<Reply, Status> {
+        if let Some(p) = &self.provider && !matches!(request["operation"].as_str(),Some("open"|"validate"|"export")) {
+            let result = p.handle(request,limits).await.unwrap_or_else(|e|json!({"error":e.to_string()}));
+            if result.to_string().len()>limits.bytes {return Err(Status::PAYLOAD_TOO_LARGE)}
+            return Ok(reply(Status::OK,result));
+        }
         let export = request["operation"] == "export";
         let editor = self.clone();
         let rows = limits.rows;

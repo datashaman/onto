@@ -964,7 +964,7 @@ async fn plan_rule(ctx: &SessionContext, rule: &str) -> Result<DataFrame> {
     Ok(df)
 }
 
-const USAGE: &str = "usage: onto auth <login|status|logout> google\n       onto compare <left-purpose> <right-purpose> [--json]\n       onto conflicts <purpose> [<Object> <key>]\n       onto snapshot <create|list>\n       onto events [--after CURSOR] [--follow]\n       onto changes <purpose> <Object> <key> --from VERSION --to VERSION [--impact]\n       onto diff <revision | --from FILE> [--json] [--check]\n       onto status [--refresh] [--json] [--check]\n       onto drift [--baseline FILE | --from FILE] [--check] [--json] [--review]\n       onto doctor [--connect]\n       onto discover --links [purpose]\n       onto author\n       onto serve [--local [purpose]]\n       onto approvals <list|unsettled>\n       onto approvals <show|approve|reject|reconcile|cancel> <approval-id>\n       onto audit <dataset> <tenant> <request-id-or-receipt-or-approval-id>\n       onto history <dataset> <tenant> <Object> <key>\n       onto demo [--interactive [--output FILE]]\n       onto inspect <dataset> <tenant> --output FILE\n       onto init [--playground]\n       onto init <Google Sheets URL>\n       onto init --guided <./FILE.xlsx|sheets://alias|database> [--schema NAME]\n       onto init <directory> [Object=key ...]\n       onto init <./FILE.xlsx|sheets://alias> [--sheet NAME ...] [Object=key ...]\n       onto init https://host/path --alias NAME [--auth bearer|api_key|none] [--items FIELD] [--object NAME] [--cursor PARAM FIELD | --offset PARAM LIMIT SIZE | --next FIELD PARAM] [Object=key]\n       onto init sqlite://./FILE [--table NAME ...]\n       onto init <postgres|mysql|mariadb>://alias --schema NAME [--table NAME ...]\n       onto test\n       onto explain <purpose> <Object.field>\n       onto history <Object> <key>\n       onto policies\n       onto query <purpose> <sql> [justification] [--at VERSION]\n       onto get <purpose> <Object> <key> [justification] [--at VERSION]\n       onto act <purpose> <Action> <key> <params-json> <reason>\n       onto mcp <purpose>";
+const USAGE: &str = "usage: onto auth <login|status|logout> google\n       onto compare <left-purpose> <right-purpose> [--json]\n       onto conflicts <purpose> [<Object> <key>]\n       onto snapshot <create|list>\n       onto events [--after CURSOR] [--follow]\n       onto changes <purpose> <Object> <key> --from VERSION --to VERSION [--impact]\n       onto diff <revision | --from FILE> [--json] [--check]\n       onto status [--refresh] [--json] [--check]\n       onto drift [--baseline FILE | --from FILE] [--check] [--json] [--review]\n       onto doctor [--connect]\n       onto discover --links [purpose]\n       onto author [--assist [--new]]\n       onto serve [--local [purpose]]\n       onto approvals <list|unsettled>\n       onto approvals <show|approve|reject|reconcile|cancel> <approval-id>\n       onto audit <dataset> <tenant> <request-id-or-receipt-or-approval-id>\n       onto history <dataset> <tenant> <Object> <key>\n       onto demo [--interactive [--output FILE]]\n       onto inspect <dataset> <tenant> --output FILE\n       onto init [--playground]\n       onto init <Google Sheets URL>\n       onto init --guided <./FILE.xlsx|sheets://alias|database> [--schema NAME]\n       onto init <directory> [Object=key ...]\n       onto init <./FILE.xlsx|sheets://alias> [--sheet NAME ...] [Object=key ...]\n       onto init https://host/path --alias NAME [--auth bearer|api_key|none] [--items FIELD] [--object NAME] [--cursor PARAM FIELD | --offset PARAM LIMIT SIZE | --next FIELD PARAM] [Object=key]\n       onto init sqlite://./FILE [--table NAME ...]\n       onto init <postgres|mysql|mariadb>://alias --schema NAME [--table NAME ...]\n       onto test\n       onto explain <purpose> <Object.field>\n       onto history <Object> <key>\n       onto policies\n       onto query <purpose> <sql> [justification] [--at VERSION]\n       onto get <purpose> <Object> <key> [justification] [--at VERSION]\n       onto act <purpose> <Action> <key> <params-json> <reason>\n       onto mcp <purpose>";
 
 #[tokio::main]
 async fn main() -> Result<()> {
@@ -1011,8 +1011,13 @@ async fn cli(args: Vec<String>) -> Result<()> {
         return relationships::run(rest).await;
     }
     if author {
-        if argv.len() != 1 { eprintln!("usage: onto author"); std::process::exit(2); }
-        if let Err(e) = serve::run(serve::Mode::Author(None)).await {
+        let mode = match argv.as_slice() {
+            ["author"] => serve::Mode::Author(None),
+            ["author", "--assist"] => serve::Mode::Assist(false),
+            ["author", "--assist", "--new"] => serve::Mode::Assist(true),
+            _ => { eprintln!("usage: onto author [--assist [--new]]"); std::process::exit(2); }
+        };
+        if let Err(e) = serve::run(mode).await {
             eprintln!("{e}");
             std::process::exit(2);
         }

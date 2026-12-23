@@ -5,11 +5,11 @@ const has = (obj,key) => Object.hasOwn(obj || {},key);
 const panel = el("form");
 let approvals = [], drift = false;
 let token, opening, model, page, name, selected, dirty, timer, revision = 0, preview;
-async function request(operation) {
+async function request(operation,extra={},signal) {
   const response = await fetch("/author", {
     method:"POST", cache:"no-store", redirect:"error",
     headers:{"Content-Type":"application/json",Authorization:"Bearer "+token},
-    body:JSON.stringify({operation,model,approvals})
+    signal,body:JSON.stringify({operation,model,approvals,tab:opening?.assist?.tab,...extra})
   });
   if (!response.ok) throw Error(response.status === 401 ? "Check the private operator token." :
     response.status === 413 ? "Configuration exceeds the server limit." : "Request failed. Check the author server.");
@@ -31,6 +31,7 @@ function invalidate() {
   el("changes").replaceChildren();
 }
 function changed() {
+  if (opening?.assist) resetProposal();
   invalidate();
   dirty = JSON.stringify(model) !== JSON.stringify(opening.model);
   el("state").textContent = dirty ? "Unsaved draft" : "Opening version";
@@ -45,7 +46,7 @@ async function validate(id) {
     preview = result;
     renderReview();
     message(drift ? "Configuration valid · Sources rechecked at download" : "Configuration valid · Offline checks only");
-    el("download").disabled = false;
+    el("download").disabled = !!opening.assist && (!preview.review || !!pending);
   } catch (e) {
     if (id === revision) message(e.message,true);
   }
@@ -77,6 +78,7 @@ function reset() {
   el("preview").querySelector("p").hidden = drift;
   el("suggest").hidden = !opening.scan;
   model = structuredClone(opening.model);
+  setupAssist();
   changed();
   show(opening.scan ? "suggestions" : "objects",keys(model.objects)[0]);
 }
@@ -86,6 +88,7 @@ window.onbeforeunload = e => {
 el("disconnect").onclick = () => {
   if (dirty && !confirm("Disconnect and lose this draft?")) return;
   invalidate();
+  if (opening.assist) { request("close").catch(()=>{}); clearAssist(); }
   token = model = opening = name = selected = undefined;
   dismissed.clear();
   dirty = false;
@@ -98,6 +101,13 @@ el("download").onclick = async () => {
   const id = revision;
   el("download").disabled = true;
   try {
+    if (opening.assist) {
+      if (!confirm("Approve this exact draft including all listed grants, physical columns, removals, identity, execution, SQL and rule changes?")) {
+        el("download").disabled=false; return;
+      }
+      await request("accept",{review:preview.review,acknowledge:true});
+      if (id !== revision) return;
+    }
     const data = await request("export");
     if (id !== revision) return;
     if (data.yaml !== preview.yaml) throw Error("Preview changed. Validate again.");
@@ -108,7 +118,8 @@ el("download").onclick = async () => {
     setTimeout(() => URL.revokeObjectURL(a.href),1000);
     dirty = false;
     el("state").textContent = "Downloaded · Project unchanged";
-    el("download").disabled = false;
+    if (opening.assist) { invalidate(); await validate(revision); return; }
+    el("download").disabled = !!opening.assist && (!preview.review || !!pending);
   } catch (e) {
     if (id === revision) message(e.message,true);
   }
@@ -475,13 +486,13 @@ function decisions(access,purpose) {
   }
   return rows;
 }
-function renderReview() {
-  const {yaml,access,changes,notices} = preview;
-  const report = el("changes");
+function renderReview(previewData=preview,draft=model,report=el("changes"),accessPanel=el("access")) {
+  const {yaml,access,changes,notices} = previewData;
+
   add(report,"h2","Policy changes");
   for (const [object,old] of Object.entries(opening.model.objects)) {
     for (const [column,prop] of Object.entries(old.properties)) {
-      if (prop.tags?.includes("identifier") && has(model.objects[object].properties,column) && !model.objects[object].properties[column].tags?.includes("identifier"))
+      if (prop.tags?.includes("identifier") && has(draft.objects[object]?.properties,column) && !draft.objects[object].properties[column].tags?.includes("identifier"))
         add(report,"p","Identifier protection removed · "+object+"."+column).className="warning";
     }
   }
@@ -505,10 +516,10 @@ function renderReview() {
   ].join("\n"));
   add(report,"h2","Proposed ontology.yaml");
   add(report,"pre",yaml);
-  add("access","h2","Access preview");
+  add(accessPanel,"h2","Access preview");
   for (const p of keys(access)) {
     const before = decisions(opening.access,p), after = decisions(access,p);
-    const group = add("access","details","");
+    const group = add(accessPanel,"details","");
     const summary = add(group,"summary",p);
     const table = add(group,"table","");
     const head = add(table,"tr","");

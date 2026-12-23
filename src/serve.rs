@@ -24,6 +24,7 @@ pub mod limits;
 mod metrics;
 mod local;
 mod author;
+mod assist;
 use metrics::{Metrics, Trace, log};
 
 // serde_json::Value normally keeps the last occurrence of a duplicate key.
@@ -693,6 +694,7 @@ fn address(default: &str) -> Result<std::net::SocketAddr> {
 
 pub enum Mode<'a> {
     Shared,
+    Assist(bool),
     Author(Option<(&'a str, &'a Value)>),
     Preview(Bytes),
     Local(Option<&'a str>),
@@ -712,7 +714,7 @@ async fn start(mode: Mode<'_>, open: bool) -> Result<()> {
         limits::init(&limits)?;
     }
     let (backend, listener) = match mode {
-        Mode::Local(_) | Mode::Author(_) | Mode::Preview(_) => {
+        Mode::Local(_) | Mode::Assist(_) | Mode::Author(_) | Mode::Preview(_) => {
             let (service, listener) = local::Local::open(&mode, address("127.0.0.1:0")?).await?;
             if open {
                 let url = format!("http://{}/", listener.local_addr()?);
