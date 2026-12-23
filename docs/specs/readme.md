@@ -8,7 +8,7 @@ The first release succeeds when a developer can **see a permitted correction and
 
 ## Roadmap
 
-The next release helps operators find relationships across connected sources, inspect match coverage and review the effect on each purpose before exporting a link.
+The next release helps operators spot source schema changes, trace their impact and review repairs before exporting YAML.
 
 | Version | Status | What users can do |
 |---|---|---|
@@ -22,7 +22,8 @@ The next release helps operators find relationships across connected sources, in
 | [v0.19.0 · HTTP sources](http-sources.md) | Released | Join read-only REST collections to existing objects with bounded pagination, rate limits and optional caching. |
 | [v0.20.0 · Native Google authentication](google-auth.md) | Released | Sign in from the terminal, refresh Sheets access automatically and sign out locally. |
 | [v0.21.0 · Guided source onboarding](guided-onboarding.md) | Released | Choose worksheets or tables, review field grants and open Explorer. Preview spreadsheets without declaring a permanent key. |
-| [v0.22.0 · Relationship discovery](relationship-discovery.md) | In progress | Find likely links across sources, inspect unmatched references and approve relationships in Author. |
+| [v0.22.0 · Relationship discovery](relationship-discovery.md) | Released | Find likely links across sources, inspect unmatched references and approve relationships in Author. |
+| [v0.23.0 · Schema drift and guided migration](schema-drift.md) | Proposed | Compare live sources with a reviewed schema, trace broken dependencies and approve simple column renames in Author. |
 
 ## Who chooses Onto and why
 
