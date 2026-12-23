@@ -661,6 +661,10 @@ pub async fn run(args: &[&str]) -> Result<bool> {
         |_| "invalid ontology.yaml, check freshness and quality rules and run onto doctor",
     )?;
     let count = o.objects.values().filter(|ob| ob.source.is_some()).count();
+    if o.objects.values().any(|ob| ob.materialize.is_some()) {
+        if promote.is_some() { return Err(USAGE.into()); }
+        return materialize::status(&o, json_out, check).await;
+    }
     if count == 0 || o.security.is_some() {
         return Err("status requires local sources".into());
     }

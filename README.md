@@ -19,6 +19,7 @@ Use the same rules from the CLI, the browser explorer or an MCP client.
   with REST APIs, Excel, Google Sheets, local CSV, local or S3 Parquet and JSON, and tables from PostgreSQL,
   SQLite, MySQL and MariaDB. [Discover relationships](docs/usage.md#discover-relationships)
   across sources and review suggested links in Author.
+- **Speed up dashboards.** [Publish PostgreSQL summaries](examples/aggregates/README.md) one tenant and month at a time.
 - **Spot stale data.** [Monitor source freshness](docs/usage.md#monitor-source-freshness)
   and see missed checks in Explorer and MCP.
 - **Resolve conflicting records.** [Reconcile identities across sources](docs/usage.md#reconcile-records-across-sources)

@@ -45,6 +45,8 @@ jobs:
           PATH="$(pg_config --bindir):$PATH"
           export PATH
           ONTO_DIR=examples/listings target/debug/onto test
+          ONTO_DIR=examples/aggregates target/debug/onto test
+          python3 -B tests/aggregates.py target/debug/onto
           python3 -B tests/policy.py target/debug/onto
           python3 -B tests/guided.py target/debug/onto
           python3 -B tests/relationships.py target/debug/onto

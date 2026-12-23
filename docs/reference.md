@@ -38,6 +38,7 @@ onto auth status google                               # local readiness only, ze
 onto auth logout google                               # remove the local grant
 onto demo [--interactive [--output <file>]]
 onto doctor [--connect]
+onto refresh <object> --tenant <tenant> --month YYYY-MM
 onto status --promote OBJECT --observation ID [--json] # approve reviewed quality measurements
 onto status [--refresh] [--json] [--check]             # saved or live local source checks
 onto reconcile PURPOSE VIEW [--json] [--check]          # inspect identity candidates
@@ -152,6 +153,20 @@ for validation. Reads cast edits back to the source column type.
 Derived objects are computed from the full data and governed by their own grants, so a purpose
 can be given aggregates without the rows behind them. Tag any derived column that carries an
 identifier.
+
+## Materialized aggregates
+
+For a shared PostgreSQL object, see the [dashboard example](../examples/aggregates/README.md).
+Only the operator command uses `<ALIAS>_REFRESH_DATABASE_URL`. Run
+`onto refresh OBJECT --tenant TENANT --month YYYY-MM` once per registered
+month. The tenant must be assigned in the project. The publisher and
+reader use distinct roles on the same named database and endpoint.
+
+For shared projects with materialized objects, `onto status` reads live
+publication metadata. Adding `--refresh` is equivalent. Neither command
+writes. Use `--json` for the objects array with per-tenant state and
+monthly details. Times are UTC Unix seconds. With `--check`, every state
+other than fresh exits 1. Configuration or usage errors exit 2.
 
 ## Sources
 

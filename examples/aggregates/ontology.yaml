@@ -1,0 +1,24 @@
+security:
+  dataset: dashboard
+  resource: https://onto.example.com/mcp
+  issuer: https://identity.example.com
+  introspection_endpoint: https://identity.example.com/introspect
+  assignments:
+    - {subject: alice, client_id: sales-bot, tenant: north, purpose: dashboard}
+    - {subject: bob, client_id: sales-bot, tenant: south, purpose: dashboard}
+    - {subject: eve, client_id: sales-bot, tenant: north, purpose: limited}
+objects:
+  daily:
+    source: postgres://crm/reporting/daily
+    key: id
+    tenant_key: scope
+    properties: {id: {}, day: {}, venture_id: {}, feed_channel: {}, client_type: {}, starts: {}, total_runs: {}, success_runs: {}}
+    materialize:
+      input: reporting.daily_input
+      date: day
+      dimensions: [venture_id, feed_channel, client_type]
+      max_age: 2h
+purposes:
+  dashboard: {reads: [daily.*]}
+  limited: {reads: [daily.day, daily.starts]}
+actions: {}

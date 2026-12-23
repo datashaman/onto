@@ -138,6 +138,13 @@ const COMMANDS: &[Command] = &[
     },
     Command {
         group: "Check sources",
+        name: "refresh",
+        summary: "Publish one tenant-month of a PostgreSQL aggregate.",
+        forms: &["<object> --tenant <tenant> --month YYYY-MM"],
+        example: "daily --tenant north --month 2026-11",
+    },
+    Command {
+        group: "Check sources",
         name: "status",
         summary: "Show saved checks, refresh or approve a quality baseline.",
         forms: &[
@@ -247,7 +254,7 @@ pub fn show(args: &[&str]) -> super::Result<bool> {
     }
     println!("\nExample\n  onto {} {}", cmd.name, cmd.example);
     if cmd.name == "status" {
-        println!("Freshness measures the newest update anywhere in the source. It does not guarantee every row is current.");
+        println!("Local freshness measures the newest update anywhere in the source. It does not guarantee every row is current. Shared aggregate status reads publication metadata only.");
     }
     if cmd.name == "init" {
         println!(

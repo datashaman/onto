@@ -42,6 +42,7 @@ mod doctor;
 mod discover;
 mod drift;
 mod status;
+mod materialize;
 mod quality;
 mod relationships;
 mod guide;
@@ -102,6 +103,8 @@ struct Object {
     http: Option<rest::Config>,
     #[serde(default, deserialize_with = "security::required_if_present")]
     freshness: Option<status::Rule>,
+    #[serde(default, deserialize_with = "security::required_if_present")]
+    materialize: Option<materialize::Rule>,
     #[serde(default, deserialize_with = "security::required_if_present")]
     quality: Option<quality::Config>,
     #[serde(skip)]
@@ -320,6 +323,7 @@ fn load(yaml: &str) -> Result<Ontology> {
     o.entities = field_entities(&o)?;
     security::validate(&o)?;
     status::validate(&o)?;
+    materialize::validate(&mut o)?;
     cross::validate(&o)?;
     Ok(o)
 }
@@ -1022,6 +1026,7 @@ async fn cli(args: Vec<String>) -> Result<()> {
             Err(msg) => { eprintln!("{msg}"); std::process::exit(2); }
         }
     }
+    if let ["refresh", args @ ..] = argv.as_slice() { return materialize::run(args).await; }
     if let ["approvals", args @ ..] = argv.as_slice() { return approvals::cli(args).await; }
     if argv == ["demo"] { return operator::demo().await; }
     match argv[..] {

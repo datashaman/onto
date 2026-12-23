@@ -165,3 +165,29 @@ live and historical membership. Run `python3 -B tests/policy.py target/debug/ont
 to compare grants with the data files absent. The Chrome suite follows both
 graph directions, verifies keyboard focus on return, and pages through 23
 self-linked records with keys above the JavaScript safe integer range.
+
+## Materialized aggregate checks
+
+Run the [isolated dashboard example](../examples/aggregates/README.md)
+and the following on a dedicated machine with PostgreSQL tools and OpenSSL.
+Use a verified optimized candidate. The fixture provisions a temporary
+trust-authenticated cluster. Allow several GiB of disk and memory.
+
+```sh
+python3 -B tests/aggregate_benchmark.py "$NEW" > aggregate-results.log
+```
+
+The deterministic workload uses 10,000 then 100,000 feeds, 100 days per
+feed, 100 brands and one channel. Compare direct PostgreSQL (including
+psql startup) and authenticated MCP with a 4 GiB query pool. The output
+includes plans, host, throughput, latency, service RSS samples and errors.
+Check all 40 summary reads per size and compare medians with raw queries.
+Inspect raw failures separately. A small smoke run can use
+`--feeds 100 --reads 1 --cycles 10` without a speed threshold.
+
+The second exercise holds the input summary in a table to isolate writes.
+It runs 200 cycles per strategy with concurrent reads, unchanged groups,
+sparse and widespread changes and disappearing brands. Compare table and
+index sizes, dead tuples, sampled lock waits, vacuum counts and read p95.
+The publication cycle includes client startup. Check vacuum behavior on
+the deployment before changing maintenance settings.

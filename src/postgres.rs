@@ -54,7 +54,7 @@ async fn connection(alias: &str, shared: bool) -> Result<PgConnection> {
         .map_err(|_| format!("cannot connect using {}_DATABASE_URL", alias.to_ascii_uppercase()).into())
 }
 
-async fn read_only(conn: &mut PgConnection) -> Result<sqlx::Transaction<'_, sqlx::Postgres>> {
+pub(crate) async fn read_only(conn: &mut PgConnection) -> Result<sqlx::Transaction<'_, sqlx::Postgres>> {
     let mut tx = conn.begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY").await?;
     serve::limits::statement_timeout(&mut tx).await?;
     sqlx::query("SET LOCAL search_path = pg_catalog").execute(&mut *tx).await?;
@@ -210,6 +210,10 @@ pub async fn batch(path: &str, ob: &Object, schema_only: bool, predicates: &[(&s
     if schema_only {
         tx.commit().await?;
         return Ok(RecordBatch::new_empty(schema_ref));
+    }
+    if let Some(rule) = &ob.materialize {
+        let tenant = predicates.first().ok_or("aggregate requires tenant")?.1;
+        rule.verify(&mut tx, tenant).await.map_err(|_| "aggregate coverage unavailable, check status")?;
     }
     // All identifiers pass plain() before interpolation. No caller SQL reaches PostgreSQL.
     let mut sql = format!(r#"SELECT {} FROM "{schema}"."{table}""#, select.join(", "));

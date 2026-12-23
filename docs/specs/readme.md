@@ -31,7 +31,7 @@ The next release targets dashboards that repeatedly scan millions of rows to ans
 | [v0.28.0 · First-run usability](first-run-usability.md) | Released | Set up local files interactively, find command examples and recover from empty Explorer results. |
 | [v0.29.0 · Release hardening](release-hardening.md) | Released | Run upgrade rehearsals, client checks and performance comparisons. |
 | [v1.0.0 · Stable release](stable-release.md) | Released | Rely on documented compatibility guarantees for projects, commands, MCP tools and stored decisions. |
-| [v1.1.0 · Materialized aggregates](materialized-aggregates.md) | Proposed | Refresh tenant-scoped PostgreSQL summaries and check how current the published results are. |
+| [v1.1.0 · Materialized aggregates](materialized-aggregates.md) | In progress | Refresh tenant-scoped PostgreSQL summaries and check how current the published results are. |
 
 ## Who chooses Onto and why
 

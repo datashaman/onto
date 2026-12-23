@@ -1,0 +1,3 @@
+cases:
+  - {purpose: dashboard, read: daily.total_runs, expect: allowed}
+  - {purpose: limited, read: daily.total_runs, expect: denied}

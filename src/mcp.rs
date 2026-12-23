@@ -272,6 +272,9 @@ impl OntoMcp {
                     info["unified"]=json!(true);
                     if self.local_http && v.reviewers.contains(&self.purpose){info["review"]=json!(true)}
                 }
+                if let (Some(rule), Store::Shared(scope)) = (&ob.materialize, &self.pool) {
+                    info["publication"] = rule.summary(&scope.identity.tenant).await;
+                }
                 objects.insert(obj.clone(), info);
             }
         }
