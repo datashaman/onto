@@ -632,7 +632,21 @@ function detail(data) {
         "incoming-" + from + "-" + label;
     }
   }
-  if (view.mode === "detail" && !view.at) {
+  if (item.unified) {
+    for (const field of Object.keys(item.fields)) if (field!=="id") {
+      const panel=add("result","div","");
+      button(panel,"Sources for "+field,async()=>{
+        try {
+          const info=JSON.parse(await call("reconcile_provenance",{view:view.name,id:row.id,field}));
+          panel.replaceChildren();
+          add(panel,"strong",field+" · "+info.state);
+          for (const c of info.contributors)
+            button(panel,c.source+" "+c.key+(c.corrected?" · corrected":""),()=>go(c.source,"detail",c.key));
+        } catch {add(panel,"p","Source details unavailable.");}
+      });
+    }
+  }
+  if (view.mode === "detail" && !view.at && !item.unified) {
     if (tracked) button("result","Timeline",() => go(view.name,"timeline",view.key)).id = "timeline-open";
     if (tracked) button("result","Review source changes for this record",() => go(view.name,"conflicts",view.key)).id = "review-record";
     playground(row);
@@ -664,6 +678,8 @@ function render() {
   for (const id of ["records","get","query","graph","conflicts"]) {
     el(id).setAttribute("aria-pressed", id === (mode === "detail" ? "records" : mode));
   }
+  el("identities").hidden = !item.review;
+  el("identities").onclick = () => go(name,"identities");
   el("get").disabled = !item.key;
   text("table", "Table · " + item.table);
   text("fields", "");
@@ -688,6 +704,7 @@ function render() {
   text("run", mode === "get" ? "Get record" : "Run query");
   text("title", mode === "graph" ? "Ontology graph" : mode === "detail" ? name + " " + key : name);
   el("title").focus();
+  if (mode === "identities") return identities();
   if (mode === "incoming") return incoming();
   if (mode === "records") return browse();
   if (mode === "conflicts") {

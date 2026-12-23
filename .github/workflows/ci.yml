@@ -37,11 +37,13 @@ jobs:
           trap 'pg_ctl -D "$db/pg" stop' EXIT
           createdb -h "$db" -U onto onto_test
           TEST_DATABASE_URL="postgres://onto@localhost/onto_test?host=$db" cargo test --locked -- --test-threads=1
+          cargo build --locked
+          createdb -h "$db" -U onto identity_test
+          TEST_DATABASE_URL="postgres://onto@localhost/identity_test?host=$db" python3 -B tests/identities.py target/debug/onto --postgres
       - name: Policy, CLI and MCP integration tests
         run: |
           PATH="$(pg_config --bindir):$PATH"
           export PATH
-          cargo build --locked
           ONTO_DIR=examples/listings target/debug/onto test
           python3 -B tests/policy.py target/debug/onto
           python3 -B tests/guided.py target/debug/onto
@@ -50,6 +52,7 @@ jobs:
           python3 -B tests/assist.py target/debug/onto
           python3 -B tests/status.py target/debug/onto
           python3 -B tests/quality.py target/debug/onto
+          python3 -B tests/identities.py target/debug/onto
           python3 -B tests/local.py target/debug/onto
           python3 -B tests/relational.py target/debug/onto
           python3 -B tests/relational.py target/debug/onto --docker

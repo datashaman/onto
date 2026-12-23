@@ -101,6 +101,7 @@ impl Editor {
         let model = &request["model"];
         let yaml = if model == &self.model { self.yaml.clone() } else { serde_norway::to_string(model)? };
         let proposed = load(&yaml)?;
+        if proposed.reconciliation!=self.original.reconciliation{return Err("Edit reconciliation in ontology.yaml and reopen Author".into())}
         if let Some(p) = &self.provider {
             check_size(&proposed)?;
             if document(&yaml,true)? != *model || (!p.new && proposed.security.is_some()!=self.original.security.is_some()) {

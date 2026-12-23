@@ -6,6 +6,8 @@ use uuid::Uuid;
 use capture::{capture, manifest, project};
 pub const SCHEMA: &str =
     "CREATE TABLE IF NOT EXISTS onto_store(singleton INTEGER PRIMARY KEY CHECK(singleton=1),identity_id TEXT NOT NULL, retired TEXT NOT NULL DEFAULT '[]');
+ CREATE TABLE IF NOT EXISTS onto_identity_log(
+ project TEXT NOT NULL, seq BIGINT NOT NULL, event TEXT NOT NULL, PRIMARY KEY(project,seq));
  CREATE TABLE IF NOT EXISTS onto_versions(
  seq BIGINT PRIMARY KEY, cursor TEXT UNIQUE NOT NULL, ts TEXT NOT NULL,
  project TEXT NOT NULL, kind TEXT NOT NULL, manifest TEXT NOT NULL,
@@ -55,6 +57,8 @@ macro_rules! locked {
         }
     }};
 }
+
+pub mod cross;
 
 struct Edit<'a> {
     user: &'a str,

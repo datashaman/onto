@@ -27,7 +27,7 @@ The next release lets reviewers confirm which records belong together across sou
 | [v0.24.0 · Data freshness and scheduled monitoring](source-freshness.md) | Released | Check source health and update times, schedule checks and see permission-aware warnings in Explorer and MCP. |
 | [v0.25.0 · Natural language ontology authoring](natural-language-authoring.md) | Released | Create or revise an ontology conversationally, review the effects on access and export validated YAML. |
 | [v0.26.0 · Data quality rules and anomaly detection](data-quality.md) | Released | Check values and relationships, detect unusual changes against an approved baseline and surface permission-aware warnings. |
-| [v0.27.0 · Cross-source record reconciliation](cross-source-reconciliation.md) | Proposed | Confirm identities across sources, resolve field conflicts and query unified records with provenance. |
+| [v0.27.0 · Cross-source record reconciliation](cross-source-reconciliation.md) | In progress | Confirm identities across sources, resolve field conflicts and query unified records with provenance. |
 
 ## Who chooses Onto and why
 

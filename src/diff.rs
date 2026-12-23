@@ -168,6 +168,15 @@ fn compare(a: &Ontology, b: &Ontology) -> Result<Report> {
             out.notices.insert(format!("removed_purpose {p}"));
         }
     }
+    for name in keys(&a.reconciliation,&b.reconciliation){
+        let (old,new)=(a.reconciliation.get(name),b.reconciliation.get(name));
+        if old!=new{out.control("reconciliation","uncertain","",name)}
+        for &p in &purposes{
+            let was=old.is_some_and(|v|v.reviewers.contains(p));
+            let now=new.is_some_and(|v|v.reviewers.contains(p));
+            if was!=now{out.control("identity_review",direction(now),p,name)}
+        }
+    }
     for name in keys(&a.objects, &b.objects) {
         let (old, new) = (a.objects.get(name), b.objects.get(name));
         if let (Some(x), Some(y)) = (old, new) {

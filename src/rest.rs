@@ -263,10 +263,10 @@ pub async fn metadata(ob: &Object, budget: &mut Budget) -> Result<Table> {
     table(rows, None)
 }
 
-pub async fn batches(o: &Ontology, doctor: bool) -> Result<Batches> {
+pub async fn selected(o: &Ontology, doctor: bool, selected: Option<&[String]>, isolate: bool) -> Result<Batches> {
     let mut groups = BTreeMap::<_, Vec<_>>::new();
     for (name, ob) in &o.objects {
-        if let Some(remote) = &ob.remote {
+        if selected.is_none_or(|names|names.contains(name)) && let Some(remote) = &ob.remote {
             groups.entry(&remote.alias).or_default().push((name.as_str(), ob));
         }
     }
@@ -275,12 +275,12 @@ pub async fn batches(o: &Ontology, doctor: bool) -> Result<Batches> {
     tokio::time::timeout(DEADLINE, async {
         for (alias, group) in groups {
             let remote = group[0].1.remote.as_ref().unwrap();
-            out.extend(
-                remote
-                    .collection(&group, &mut budget, doctor, doctor)
-                    .await
-                    .map_err(|e| format!("{alias}: {e}"))?,
-            );
+            let fresh=doctor || group.iter().any(|(n,_)|o.reconciliation.values().any(|v|v.sources.iter().any(|s|s==n)));
+            match remote.collection(&group,&mut budget,fresh,doctor).await{
+                Ok(batch)=>out.extend(batch),
+                Err(_) if isolate=>continue,
+                Err(e)=>return Err(format!("{alias}: {e}").into()),
+            }
         }
         Ok(out)
     })

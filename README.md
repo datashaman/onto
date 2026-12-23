@@ -21,6 +21,8 @@ Use the same rules from the CLI, the browser explorer or an MCP client.
   across sources and review suggested links in Author.
 - **Spot stale data.** [Monitor source freshness](docs/usage.md#monitor-source-freshness)
   and see missed checks in Explorer and MCP.
+- **Resolve conflicting records.** [Reconcile identities across sources](docs/usage.md#reconcile-records-across-sources)
+  and trace each published value to its source.
 - **Check data quality.** [Validate values and links](docs/usage.md#check-data-quality)
   and spot unusual changes against an approved delivery.
 - **Catch schema changes.** [Check for schema drift](docs/usage.md#check-for-schema-drift)

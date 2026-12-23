@@ -33,7 +33,33 @@ async function check(browser, width) {
   await page.fill("#token",token);
   await page.keyboard.press("Enter");
   await wait("#workspace");
-  if (purpose === "quality") {
+  if (purpose === "identities") {
+    await page.selectOption("#object","Customer");
+    await click("#identities");
+    await click("summary:has-text('CRM C1')");
+    await page.getByLabel("Select Billing B7").check();
+    await page.getByLabel("Select Contacts S4").check();
+    await page.locator("#result details[open] input[required]").fill("Reviewed");
+    await click("button:has-text('Preview selected matches')");
+    await wait("button:has-text('Confirm decision')");
+    await fits();
+    await click("button:has-text('Cancel')");
+    await wait("summary:has-text('CRM C1')");
+    await fits();
+    await click("summary:has-text('CRM C2')");
+    const c2=page.locator("#result details").filter({has:page.locator("summary:has-text('CRM C2')")});
+    await c2.locator("input[required]").fill("Checked competing contact");
+    await c2.getByText("Reject S6",{exact:true}).press("Enter");
+    await page.getByText("Confirm decision",{exact:true}).press("Enter");
+    await wait("#receipt:has-text('Recorded decision')");
+    await click("summary:has-text('CRM C2 · proposed')");
+    await c2.locator("input[required]").fill("Restore for review");
+    await c2.locator("summary:has-text('Decision history')").press("Enter");
+    await c2.getByText("Reverse last decision",{exact:true}).press("Enter");
+    await page.getByText("Confirm decision",{exact:true}).press("Enter");
+    await wait("summary:has-text('CRM C2 · ambiguous')");
+    await fits();
+  } else if (purpose === "quality") {
     await wait("#observation:has-text('Quality fail')");
     await click("#refreshStatus");
     await wait("#observation:has-text('Quality fail')");
@@ -476,6 +502,6 @@ async function check(browser, width) {
   const browser = await chromium.launch({channel:"chrome"});
   try {
     await check(browser,1200);
-    if (["local","playground","timeline","reconcile","database","sheet","preview","freshness","quality"].includes(purpose)) await check(browser,390);
+    if (["local","playground","timeline","reconcile","database","sheet","preview","freshness","quality","identities"].includes(purpose)) await check(browser,390);
   } finally { await browser.close(); }
 })().catch(e => { console.error(e); process.exitCode = 1; });

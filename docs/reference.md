@@ -10,6 +10,10 @@ onto demo [--interactive [--output <file>]]
 onto doctor [--connect]
 onto status --promote OBJECT --observation ID [--json] # approve reviewed quality measurements
 onto status [--refresh] [--json] [--check]             # saved or live local source checks
+onto reconcile PURPOSE VIEW [--json] [--check]          # inspect identity candidates
+onto reconcile PURPOSE VIEW --review                   # interactive decision
+onto reconcile PURPOSE VIEW --history ID [--json]
+onto reconcile PURPOSE VIEW --history-pair ANCHOR SOURCE MEMBER [--json]
 onto discover --links [purpose]                         # scan current local data for relationships
 onto drift [--from FILE] [--json] [--check]             # local source schema and impact
 onto drift --baseline FILE                             # new private schema file
@@ -58,6 +62,7 @@ schema visibility, relationship traversal and an action grant.
 
 See [Describe an ontology in plain language](usage.md#describe-an-ontology-in-plain-language) for model setup and privacy.
 
+See [Reconcile records across sources](usage.md#reconcile-records-across-sources) for matching, field provenance and reviewer permissions.
 See [Check data quality](usage.md#check-data-quality) for rule violations, anomaly warnings and baseline approval.
 See [Monitor source freshness](usage.md#monitor-source-freshness) for rules, exit codes and scheduling.
 

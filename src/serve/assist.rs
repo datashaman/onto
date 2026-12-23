@@ -385,7 +385,7 @@ fn apply(r: &Value, changes: &Value, bindings: &Value, mut remaining: usize) -> 
         }
     }
     let private = "Change private bindings locally";
-    if original.get("security") != model.get("security") {
+    if original.get("reconciliation") != model.get("reconciliation") || original.get("security") != model.get("security") {
         return Err(private.into());
     }
     for group in ["objects", "purposes", "actions"] {

@@ -43,7 +43,9 @@ pub async fn connect(url: &str) -> Result<Store> {
     sqlx::raw_sql(SCHEMA).execute(&mut *tx).await?;
     sqlx::raw_sql(temporal::SCHEMA).execute(&mut *tx).await?;
     sqlx::raw_sql(
-        "CREATE OR REPLACE TRIGGER versions_append_only BEFORE UPDATE OR DELETE OR TRUNCATE ON onto_versions
+        "CREATE OR REPLACE TRIGGER identities_append_only BEFORE UPDATE OR DELETE OR TRUNCATE ON onto_identity_log
+        FOR EACH STATEMENT EXECUTE FUNCTION edits_append_only();
+        CREATE OR REPLACE TRIGGER versions_append_only BEFORE UPDATE OR DELETE OR TRUNCATE ON onto_versions
         FOR EACH STATEMENT EXECUTE FUNCTION edits_append_only();
         CREATE OR REPLACE TRIGGER decisions_append_only BEFORE UPDATE OR DELETE OR TRUNCATE ON onto_decisions
         FOR EACH STATEMENT EXECUTE FUNCTION edits_append_only()",
@@ -103,6 +105,8 @@ pub async fn local(path: &Path) -> Result<Store> {
     sqlx::raw_sql(temporal::SCHEMA).execute(&pool).await?;
     sqlx::raw_sql("CREATE TRIGGER IF NOT EXISTS decisions_no_update BEFORE UPDATE ON onto_decisions BEGIN SELECT RAISE(ABORT, 'decisions are append-only'); END;
         CREATE TRIGGER IF NOT EXISTS decisions_no_delete BEFORE DELETE ON onto_decisions BEGIN SELECT RAISE(ABORT, 'decisions are append-only'); END;
+        CREATE TRIGGER IF NOT EXISTS identity_no_update BEFORE UPDATE ON onto_identity_log BEGIN SELECT RAISE(ABORT, 'append only'); END;
+        CREATE TRIGGER IF NOT EXISTS identity_no_delete BEFORE DELETE ON onto_identity_log BEGIN SELECT RAISE(ABORT, 'append only'); END;
         CREATE TRIGGER IF NOT EXISTS versions_no_update BEFORE UPDATE ON onto_versions BEGIN SELECT RAISE(ABORT, 'versions are append-only'); END;
         CREATE TRIGGER IF NOT EXISTS versions_no_delete BEFORE DELETE ON onto_versions BEGIN SELECT RAISE(ABORT, 'versions are append-only'); END;")
         .execute(&pool).await?;

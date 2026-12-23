@@ -337,6 +337,11 @@ fn impact(
     if let Some(rule) = &ob.freshness && field.is_none_or(|f| f == rule.field) {
         add(format!("freshness {name}.{}", rule.field), false);
     }
+    for (view,v) in &o.reconciliation{
+        if v.sources.iter().any(|s|s==name) && (key||field.is_some_and(|f|v.uses(f))){
+            add(format!("reconciliation {view}"),false);
+        }
+    }
     for (owner, obj) in &o.objects {
         if let Some(q) = &obj.quality && let Ok(deps) = q.dependencies(o,owner)
             && deps.get(name).is_some_and(|fields|field.is_none_or(|f|fields.contains(f))) {
@@ -537,7 +542,9 @@ async fn compare(
                 continue;
             }
             let refs = impact(o, n, Some(old), &derived, unresolved);
-            let blocker = if refs.iter().any(|r|r["reference"].as_str().is_some_and(|s|s.starts_with("quality "))) {
+            let blocker = if refs.iter().any(|r|r["reference"].as_str().is_some_and(|s|s.starts_with("reconciliation "))) {
+                "Review identity matching manually"
+            } else if refs.iter().any(|r|r["reference"].as_str().is_some_and(|s|s.starts_with("quality "))) {
                 "Review quality checks manually"
             } else if ob.freshness.as_ref().is_some_and(|r| &r.field == old) {
                 "Review the freshness rule manually"

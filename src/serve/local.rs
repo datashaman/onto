@@ -171,7 +171,7 @@ Use only on this machine. Inspect history before repeating an edit after a lost 
         }
         let author = matches!(self.app, App::Author(_));
         let api = if author { "/author" } else { "/mcp" };
-        if req.uri().path() == api {
+        if req.uri().path() == api || (!author && req.uri().path()=="/reconcile") {
             return None;
         }
         let (mime, body) = match (req.method().as_str(), req.uri().path()) {
@@ -184,7 +184,7 @@ Use only on this machine. Inspect history before repeating an edit after a lost 
                 ("text/javascript; charset=utf-8", concat!("'use strict'; document.body.dataset.preview='true';\n", include_str!("graph.js"), include_str!("explorer.js")))
             }
             ("GET", "/explorer.js") if !author => {
-                ("text/javascript; charset=utf-8", concat!(include_str!("graph.js"), include_str!("explorer.js")))
+                ("text/javascript; charset=utf-8", concat!(include_str!("graph.js"), include_str!("explorer.js"), include_str!("identities.js")))
             }
             ("GET", "/explorer.css") => ("text/css; charset=utf-8", include_str!("explorer.css")),
             _ => return Some(reply(Status::NOT_FOUND, Value::Null)),

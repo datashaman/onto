@@ -33,7 +33,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use sqlx::types::Json;
 use storage::Store;
-use temporal::append_edit;
+use temporal::{append_edit,cross};
 #[cfg(test)]
 use storage::connect;
 
@@ -78,6 +78,8 @@ struct Ontology {
     revision: String,
     #[serde(default, deserialize_with = "security::required_if_present")]
     security: Option<security::Security>,
+    #[serde(default,deserialize_with="cross::definitions")]
+    reconciliation: BTreeMap<String,cross::View>,
     objects: BTreeMap<String, Object>,
     purposes: BTreeMap<String, Purpose>,
     #[serde(default)]
@@ -89,7 +91,7 @@ struct Ontology {
 }
 
 /// Exactly one of `source` (a file or database table) or `sql` (a derived object) is set.
-#[derive(Deserialize)]
+#[derive(Deserialize,Default)]
 #[serde(deny_unknown_fields)]
 struct Object {
     // Discovery validates the projected key after overlays and excludes invalid objects.
@@ -290,6 +292,7 @@ fn load(yaml: &str) -> Result<Ontology> {
             check(!obj.properties.contains_key(link), format!("{name}.{link}: link name clashes with a field"))?;
         }
     }
+    cross::install(&mut o)?;
     for (purpose, p) in &o.purposes {
         check(plain(purpose), format!("invalid purpose name {purpose:?}"))?;
         for read in p.reads.iter().filter(|r| *r != "*") {
@@ -316,6 +319,7 @@ fn load(yaml: &str) -> Result<Ontology> {
     o.entities = field_entities(&o)?;
     security::validate(&o)?;
     status::validate(&o)?;
+    cross::validate(&o)?;
     Ok(o)
 }
 
@@ -336,6 +340,7 @@ fn cedar_policies(o: &Ontology) -> String {
             );
         }
     }
+    cross::policies(o,&mut out);
     for (name, a) in &o.actions {
         for purpose in &a.purposes {
             out += &format!(
@@ -649,7 +654,17 @@ async fn session(o: &Ontology, pool: &Store, user: &str, purpose: &str, justific
         s.ctx.register_table(obj.to_lowercase(), view.into_view())?;
         Ok(())
     };
-    for (obj, df) in build_objects(o, Some(pool), &mut s.derived).await? {
+    let live=!o.reconciliation.is_empty() && !matches!(pool,Store::Replay(..));
+    let built=build_selected(o, Some(pool), &mut s.derived,None,live).await?;
+    if !matches!(pool,Store::Replay(..)) {
+        for name in o.reconciliation.keys() {
+            if operator::decision(o,purpose,&format!("{name}.id"))?=="allowed" {
+                // An incomplete identity scan must not disable unrelated source queries.
+                if let Ok(df)=cross::table(o,pool,name,&built).await {register(&mut s,name,df)?;}
+            }
+        }
+    }
+    for (obj, df) in built {
         register(&mut s, obj, df)?;
     }
     Ok(s)
@@ -659,6 +674,14 @@ async fn session(o: &Ontology, pool: &Store, user: &str, purpose: &str, justific
 async fn build_objects<'a>(
     o: &'a Ontology, pool: Option<&Store>, derived: &mut BTreeMap<String, Vec<String>>,
 ) -> Result<Vec<(&'a String, DataFrame)>> {
+    build_selected(o,pool,derived,None,false).await
+}
+
+async fn build_selected<'a>(
+    o: &'a Ontology, pool: Option<&Store>, derived: &mut BTreeMap<String, Vec<String>>,
+    selected: Option<&[String]>, isolate:bool,
+) -> Result<Vec<(&'a String, DataFrame)>> {
+    let wanted=|name:&String|selected.is_none_or(|names|names.contains(name));
     // Objects are built unmasked in a private session, so derived SQL sees full data and the raw
     // sources stay unnameable. Each object is then masked for this request on its own grants.
     // Identifier reads inside derived SQL are not audited: tag derived columns that carry identifiers.
@@ -667,25 +690,29 @@ async fn build_objects<'a>(
     let mut plans = Vec::new();
     let mut batches = BTreeMap::new();
     if pool.is_some() {
-        batches = sheet::batches(std::path::Path::new("."), o.objects.iter().map(|(n, ob)| (n.as_str(), ob))).await?;
-        batches.extend(rest::batches(o, false).await?);
+        let sheets=sheet::batches(std::path::Path::new("."), o.objects.iter().filter(|(n,_)|wanted(n)).map(|(n, ob)| (n.as_str(), ob))).await;
+        batches=match sheets {Err(_) if isolate=>BTreeMap::new(),other=>other?};
+        batches.extend(rest::selected(o, false, selected, isolate).await?);
     }
-    for (obj, ob) in o.objects.iter().filter(|(_, ob)| ob.sql.is_none()) {
-        let df = match (pool, batches.remove(obj)) {
+    for (obj, ob) in o.objects.iter().filter(|(n, ob)| wanted(n)&&ob.sql.is_none()) {
+        if isolate && (ob.http.is_some()||ob.source.as_deref().is_some_and(sheet::matches)) && !batches.contains_key(obj){continue}
+        let frame = async {match (pool, batches.remove(obj)) {
             (Some(pool), Some(batch)) => {
                 let ctx = new_ctx();
                 ctx.register_batch("src", batch)?;
-                overlay(obj, ob, ctx, pool.latest(obj).await?).await?
+                overlay(obj, ob, ctx, pool.latest(obj).await?).await
             }
-            (Some(pool), None) => current(obj, ob, pool).await?,
-            (None, _) => serve::validate_source(o, obj, ob).await?,
-        };
+            (Some(pool), None) => current(obj, ob, pool).await,
+            (None, _) => serve::validate_source(o, obj, ob).await,
+        }}.await;
+        let df=match frame{Err(_) if isolate=>continue,other=>other?};
         plans.push((obj.to_lowercase(), df.logical_plan().clone()));
         private.register_table(obj.to_lowercase(), df.clone().into_view())?;
         built.push((obj, df));
     }
+    if selected.is_some(){return Ok(built)}
     // Derived objects may build on each other: keep registering until all are in, or none can be.
-    let mut pending: Vec<_> = o.objects.iter().filter_map(|(obj, ob)| Some((obj, ob.sql.as_deref()?))).collect();
+    let mut pending: Vec<_> = o.objects.iter().filter(|(obj,_)|!o.reconciliation.contains_key(*obj)).filter_map(|(obj, ob)| Some((obj, ob.sql.as_deref()?))).collect();
     while !pending.is_empty() {
         let mut left = Vec::new();
         let mut first_err = None;
@@ -712,6 +739,7 @@ async fn build_objects<'a>(
             }
         }
         if left.len() == pending.len() {
+            if isolate && built.len()<o.objects.values().filter(|o|o.source.is_some()).count()+derived.len(){break}
             return Err(first_err.expect("nothing registered, so something failed").into());
         }
         pending = left;
@@ -967,7 +995,7 @@ async fn plan_rule(ctx: &SessionContext, rule: &str) -> Result<DataFrame> {
     Ok(df)
 }
 
-const USAGE: &str = "usage: onto auth <login|status|logout> google\n       onto compare <left-purpose> <right-purpose> [--json]\n       onto conflicts <purpose> [<Object> <key>]\n       onto snapshot <create|list>\n       onto events [--after CURSOR] [--follow]\n       onto changes <purpose> <Object> <key> --from VERSION --to VERSION [--impact]\n       onto diff <revision | --from FILE> [--json] [--check]\n       onto status [--refresh] [--json] [--check]\n       onto status --promote OBJECT --observation ID [--json]\n       onto drift [--baseline FILE | --from FILE] [--check] [--json] [--review]\n       onto doctor [--connect]\n       onto discover --links [purpose]\n       onto author [--assist [--new]]\n       onto serve [--local [purpose]]\n       onto approvals <list|unsettled>\n       onto approvals <show|approve|reject|reconcile|cancel> <approval-id>\n       onto audit <dataset> <tenant> <request-id-or-receipt-or-approval-id>\n       onto history <dataset> <tenant> <Object> <key>\n       onto demo [--interactive [--output FILE]]\n       onto inspect <dataset> <tenant> --output FILE\n       onto init [--playground]\n       onto init <Google Sheets URL>\n       onto init --guided <./FILE.xlsx|sheets://alias|database> [--schema NAME]\n       onto init <directory> [Object=key ...]\n       onto init <./FILE.xlsx|sheets://alias> [--sheet NAME ...] [Object=key ...]\n       onto init https://host/path --alias NAME [--auth bearer|api_key|none] [--items FIELD] [--object NAME] [--cursor PARAM FIELD | --offset PARAM LIMIT SIZE | --next FIELD PARAM] [Object=key]\n       onto init sqlite://./FILE [--table NAME ...]\n       onto init <postgres|mysql|mariadb>://alias --schema NAME [--table NAME ...]\n       onto test\n       onto explain <purpose> <Object.field>\n       onto history <Object> <key>\n       onto policies\n       onto query <purpose> <sql> [justification] [--at VERSION]\n       onto get <purpose> <Object> <key> [justification] [--at VERSION]\n       onto act <purpose> <Action> <key> <params-json> <reason>\n       onto mcp <purpose>";
+const USAGE: &str = "usage: onto auth <login|status|logout> google\n       onto compare <left-purpose> <right-purpose> [--json]\n       onto reconcile <purpose> <view> [--json] [--check | --review | --history ID | --history-pair ANCHOR SOURCE KEY]\n       onto conflicts <purpose> [<Object> <key>]\n       onto snapshot <create|list>\n       onto events [--after CURSOR] [--follow]\n       onto changes <purpose> <Object> <key> --from VERSION --to VERSION [--impact]\n       onto diff <revision | --from FILE> [--json] [--check]\n       onto status [--refresh] [--json] [--check]\n       onto status --promote OBJECT --observation ID [--json]\n       onto drift [--baseline FILE | --from FILE] [--check] [--json] [--review]\n       onto doctor [--connect]\n       onto discover --links [purpose]\n       onto author [--assist [--new]]\n       onto serve [--local [purpose]]\n       onto approvals <list|unsettled>\n       onto approvals <show|approve|reject|reconcile|cancel> <approval-id>\n       onto audit <dataset> <tenant> <request-id-or-receipt-or-approval-id>\n       onto history <dataset> <tenant> <Object> <key>\n       onto demo [--interactive [--output FILE]]\n       onto inspect <dataset> <tenant> --output FILE\n       onto init [--playground]\n       onto init <Google Sheets URL>\n       onto init --guided <./FILE.xlsx|sheets://alias|database> [--schema NAME]\n       onto init <directory> [Object=key ...]\n       onto init <./FILE.xlsx|sheets://alias> [--sheet NAME ...] [Object=key ...]\n       onto init https://host/path --alias NAME [--auth bearer|api_key|none] [--items FIELD] [--object NAME] [--cursor PARAM FIELD | --offset PARAM LIMIT SIZE | --next FIELD PARAM] [Object=key]\n       onto init sqlite://./FILE [--table NAME ...]\n       onto init <postgres|mysql|mariadb>://alias --schema NAME [--table NAME ...]\n       onto test\n       onto explain <purpose> <Object.field>\n       onto history <Object> <key>\n       onto policies\n       onto query <purpose> <sql> [justification] [--at VERSION]\n       onto get <purpose> <Object> <key> [justification] [--at VERSION]\n       onto act <purpose> <Action> <key> <params-json> <reason>\n       onto mcp <purpose>";
 
 #[tokio::main]
 async fn main() -> Result<()> {
@@ -1009,6 +1037,12 @@ async fn cli(args: Vec<String>) -> Result<()> {
     if let Some(dir) = std::env::var_os("ONTO_DIR") && let Err(e) = std::env::set_current_dir(dir) {
         if author { eprintln!("cannot open ONTO_DIR"); std::process::exit(2); }
         return Err(e.into());
+    }
+    if let ["reconcile", rest @ ..] = argv.as_slice() {
+        match cross::cli(rest).await {
+            Ok(true)=>std::process::exit(1), Ok(false)=>return Ok(()),
+            Err(e)=>{eprintln!("{e}");std::process::exit(2)}
+        }
     }
     if let ["discover", rest @ ..] = argv.as_slice() {
         return relationships::run(rest).await;

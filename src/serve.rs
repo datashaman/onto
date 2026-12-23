@@ -131,6 +131,7 @@ struct SessionState {
     started: Instant,
     generation: Uuid,
     proposal: Option<mcp::Proposal>,
+    identity_preview: Option<cross::Preview>,
 }
 
 impl SessionState {
@@ -270,6 +271,7 @@ impl Service {
             Backend::Shared(s) => Some(s),
             Backend::Local(_) => None,
         };
+        let reconcile = req.uri().path()=="/reconcile";
         let reviewing = req.uri().path() == "/approvals";
         trace.operation = "authentication";
         let mut context = json!({"request_id":trace.id});
@@ -351,6 +353,19 @@ impl Service {
             if let Backend::Local(local) = &self.backend && let local::App::Author(editor) = &local.app {
                 return editor.respond(rpc, limits).await;
             }
+            if reconcile {
+                let Backend::Local(local)=&self.backend else{return Err(Status::FORBIDDEN)};
+                let local::App::Explorer(server)=&local.app else{return Err(Status::FORBIDDEN)};
+                let session=sid.as_ref().ok_or(Status::FORBIDDEN)?;
+                let prior=self.sessions.lock().unwrap().get_mut(session).ok_or(Status::FORBIDDEN)?.identity_preview.take();
+                let reviewer=server.reviewer();
+                limits::start(tokio::time::Instant::now()+limits.timeout);
+                let (data,next)=tokio::time::timeout(limits.timeout,reviewer.request(&rpc,prior)).await
+                    .map_err(|_|Status::REQUEST_TIMEOUT)?.map_err(|_|Status::CONFLICT)?;
+                if limits::encode(&data).is_empty(){return Err(Status::PAYLOAD_TOO_LARGE)}
+                self.sessions.lock().unwrap().get_mut(session).ok_or(Status::FORBIDDEN)?.identity_preview=next;
+                return Ok(reply(Status::OK,data))
+            }
             execution = Some(Instant::now());
             let scope = shared.zip(identity.as_ref()).map(|(s, identity)| Arc::new(Scope {
                 snapshot: None,
@@ -414,7 +429,7 @@ impl Service {
             let success = |result: Value| reply(Status::OK, json!({"jsonrpc":"2.0","id":id,"result":result}));
             let name = params["name"].as_str().unwrap_or_default();
             let read = method == "tools/list" || (method == "tools/call"
-                && (matches!(name, "query" | "get" | "describe" | "incoming" | "timeline" | "changes" | "impact" | "get_at" | "undo_preview" | "conflicts" | "reconcile_preview" | "cancel_preview") || name.starts_with("preview_")));
+                && (matches!(name, "query" | "get" | "describe" | "reconcile_provenance" | "incoming" | "timeline" | "changes" | "impact" | "get_at" | "undo_preview" | "conflicts" | "reconcile_preview" | "cancel_preview") || name.starts_with("preview_")));
             let dispatch = async {
                 match method {
                     "initialize" => {
@@ -436,7 +451,7 @@ impl Service {
                         if sessions.len() >= 10000 {
                             return Err(Status::SERVICE_UNAVAILABLE);
                         }
-                        sessions.insert(key, SessionState {identity,started:Instant::now(),generation:Uuid::nil(),proposal:None});
+                        sessions.insert(key, SessionState {identity,started:Instant::now(),generation:Uuid::nil(),proposal:None,identity_preview:None});
                         Ok(res)
                     }
                     "notifications/initialized" | "notifications/cancelled" => {
@@ -472,7 +487,7 @@ impl Service {
                         trace.operation = match name {
                             "approval_status" => "status",
                             "query" => "query",
-                            "get" | "incoming" | "timeline" | "get_at" | "changes" | "impact" | "conflicts" => "get",
+                            "get" | "reconcile_provenance" | "incoming" | "timeline" | "get_at" | "changes" | "impact" | "conflicts" => "get",
                             "undo_preview" | "reconcile_preview" | "cancel_preview" => "preview",
                             "reconcile_confirm" => "action",
                             "describe" => "describe",
@@ -837,7 +852,7 @@ async fn start(mode: Mode<'_>, open: bool) -> Result<()> {
                                     return Ok::<_, Infallible>(reply(if ok { Status::OK } else { Status::SERVICE_UNAVAILABLE }, Value::Null));
                                 }
                             }
-                            let business = matches!(req.uri().path(), "/mcp" | "/approvals") || (!shared && req.uri().path() == "/author");
+                            let business = matches!(req.uri().path(), "/mcp" | "/approvals") || (!shared && matches!(req.uri().path(),"/author"|"/reconcile"));
                             if !business {
                                 return Ok(match service.as_deref() {
                                     Some(Service { backend: Backend::Shared(s), .. }) => s.metadata(&req),

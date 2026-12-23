@@ -164,7 +164,7 @@ struct Observation {
     quality: Option<quality::Evidence>,
 }
 
-fn binding(ob: &Object) -> String {
+pub fn binding(ob: &Object) -> String {
     let path = ob.source.as_deref().unwrap();
     let mut locator = String::new();
     if let Some((scheme, rest)) = path.split_once("://") {

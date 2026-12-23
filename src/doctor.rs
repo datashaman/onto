@@ -80,7 +80,7 @@ pub async fn run(args: &[&str]) -> Result<bool> {
             Err(_) => check(false, "spreadsheet sources", "Check connection and workbook size"),
         }
     }
-    if connect && let Err(e) = rest::batches(&o, true).await {
+    if connect && let Err(e) = rest::selected(&o, true,None,false).await {
         check(false, "HTTP sources", &e.to_string());
     }
     for (name, ob) in &o.objects {

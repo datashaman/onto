@@ -304,6 +304,95 @@ an error with no report. Without `--check`, completed comparisons exit 0.
 Baseline paths are relative to the calling directory even with `ONTO_DIR`.
 See the [SQLite walkthrough](specs/schema-drift.md#1-walkthrough).
 
+## Reconcile records across sources
+
+Use a reconciliation view when several systems describe the same entity
+under different IDs. For links such as many orders belonging to one buyer,
+use [relationship discovery](#discover-relationships). For a changed source
+under an existing correction, [review source changes](#review-source-changes).
+
+Start with the [three-source customer walkthrough](specs/cross-source-reconciliation.md#1-walkthrough).
+The example adds this top-level section to a local project.
+
+```yaml
+reconciliation:
+  Customer:
+    sources: [CRM, Billing, Contacts]
+    match:
+      - {fields: [email], normalize: [trim, lowercase]}
+      - {fields: [phone], normalize: [digits]}
+    fields: [name, email, phone, balance]
+    prefer: {name: CRM, balance: Billing}
+    reviewers: [steward]
+```
+
+The first source anchors the group. Every candidate must match that anchor
+directly on at least one rule. Within a rule all fields must match. Use
+same-named text or integer properties with compatible types. Transforms
+apply to text in order. `digits` retains ASCII digits including leading
+zeroes. Missing and blank values never match. A shared phone can identify
+several candidates. Onto never confirms a candidate by itself.
+
+Give the steward unconditional read grants on `Customer.*` and the input
+keys, matching fields and contributing properties. Consumers must have an
+explicit `Customer.id` or `Customer.*` grant and read access to all source
+keys and matching fields. Each published field also requires its own grant
+and access to every possible contributor. A global wildcard alone cannot
+expose a new view. Keep protected identifiers outside these checks.
+
+```sh
+onto reconcile steward Customer
+onto reconcile steward Customer --review
+onto serve --local steward
+```
+
+1. In Explorer select **Customer → Reconcile records**. Compare original
+   values and the evidence for each match. Select at most one record from
+   each source. Enter a reason, preview and confirm. Reject a false match
+   separately. Unmatched rows remain available through their source.
+2. Inspect **Field conflicts**. Agreement uses the first original value.
+   A populated preferred source resolves a disagreement unless overridden.
+   Otherwise the field is null until a reviewer chooses a contributor.
+   Preview and confirm each choice. Use **Decision history** to reverse the
+   latest eligible decision for the anchor. Detach a member before moving
+   it to another group.
+3. Query the read-only view and open a record to inspect field sources.
+   MCP clients can call `reconcile_provenance` with `view`, `id` and `field`.
+   Decisions are available only in the terminal and authenticated local
+   Explorer. They never edit source records.
+
+```sh
+onto query support "SELECT id, name FROM customer"
+onto get steward Customer CUSTOMER_ID
+onto reconcile steward Customer --history CUSTOMER_ID
+onto reconcile steward Customer --history-pair C2 Contacts S6
+onto reconcile steward Customer --json --check
+```
+
+The last command exits 1 for pending, ambiguous, unmatched or invalidated
+records or unresolved fields. Exit 2 means the scan could not complete.
+JSON reports contain private source values. Protect their destination.
+
+The scan uses current records including corrections. Changing a matching
+value can withhold the entire confirmed group. Recheck the group and
+detach or reconfirm affected members. Changing a compared field can reopen
+a choice. Keep source keys stable. A reused key with identical evidence
+may be indistinguishable from its previous owner. Preview expires after
+two minutes. If confirmation loses its reply, inspect history before retrying.
+
+The SQLite or PostgreSQL edit store holds append-only decisions scoped to
+the project directory and view name. Back it up with the project. Moving
+the directory or renaming the view changes that scope. Virtual rows are
+excluded from snapshots and historical queries. Do not target them with
+actions or derived SQL. Edit definitions in YAML. Review policy changes
+with `onto diff` before deploying.
+
+Scans use complete deliveries. Participating HTTP collections bypass the
+response cache. The total input rows and matching rule hits each default
+to a limit of 1,000 (`ONTO_MAX_RESULT_ROWS`). Review reports also respect
+`ONTO_MAX_RESULT_BYTES`. Narrow the project or raise limits deliberately.
+An unavailable view never publishes a partial group.
+
 ## Discover relationships
 
 Run this command in a trusted local project with at least two configured
@@ -581,7 +670,7 @@ version. The operator history includes the original edit, evidence and reason.
 Decisions appear once in `onto events` as `keep`, `accept` or `replace`. Undo cannot
 reverse a decision. To override a released value again, make a fresh correction.
 
-Onto v0.26.0 can read snapshots from v0.13.0 through v0.25.0. Back up the project and upgrade all readers
+Onto v0.27.0 can read snapshots from v0.13.0 through v0.26.0. Back up the project and upgrade all readers
 and writers together before recording decisions. Older binaries cannot interpret
 release entries. Reviews use the same database and snapshot backups as history.
 
@@ -941,7 +1030,7 @@ Run `onto doctor` for offline checks of configuration, file access, required env
 
 ### Check pull requests
 
-The [GitHub Action](../action.yml) uses a verified v0.26.0 Linux x86-64 archive. Obtain the reviewed release commit and archive SHA-256 independently of the candidate branch. In a consumer repository, set `ONTO_ACTION_COMMIT` to that full 40-character commit and `ONTO_ARCHIVE_SHA256` to the 64 lowercase hex digits for `onto-linux-x86_64.tar.gz`. Set `ONTO_CHECKOUT` to your trusted Onto checkout at that commit and render the [workflow template](../examples/github/policy-review.yml).
+The [GitHub Action](../action.yml) uses a verified v0.27.0 Linux x86-64 archive. Obtain the reviewed release commit and archive SHA-256 independently of the candidate branch. In a consumer repository, set `ONTO_ACTION_COMMIT` to that full 40-character commit and `ONTO_ARCHIVE_SHA256` to the 64 lowercase hex digits for `onto-linux-x86_64.tar.gz`. Set `ONTO_CHECKOUT` to your trusted Onto checkout at that commit and render the [workflow template](../examples/github/policy-review.yml).
 
 ```sh
 mkdir -p .github/workflows

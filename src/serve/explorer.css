@@ -131,3 +131,8 @@ td button {padding:5px 12px;white-space:pre-wrap}
 #assist #context label {margin:0;font-weight:400}
 #assist #proposal {overflow:auto}
 #assist h2 {margin-top:12px}
+.identityCards {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,215px),1fr));gap:12px;margin:12px 0}
+.identityCards section {background:#f5f8f7;border:1px solid #ccdcd5;border-radius:8px;padding:12px;min-width:0;overflow-wrap:anywhere}
+.identityCards dl {display:block}
+.identityCards dd {margin:0 0 8px}
+.identityCards input[type=radio] {width:auto}

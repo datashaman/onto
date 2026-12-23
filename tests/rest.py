@@ -195,6 +195,18 @@ purposes:""").replace("reads: []", "reads: [orders.*, customers.id, customers.na
         assert len(calls) == 2
         assert f'"valid_amount":{{"state":"{verdict}"' in report, report
         assert f'"buyer_present":{{"state":"{verdict}"' in report, report
+    config.write_text(joined.replace("orders.*,", "orders.*, Customer.*,") + """
+reconciliation:
+  Customer:
+    sources: [orders, projection]
+    match: [{fields: [id]}]
+    fields: [amount]
+    reviewers: [local]
+""")
+    for mode in ("fail", "cursor"):
+        calls.clear()
+        result = run("reconcile", "local", "Customer", "--json", fail=mode == "fail")
+        assert len(calls) == 2 and ('"proposed":2' in result) == (mode == "cursor"), result
     config.write_text(joined)
     calls.clear()
     run("status", "--refresh", "--check")

@@ -234,7 +234,18 @@ impl OntoMcp {
             // clients should still ask before an agent changes live data.
             .annotate(ToolAnnotations::new().read_only(false).destructive(true).idempotent(false).open_world(a.execute.is_some())));
         }
+        for name in self.o.reconciliation.keys(){
+            if self.can("read",uid("Field",&format!("{name}.id"))?,"")?{
+                tools.push(Tool::new("reconcile_provenance","Inspect the sources of one readable unified field.",
+                    schema(json!({"type":"object","properties":{"view":{"type":"string"},"id":{"type":"string"},"field":{"type":"string"}},"required":["view","id","field"]}))).annotate(read_only.clone()));
+                break;
+            }
+        }
         Ok(tools)
+    }
+
+    pub fn reviewer(&self)->cross::Review<'_>{
+        cross::Review{o:&self.o,db:&self.pool,user:&self.user,purpose:&self.purpose}
     }
 
     async fn describe(&self) -> Result<Value> {
@@ -257,6 +268,10 @@ impl OntoMcp {
                 visible.insert(obj, fields.keys().cloned().collect::<Vec<_>>());
                 let mut info = json!({ "table": obj.to_lowercase(), "fields": fields });
                 if fields.contains_key(&ob.key) { info["key"] = json!(ob.key); }
+                if let Some(v)=self.o.reconciliation.get(obj){
+                    info["unified"]=json!(true);
+                    if self.local_http && v.reviewers.contains(&self.purpose){info["review"]=json!(true)}
+                }
                 objects.insert(obj.clone(), info);
             }
         }
@@ -349,6 +364,7 @@ impl OntoMcp {
             return Ok(serde_json::to_string_pretty(&data)?);
         }
         match name {
+            "reconcile_provenance"=>Ok(cross::provenance(&self.o,&self.pool,&self.purpose,text("view"),text("id"),text("field")).await?.to_string()),
             "describe" => Ok(serde_json::to_string_pretty(&self.describe().await?)?),
             "get" => {
                 let out = get(&self.o, &self.pool, &self.user, &self.purpose, text("justification"), text("object"), text("key")).await?;
