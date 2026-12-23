@@ -163,6 +163,14 @@ purposes:""").replace("reads: []", "reads: [orders.*, customers.id, customers.na
     properties: {id: {type: text}}
 """
     joined = saved.replace("purposes:", projection + "purposes:", 1).replace("orders.*,", "orders.*, projection.id, workbook.id,")
+    config.write_text(joined.replace("    links: {buyer: {via: buyer_id, to: customers}}", "").replace("customers", "buyers"))
+    Path("buyers.csv").write_bytes(Path("customers.csv").read_bytes())
+    calls.clear()
+    report = run("discover", "--links")
+    assert "orders.buyer_id → buyers.id" in report and "2 of 2" in report and len(calls) == 2, report
+    mode = "fail"
+    assert "→" not in run("discover", "--links", fail=True)
+    mode = "cursor"
     config.write_text(joined)
     calls.clear()
     sql = ("SELECT email, name, amount FROM orders o JOIN customers c ON o.buyer_id=c.id "

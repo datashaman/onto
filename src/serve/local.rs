@@ -31,8 +31,11 @@ impl Local {
         }
         let backend = if std::env::var_os("DATABASE_URL").is_some() { "PostgreSQL" } else { "local SQLite" };
         let (app, listener, purpose) = match mode {
-            Mode::Author => {
-                let editor = author::Editor::open(yaml, o)?;
+            Mode::Author(scan) => {
+                if scan.is_some_and(|(opening, _)| opening != yaml) {
+                    return Err("Project changed during discovery. Run discovery again.".into());
+                }
+                let editor = author::Editor::open(yaml, o, scan.map(|(_, report)| report.clone()))?;
                 (App::Author(Arc::new(editor)), TcpListener::bind(addr).await?, String::new())
             }
             Mode::Local(purpose) => {

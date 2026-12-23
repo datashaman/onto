@@ -55,8 +55,13 @@ pub async fn connect(url: &str) -> Result<Store> {
 }
 
 pub async fn open() -> Result<Store> {
+    open_with_location(true).await
+}
+
+pub async fn open_with_location(show: bool) -> Result<Store> {
     match std::env::var(if cfg!(test) { "TEST_DATABASE_URL" } else { "DATABASE_URL" }) {
         Ok(url) => {
+            if !show { return connect(&url).await; }
             let opts = url.parse::<sqlx::postgres::PgConnectOptions>()?;
             eprintln!(
                 "PostgreSQL at {}:{}/{}",
@@ -73,6 +78,7 @@ pub async fn open() -> Result<Store> {
             if dir.is_symlink() || path.is_symlink() || path.metadata().is_ok_and(|m| std::os::unix::fs::MetadataExt::nlink(&m) != 1) {
                 return Err("refusing a linked SQLite edit store".into());
             }
+            if show { eprintln!("SQLite at {}", path.display()); }
             local(&path).await
         }
         Err(e) => Err(e.into()),
@@ -80,7 +86,6 @@ pub async fn open() -> Result<Store> {
 }
 
 pub async fn local(path: &Path) -> Result<Store> {
-    eprintln!("SQLite at {}", path.display());
     let pool = SqlitePool::connect_with(SqliteConnectOptions::new().filename(path).create_if_missing(true)).await?;
     sqlx::raw_sql(
         "CREATE TABLE IF NOT EXISTS edits (

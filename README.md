@@ -15,7 +15,8 @@ Use the same rules from the CLI, the browser explorer or an MCP client.
   when reading the source. You can inspect who changed a record and why.
 - **Query across sources.** Use [DataFusion SQL](https://datafusion.apache.org/)
   with REST APIs, Excel, Google Sheets, local CSV, local or S3 Parquet and JSON, and tables from PostgreSQL,
-  SQLite, MySQL and MariaDB.
+  SQLite, MySQL and MariaDB. [Discover relationships](docs/usage.md#discover-relationships)
+  across sources and review suggested links in Author.
 
 ## Set up Onto with your AI agent
 

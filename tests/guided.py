@@ -21,10 +21,10 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 @contextmanager
-def terminal(binary, args, answers, **settings):
+def terminal(binary, args, answers, command="init", **settings):
     master, slave = pty.openpty()
     env = {"PATH": os.environ["PATH"], **settings}
-    proc = subprocess.Popen([binary, "init", *args], stdin=slave, stdout=slave, stderr=slave, env=env)
+    proc = subprocess.Popen([binary, command, *args], stdin=slave, stdout=slave, stderr=slave, env=env)
     os.close(slave)
     try:
         os.write(master, answers.encode())
@@ -42,8 +42,15 @@ def terminal(binary, args, answers, **settings):
     finally:
         if proc.poll() is None:
             proc.terminate()
-        proc.wait(timeout=10)
+        # Drain server logs so a full PTY cannot block shutdown.
+        while select.select([master], [], [], 0.1)[0]:
+            try:
+                if not os.read(master, 4096):
+                    break
+            except OSError:
+                break
         os.close(master)
+        proc.wait(timeout=10)
 
 
 def guided(binary, args, answers, fail=False, **settings):

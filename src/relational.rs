@@ -104,6 +104,7 @@ fn projection(mut tables: Tables, table: &str, ob: &Object) -> Result<Arc<Schema
 }
 
 fn finish(cols: Vec<Vec<Option<String>>>, schema: Arc<Schema>, ob: &Object) -> Result<RecordBatch> {
+    if ob.discovery_scan { return postgres::cast(cols, schema); }
     let mut keys = HashSet::new();
     for key in &cols[schema.index_of(&ob.key)?] {
         if !keys.insert(key.as_ref().ok_or("null key")?) {

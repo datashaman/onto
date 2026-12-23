@@ -19,6 +19,38 @@ async function check(browser,width) {
   await page.goto(url);
   await input("Operator token").fill(token);
   await enter("Open project");
+  if (scenario === "links") {
+    await page.getByText("orders.buyer_id → buyers.id",{exact:true}).waitFor();
+    await enter("Dismiss");
+    await enter("Undo dismissal");
+    const link = input("Link name");
+    assert.equal(await link.inputValue(),"buyer");
+    await link.fill("id");
+    await enter("Accept");
+    assert.equal(await link.evaluate(e => e.validity.valid),false);
+    await link.fill("buyer");
+    await enter("Accept");
+    await enter("Suggested relationships");
+    await enter("View buyer");
+    await enter("Review & export");
+    await page.getByText("Configuration valid",{exact:false}).waitFor();
+    const access = page.locator("#access details").filter({hasText:"support"});
+    assert((await access.textContent()).includes("denied"));
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    const download = page.waitForEvent("download");
+    await enter("Download ontology.yaml");
+    await (await download).saveAs(out);
+    await enter("orders");
+    await page.getByLabel("Source ·").fill("missing.csv");
+    await enter("Suggested relationships");
+    await page.getByText("Evidence expired.",{exact:false}).waitFor();
+    page.once("dialog",d => d.accept());
+    await enter("Disconnect");
+    assert.deepEqual(errors,[]);
+    await page.close();
+    console.log("Relationship review",width,"passed");
+    return;
+  }
   if (scenario) {
     await page.locator("#sidebar").getByText("orders",{exact:true}).press("Enter");
     if (scenario === "rest") {

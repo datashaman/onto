@@ -693,7 +693,7 @@ fn address(default: &str) -> Result<std::net::SocketAddr> {
 
 pub enum Mode<'a> {
     Shared,
-    Author,
+    Author(Option<(&'a str, &'a Value)>),
     Preview(Bytes),
     Local(Option<&'a str>),
 }
@@ -708,10 +708,11 @@ pub async fn launch(mode: Mode<'_>) -> Result<()> {
 
 async fn start(mode: Mode<'_>, open: bool) -> Result<()> {
     let limits = Arc::new(limits::load()?);
-    let runtime = datafusion::execution::runtime_env::RuntimeEnvBuilder::new().with_memory_limit(limits.memory, 1.0).build_arc()?;
-    RUNTIME.set(runtime).map_err(|_| "runtime already initialized")?;
+    if !matches!(mode, Mode::Author(Some(_))) {
+        limits::init(&limits)?;
+    }
     let (backend, listener) = match mode {
-        Mode::Local(_) | Mode::Author | Mode::Preview(_) => {
+        Mode::Local(_) | Mode::Author(_) | Mode::Preview(_) => {
             let (service, listener) = local::Local::open(&mode, address("127.0.0.1:0")?).await?;
             if open {
                 let url = format!("http://{}/", listener.local_addr()?);

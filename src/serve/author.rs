@@ -4,6 +4,7 @@ pub(super) struct Editor {
     yaml: String,
     model: Value,
     original: Ontology,
+    scan: Option<Value>,
 }
 
 // Only HTTP page size and cache lifetime accept numeric leaves.
@@ -32,10 +33,10 @@ fn document(yaml: &str) -> Result<Value> {
 }
 
 impl Editor {
-    pub fn open(yaml: String, original: Ontology) -> Result<Self> {
+    pub fn open(yaml: String, original: Ontology, scan: Option<Value>) -> Result<Self> {
         let model =
             document(&yaml).map_err(|_| "unsupported ontology.yaml, check duplicate keys and quote scalar values")?;
-        Ok(Self { yaml, model, original })
+        Ok(Self { yaml, model, original, scan })
     }
 
     // A forged request must not silently drop settings the editor cannot display.
@@ -66,7 +67,9 @@ impl Editor {
         check_size(&self.original)?;
         let export = match request["operation"].as_str() {
             Some("open") => {
-                return Ok(json!({"yaml":self.yaml,"model":self.model,"access":diff::access(&self.original)?}));
+                let mut data = json!({"yaml":self.yaml,"model":self.model,"access":diff::access(&self.original)?});
+                if let Some(scan) = &self.scan { data["scan"] = scan.clone(); }
+                return Ok(data);
             }
             Some("validate") => false,
             Some("export") => true,

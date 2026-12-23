@@ -73,6 +73,11 @@ pub async fn scoped<T>(limits: &Limits, work: impl Future<Output = T>) -> T {
         .await
 }
 
+pub fn init(limits: &Limits) -> Result<()> {
+    let runtime = datafusion::execution::runtime_env::RuntimeEnvBuilder::new().with_memory_limit(limits.memory, 1.0).build_arc()?;
+    RUNTIME.set(runtime).map_err(|_| "runtime already initialized".into())
+}
+
 pub fn active() -> bool {
     BUDGET.try_with(|_| ()).is_ok()
 }

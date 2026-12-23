@@ -198,7 +198,7 @@ impl Table {
         for field in schema.fields() {
             let name = field.name();
             let &i = self.columns.get(name).ok_or_else(|| format!("missing column {name}"))?;
-            if name == &ob.key && !self.unique(i) {
+            if name == &ob.key && !ob.discovery_scan && !self.unique(i) {
                 return Err(format!("blank, ambiguous or invalid key {name}").into());
             }
             let mut values = vec![];

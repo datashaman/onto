@@ -66,6 +66,16 @@ async function check(browser, width) {
     await wait("tbody tr");
     await fits();
   }
+  if (purpose === "links") {
+    await page.selectOption("#object","orders");
+    await enter("#row-0");
+    await result("001");
+    await enter("#link-buyer");
+    await result("Ana");
+    await enter("#incoming-orders-buyer");
+    await result("001");
+    await result("002");
+  }
   if (purpose === "database" || purpose === "sheet") {
     await page.selectOption("#object","orders");
     await enter("#row-0");

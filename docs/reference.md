@@ -8,6 +8,7 @@ onto auth status google                               # local readiness only, ze
 onto auth logout google                               # remove the local grant
 onto demo [--interactive [--output <file>]]
 onto doctor [--connect]
+onto discover --links [purpose]                         # scan current local data for relationships
 onto author                                            # offline local editor and YAML export
 onto diff <revision> [--json] [--check]
 onto diff --from <file> [--json] [--check]

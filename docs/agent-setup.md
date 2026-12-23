@@ -57,6 +57,10 @@ access. Keep source files unchanged and avoid displaying raw records.
   such as `onto init ./data Enquiry=id`. Keep the original project intact.
 - Start with denied access. [Grant only the required fields](usage.md#grant-read-access)
   to the chosen purpose. Preserve identifier protections. Leave actions disabled.
+- With permission to read the configured sources, use
+  [`onto discover --links <purpose>`](usage.md#discover-relationships) to check
+  candidate relationships. Explain unmatched references and ask the user to
+  confirm the business meaning before adding a link. Keep existing grants.
 - Update `onto.tests.yaml` to check an intended read and a denied field when
   available. Run `onto test`. If a check fails, revisit the agreed permissions
   before changing expectations.

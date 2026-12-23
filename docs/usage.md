@@ -101,6 +101,52 @@ directory or move your existing configuration aside. Init never replaces an
 ontology or an existing test suite. Review suggested links and sensitive fields
 before adding grants. Detection is incomplete. New columns stay unpublished.
 
+## Discover relationships
+
+Run this command in a trusted local project with at least two configured
+source objects. It connects to sources with your configured credentials
+and opens the edit store to include current corrections. Omit the purpose
+only when the project has exactly one.
+
+```sh
+onto discover --links local
+```
+
+For example, two orders can both refer to one buyer.
+
+```text
+orders.buyer_id → buyers.id
+  text → text · 2 of 2 references matched (100.0%) · 0 unmatched · 0 null · distinct references 1 · distinct target keys 2
+  Review · name matches buyer + id · only 1 distinct matching reference
+```
+
+The scan compares non-key fields to keys on other objects. Both keys and
+the joining field must be readable without justification. It skips derived
+SQL objects and existing relationships. Exact text matches preserve leading
+zeroes. Integers match integers. Null references are counted separately.
+An unmatched reference means the scan found no visible target. Sources can
+change between reads.
+
+- **High** requires a matching name, at least ten distinct matching values,
+  at least 99% coverage and no competing destination.
+- **Review** flags a name match with weaker evidence or competing targets.
+- **Review · values only** requires ten distinct matches and full coverage.
+  Unrelated sequences can overlap even at 100%. Check the business meaning.
+
+The CLI reports counts without sample values. In a terminal choose **Yes**
+to open [Author](#edit-the-ontology-visually). Its private token grants access
+to the **full project configuration**. Review each suggestion, edit the link
+name if needed and choose **Accept** or **Dismiss**. Dismissals last only
+for this draft. Accept adds a link to the draft without changing grants.
+Check navigation for every purpose in **Review & export** before downloading.
+Changes to sources, properties or permissions invalidate the evidence.
+
+Redirect output for a report without the editor. A complete scan with no
+suggestions succeeds. An incomplete scan fails without a partial report.
+Choose a narrower purpose if you exceed 1,000 compatible field pairs or
+the configured query limits. For a worked example, follow the
+[Excel and SQLite walkthrough](specs/relationship-discovery.md#1-walkthrough).
+
 ## Edit the ontology visually
 
 From an existing local project run `onto author`. Open the printed Author URL and
@@ -276,7 +322,7 @@ version. The operator history includes the original edit, evidence and reason.
 Decisions appear once in `onto events` as `keep`, `accept` or `replace`. Undo cannot
 reverse a decision. To override a released value again, make a fresh correction.
 
-Onto v0.21.0 can read snapshots from v0.13.0 through v0.20.0. Back up the project and upgrade all readers
+Onto v0.22.0 can read snapshots from v0.13.0 through v0.21.0. Back up the project and upgrade all readers
 and writers together before recording decisions. Older binaries cannot interpret
 release entries. Reviews use the same database and snapshot backups as history.
 
@@ -636,7 +682,7 @@ Run `onto doctor` for offline checks of configuration, file access, required env
 
 ### Check pull requests
 
-The [GitHub Action](../action.yml) uses a verified v0.21.0 Linux x86-64 archive. Obtain the reviewed release commit and archive SHA-256 independently of the candidate branch. In a consumer repository, set `ONTO_ACTION_COMMIT` to that full 40-character commit and `ONTO_ARCHIVE_SHA256` to the 64 lowercase hex digits for `onto-linux-x86_64.tar.gz`. Set `ONTO_CHECKOUT` to your trusted Onto checkout at that commit and render the [workflow template](../examples/github/policy-review.yml).
+The [GitHub Action](../action.yml) uses a verified v0.22.0 Linux x86-64 archive. Obtain the reviewed release commit and archive SHA-256 independently of the candidate branch. In a consumer repository, set `ONTO_ACTION_COMMIT` to that full 40-character commit and `ONTO_ARCHIVE_SHA256` to the 64 lowercase hex digits for `onto-linux-x86_64.tar.gz`. Set `ONTO_CHECKOUT` to your trusted Onto checkout at that commit and render the [workflow template](../examples/github/policy-review.yml).
 
 ```sh
 mkdir -p .github/workflows

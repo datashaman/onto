@@ -66,10 +66,13 @@ el("login").onsubmit = async e => {
     if (id === revision) { token = undefined; el("status").textContent = e.message; }
   }
 };
+const dismissed = new Set();
 function reset() {
+  dismissed.clear();
+  el("suggest").hidden = !opening.scan;
   model = structuredClone(opening.model);
   changed();
-  show("objects",keys(model.objects)[0]);
+  show(opening.scan ? "suggestions" : "objects",keys(model.objects)[0]);
 }
 window.onbeforeunload = e => {
   if (dirty) { e.preventDefault(); e.returnValue = true; }
@@ -78,6 +81,7 @@ el("disconnect").onclick = () => {
   if (dirty && !confirm("Disconnect and lose this draft?")) return;
   invalidate();
   token = model = opening = name = selected = undefined;
+  dismissed.clear();
   dirty = false;
   for (const id of ["form","result","sidebar","state","status","message"]) el(id).replaceChildren();
   el("workspace").hidden = el("disconnect").hidden = true;
@@ -151,9 +155,79 @@ function remove(parent,label,items,key) {
     show(page,items === model[page] ? keys(items)[0] : name);
   });
 }
+function scanInputs(draft) {
+  const objects = Object.entries(draft.objects).map(([key,{links,...rest}]) => [key,rest]);
+  return JSON.stringify([objects,draft.purposes]);
+}
+
+function suggestions(focus) {
+  const heading = add(panel,"h1","Suggested relationships");
+  heading.tabIndex = -1;
+  heading.focus();
+  if (scanInputs(model) !== scanInputs(opening.model)) {
+    add(panel,"p","Evidence expired. Save your changes and rerun onto discover --links.").className = "warning";
+    return;
+  }
+  const {purpose,observed,items,notes} = opening.scan;
+  add(panel,"p",purpose+" · "+new Date(observed).toLocaleString());
+  add(panel,"p","Unmatched references have no visible target in this scan. Check the business meaning before accepting.");
+  for (const note of notes) add(panel,"p",note);
+  let group;
+  for (const item of items) {
+    const {from,via,to,title,evidence,reason} = item;
+    const obj = model.objects[from];
+    const links = Object.entries(obj.links || {});
+    const id = from+"."+via;
+    if (group !== id) {
+      group = id;
+      add(panel,"h2",id);
+    }
+    const card = add(panel,"section","");
+    add(card,"strong",title);
+    const applied = links.find(([k,l]) => l.via === via && items.some(s => s.from === from && s.via === via && s.to === l.to));
+    if (applied) {
+      if (applied[1].to === to) button(card,"View "+applied[0],() => show("objects",from,applied[0]));
+      else add(card,"p","Another destination is selected for this field.");
+      continue;
+    }
+    const redraw = () => show("suggestions",undefined,undefined,item);
+    if (dismissed.has(item)) {
+      const undo = button(card,"Undo dismissal",() => { dismissed.delete(item); redraw(); });
+      if (item === focus) undo.focus();
+      continue;
+    }
+    add(card,"p",evidence);
+    add(card,"p",reason);
+    const form = add(card,"form","");
+    form.className = "bar";
+    const input = add(add(form,"label","Link name"),"input","");
+    input.required = true;
+    input.pattern = "[A-Za-z0-9_\\-]+";
+    input.value = via.match(/^(.+)_id$/i)?.[1] || to;
+    input.oninput = () => input.setCustomValidity("");
+    if (item === focus) input.focus();
+    add(form,"button","Accept").className = "primary";
+    button(form,"Dismiss",() => { dismissed.add(item); redraw(); });
+    form.onsubmit = event => {
+      event.preventDefault();
+      const key = input.value;
+      if (has(obj.links,key) || has(obj.properties,key)) {
+        input.setCustomValidity("Choose a name distinct from fields and existing links.");
+        input.reportValidity();
+        return;
+      }
+      obj.links = {...obj.links,[key]:{via,to}};
+      changed();
+      show("objects",from,key);
+    };
+  }
+}
+
+el("suggest").onclick = () => show("suggestions");
 function show(section,key,edge,restore) {
   page = section; name = key; selected = edge;
   const review = page === "review";
+  el("suggest").setAttribute("aria-pressed",page === "suggestions");
   const side = el("sidebar");
   for (const node of [side,panel,el("result")]) node.replaceChildren();
   el("preview").hidden = !review;
@@ -168,6 +242,7 @@ function show(section,key,edge,restore) {
     }
   }
   button(side,"Discard changes",() => { if (confirm("Restore the opening document?")) reset(); });
+  if (page === "suggestions") return suggestions(restore);
   if (review) { el("preview").querySelector("h1").focus(); return; }
   const objects = page === "objects", items = model[page];
   const heading = add(panel,"h1",name || (objects ? "Objects" : "Purposes"));
