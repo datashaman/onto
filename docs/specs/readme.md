@@ -1,6 +1,6 @@
 # Onto product specification
 
-**Draft for review · 22 December 2026**
+**Draft for review · 23 December 2026**
 
 Give an AI agent a useful job on existing business data. Let the operator define what the agent can see and change, verify those limits before connecting it, and inspect the result afterward.
 
@@ -8,7 +8,7 @@ The first release succeeds when a developer can **see a permitted correction and
 
 ## Roadmap
 
-The next release guides operators from a spreadsheet link or database to Explorer, with explicit field grants and a temporary preview for spreadsheets without permanent keys.
+The next release helps operators find relationships across connected sources, inspect match coverage and review the effect on each purpose before exporting a link.
 
 | Version | Status | What users can do |
 |---|---|---|
@@ -21,7 +21,8 @@ The next release guides operators from a spreadsheet link or database to Explore
 | [v0.18.0 · Spreadsheet sources](spreadsheet-sources.md) | Released | Discover Excel and Google Sheets tabs, confirm stable keys and keep corrections attached when rows move. |
 | [v0.19.0 · HTTP sources](http-sources.md) | Released | Join read-only REST collections to existing objects with bounded pagination, rate limits and optional caching. |
 | [v0.20.0 · Native Google authentication](google-auth.md) | Released | Sign in from the terminal, refresh Sheets access automatically and sign out locally. |
-| [v0.21.0 · Guided source onboarding](guided-onboarding.md) | In progress | Choose worksheets or tables, review field grants and open Explorer. Preview spreadsheets without declaring a permanent key. |
+| [v0.21.0 · Guided source onboarding](guided-onboarding.md) | Released | Choose worksheets or tables, review field grants and open Explorer. Preview spreadsheets without declaring a permanent key. |
+| [v0.22.0 · Relationship discovery](relationship-discovery.md) | Proposed | Find likely links across sources, inspect unmatched references and approve relationships in Author. |
 
 ## Who chooses Onto and why
 
