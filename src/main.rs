@@ -407,7 +407,10 @@ fn partitions(rel: &str) -> Partition {
 static RUNTIME: std::sync::OnceLock<Arc<datafusion::execution::runtime_env::RuntimeEnv>> = std::sync::OnceLock::new();
 fn new_ctx() -> SessionContext {
     let rt = RUNTIME.get_or_init(|| Arc::new(datafusion::execution::runtime_env::RuntimeEnv::default()));
-    SessionContext::new_with_config_rt(SessionConfig::new(), rt.clone())
+    let mut ctx = SessionContext::new_with_config_rt(SessionConfig::new(), rt.clone());
+    // Lake tables often store nested values as JSON text; json_get_str and friends read them in SQL.
+    datafusion_functions_json::register_all(&mut ctx).expect("JSON functions register on a fresh context");
+    ctx
 }
 
 /// Register an S3 store for an s3:// source's bucket, unless one is already registered (tests use
@@ -1360,6 +1363,18 @@ mod tests {
         assert_eq!(partitions("dt=2026-12-20/region=ro/part0"), [("dt".into(), "2026-12-20".into()), ("region".into(), "ro".into())]);
         assert_eq!(partitions("part0.parquet"), []);
         assert_eq!(partitions("batch1/part0"), [], "plain folders are not partitions");
+    }
+
+    #[tokio::test]
+    async fn sql_reads_values_inside_json_text() {
+        // Lake rows like {"location": "[{\"depth\":\"1\",\"slug\":\"bucuresti\"}, ...]"}: pick a level by its depth.
+        let sql = r#"SELECT listing_id, json_get_str(l, 'slug') AS slug
+            FROM (SELECT listing_id, unnest(json_get_array('[{"depth":"1","slug":"bucuresti"},{"depth":"2","slug":"sector-3"}]')) AS l FROM listing WHERE listing_id = 1)
+            WHERE json_get_str(l, 'depth') = '2'"#;
+        let out = run("owner", sql, "").await.unwrap();
+        assert!(out.contains("| 1          | sector-3 |"), "{out}");
+        let out = run("owner", r#"SELECT '{"offer_type":{"id":"for-sale"}}' ->> 'offer_type' AS o"#, "").await;
+        assert!(out.is_ok_and(|o| o.contains(r#"{"id":"for-sale"}"#)), "operators work too");
     }
 
     #[tokio::test]

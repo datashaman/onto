@@ -36,6 +36,7 @@ csv = "1"
 zip = { version = "6", default-features = false, features = ["deflate-flate2"] }
 roxmltree = "0.21"
 tempfile = "3"
+datafusion-functions-json = "0.56.0"
 
 # Use keyring's existing backend directly for noninteractive access to unlocked items.
 [target.'cfg(target_os = "linux")'.dependencies]
