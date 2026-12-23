@@ -8,7 +8,7 @@ The first release succeeds when a developer can **see a permitted correction and
 
 ## Roadmap
 
-The next release lets reviewers confirm which records belong together across sources, resolve conflicting values and trace each published field back to its source.
+The next release focuses on getting from a local file to a useful, permission-checked Explorer session in under two minutes.
 
 | Version | Status | What users can do |
 |---|---|---|
@@ -27,7 +27,10 @@ The next release lets reviewers confirm which records belong together across sou
 | [v0.24.0 · Data freshness and scheduled monitoring](source-freshness.md) | Released | Check source health and update times, schedule checks and see permission-aware warnings in Explorer and MCP. |
 | [v0.25.0 · Natural language ontology authoring](natural-language-authoring.md) | Released | Create or revise an ontology conversationally, review the effects on access and export validated YAML. |
 | [v0.26.0 · Data quality rules and anomaly detection](data-quality.md) | Released | Check values and relationships, detect unusual changes against an approved baseline and surface permission-aware warnings. |
-| [v0.27.0 · Cross-source record reconciliation](cross-source-reconciliation.md) | In progress | Confirm identities across sources, resolve field conflicts and query unified records with provenance. |
+| [v0.27.0 · Cross-source record reconciliation](cross-source-reconciliation.md) | Released | Confirm identities across sources, resolve field conflicts and query unified records with provenance. |
+| [v0.28.0 · First-run usability](first-run-usability.md) | Proposed | Set up local files interactively, find command examples and recover from empty Explorer results. |
+| v0.29.0 · Release hardening | Proposed | Verify agent workflows, upgrades and performance against published checks. |
+| v1.0.0 · Stable release | Proposed | Rely on documented compatibility guarantees for projects, commands, MCP tools and stored decisions. |
 
 ## Who chooses Onto and why
 
