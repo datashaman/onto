@@ -1,5 +1,6 @@
 use super::*;
 use datafusion::execution::memory_pool::{MemoryConsumer, MemoryReservation};
+use datafusion::error::DataFusionError;
 use std::cell::Cell;
 
 pub struct Limits {
@@ -141,9 +142,18 @@ pub fn reserve(bytes: usize) -> Result<()> {
     Ok(())
 }
 
+/// A source's own error from inside a scan (coverage, connection), so callers can still match its type.
+fn unwrap(e: DataFusionError) -> Box<dyn Error + Send + Sync> {
+    match e {
+        DataFusionError::External(inner) => inner,
+        DataFusionError::Context(_, inner) | DataFusionError::Diagnostic(_, inner) => unwrap(*inner),
+        e => e.into(),
+    }
+}
+
 pub async fn collect(df: DataFrame, final_rows: bool) -> Result<Vec<RecordBatch>> {
-    let Ok(limit) = BUDGET.try_with(|b| b.rows) else { return Ok(df.collect().await?) };
-    let mut stream = df.execute_stream().await?;
+    let Ok(limit) = BUDGET.try_with(|b| b.rows) else { return df.collect().await.map_err(unwrap) };
+    let mut stream = df.execute_stream().await.map_err(unwrap)?;
     let mut batches = Vec::new();
     let mut count = 0;
     while let Some(batch) = stream.try_next().await? {

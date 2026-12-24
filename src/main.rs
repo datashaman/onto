@@ -175,7 +175,7 @@ impl Object {
             return Ok(());
         }
         if path.starts_with("postgres://") {
-            ctx.register_batch("src", postgres::batch(path, self, schema_only, predicates, private, None).await?)?;
+            ctx.register_table("src", Arc::new(postgres::table(path, self, schema_only, predicates, private, None).await?))?;
             return Ok(());
         }
         if predicates.is_empty() {
@@ -690,9 +690,9 @@ async fn session_for(o: &Ontology, pool: &Store, user: &str, purpose: &str, just
         let name = &range.object;
         let ob = o.objects.get(name).ok_or("unknown summary")?;
         let ctx = new_ctx();
-        let batch = postgres::batch(ob.source.as_deref().ok_or("missing source")?, ob, false,
+        let table = postgres::table(ob.source.as_deref().ok_or("missing source")?, ob, false,
             &scope.predicates(name, ob)?, &[], Some(range)).await?;
-        ctx.register_batch("src", batch)?;
+        ctx.register_table("src", Arc::new(table))?;
         register(&mut s, name, ctx.table("src").await?)?;
         return Ok(s);
     }
@@ -1265,6 +1265,30 @@ mod tests {
         assert_eq!(logged(), 2);
         get(&o, &pool, "test", "owner", &why, "Listing", "1").await.unwrap();
         assert_eq!(logged(), 3);
+    }
+
+    #[tokio::test]
+    async fn postgres_sources_read_only_the_columns_a_query_uses() {
+        use sqlx::{Connection, Executor};
+        let url = test_database_url();
+        let mut admin = sqlx::PgConnection::connect(&url).await.unwrap();
+        admin.execute("DROP TABLE IF EXISTS projected; CREATE TABLE projected (id int PRIMARY KEY, a text, b text);
+            INSERT INTO projected VALUES (1, 'x', 'y'), (2, 'z', NULL);
+            DO $$ BEGIN CREATE ROLE onto_reader LOGIN; EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+            GRANT SELECT ON projected TO onto_reader").await.unwrap();
+        // SAFETY: tests run on one thread (see the module note); nothing reads the environment concurrently.
+        unsafe { std::env::set_var("PGSRC_DATABASE_URL", url.replacen("onto@", "onto_reader@", 1)) };
+        let o = load("objects:\n  P:\n    source: postgres://pgsrc/public/projected\n    key: id\n    properties: { id: {}, a: {}, b: {} }\npurposes: {}\n").unwrap();
+        let ctx = new_ctx();
+        o.objects["P"].register(&ctx, false, &[]).await.unwrap();
+        // Registered with column b; once it is gone, only queries that use b can notice.
+        admin.execute("ALTER TABLE projected DROP COLUMN b").await.unwrap();
+        let q = async |sql: &str| ctx.sql(sql).await.unwrap().collect().await.map(|b| pretty_format_batches(&b).unwrap().to_string());
+        let out = q("SELECT id, a FROM src ORDER BY id").await.unwrap();
+        assert!(out.contains("| 1  | x |") && out.contains("| 2  | z |"), "{out}");
+        assert!(q("SELECT count(*) AS n FROM src").await.unwrap().contains("| 2 |"), "no columns, only the row count");
+        assert!(q("SELECT b FROM src").await.is_err(), "b is read only when asked for");
+        admin.execute("DROP TABLE projected").await.unwrap();
     }
 
     #[test]
