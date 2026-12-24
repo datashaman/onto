@@ -5,9 +5,10 @@ Use Linux x86-64 with Docker Engine, Compose v2 with `--wait`, OpenSSL and a tru
 ## Provision
 
 ```sh
-mkdir -p deploy/project
+mkdir -p deploy/project/releases/initial
 mkdir -m 700 deploy/private
-cp deploy/ontology.yaml deploy/project/ontology.yaml
+cp deploy/ontology.yaml deploy/project/releases/initial/ontology.yaml
+ln -s releases/initial deploy/project/current
 openssl rand -hex 32 > deploy/private/bootstrap
 ```
 
@@ -28,6 +29,7 @@ Edit the project YAML with the real issuer, HTTPS introspection endpoint and sub
 ```sh
 export COMPOSE_FILE=deploy/compose.yaml
 export COMPOSE_PROJECT_NAME=onto
+export ONTO_PROJECT_DIR=/project/current
 docker compose config --quiet
 docker compose up --build --wait
 docker compose ps
@@ -91,7 +93,7 @@ Never schedule automatic rebuilds.
 
 ## Service limits
 
-Set decimal environment variables before starting Compose. Run `onto doctor` with the same environment and project. Recreate the service after changes. HUP only reloads policy and credentials.
+Set decimal environment variables before starting Compose. Run `onto doctor` with the same environment and project. Recreate the service after changes. HUP reopens the project directory, policy and configured credential files.
 
 | Setting | Default | Accepted range |
 |---|---:|---:|
@@ -112,18 +114,54 @@ On TERM or INT, readiness drops and new work receives 503. Allow in-flight respo
 
 Follow the [v0.29.0 to v1.0.0 migration guide](../docs/migration.md#shared-service) with writers stopped. Save exact policy bytes and verified dumps of both databases. Restore into isolated databases with provider egress disabled. Compare counts per dataset and tenant, versions, pending and unsettled IDs, receipts and their audit records before and after startup. Confirm no dispatch occurred. The service limits require no storage migration. Verify an older binary against a separate restored copy before authorizing rollback. Never overwrite unresolved external actions with stale backups.
 
-Keep the Compose variables above set. Stage a reviewed replacement as `deploy/project/candidate/ontology.yaml` with any relative sources.
+### Promote or roll back a complete project
+
+Keep the Compose variables above set, including `ONTO_PROJECT_DIR=/project/current`.
+For an existing flat deployment the default remains `/project`. To migrate, copy
+the active YAML and all relative inputs into `deploy/project/releases/initial`,
+create the relative link as in Provision, export the variable and recreate
+Onto and its proxy using the upgrade steps below. Keep the CA at the project
+root. Verify readiness and a representative read before resuming traffic.
+
+Stage a complete, reviewed project in a new final directory, for example
+`deploy/project/releases/r2`. Use letters, digits, underscores and hyphens for
+release names. Keep relative sources inside the release. Protect every version
+against changes during preflight and throughout its service and rollback life.
+Only trusted operators may write the project tree. External databases, absolute
+paths, S3 and secrets are outside this switch.
+
+Pause scheduled project jobs and other deployments. Record the current release.
+Run on the Linux host with GNU coreutils and `flock`.
 
 ```sh
-set -e
-docker compose exec -T -e ONTO_DIR=/project/candidate onto sh /start.sh doctor --preflight
-mv deploy/project/candidate/ontology.yaml deploy/project/ontology.yaml
-docker compose kill -s HUP onto
-docker compose logs --tail 10 onto
-docker compose exec onto curl -fsS http://127.0.0.1:8080/readyz
+readlink deploy/project/current
+deploy/promote.sh r2
 ```
 
-Wait for `policy activated` and reconnect clients. On failure restore a known good file atomically and signal again. A changed policy invalidates pending approvals. Recreate containers when changing secrets.
+The script locks the project, checks the container mount and runs
+`doctor --preflight` against the final directory with the service identity.
+A failed preflight leaves the link and sessions alone. A successful check
+allows one atomic link replacement. The service continues using the previous
+directory until HUP drains active requests. Other processes see the new link
+immediately. The script checks for a completed reload, the service process's
+working directory and readiness. Reconnect clients and verify a representative
+query. Keep earlier releases until rollback is no longer needed.
+
+If activation is unconfirmed, inspect `docker compose logs --tail 20 onto` and
+`readlink deploy/project/current`. The link may already point at the new
+release. A failed reload blocks reads. To roll back, first check the old grants
+are still authorized, then run the same preflight and switch with the retained
+name, for example `deploy/promote.sh initial`. If the container cannot start,
+preflight the retained directory with `docker compose run --rm --no-deps -T -e ONTO_DIR=/project/releases/initial onto doctor --preflight`
+while the database is running. After it passes, replace the link offline with
+`ln -sT releases/initial deploy/project/restore-link && mv -Tf deploy/project/restore-link deploy/project/current`
+and run `docker compose up --wait`.
+
+Changing policy bytes invalidates pending approvals. Rollback does not restore
+them, undo writes or reverse external actions. Recreate containers for changed
+secrets. Resume jobs only after checking the active version.
+
+### Back up and upgrade
 
 Record pending and unsettled IDs privately first. Stop new requests, let outstanding requests finish and stop all writers. Back up the unchanged policy, role definitions and both databases in a new protected directory outside the checkout.
 
@@ -131,7 +169,7 @@ Record pending and unsettled IDs privately first. Stop new requests, let outstan
 docker compose stop proxy onto
 umask 077
 backup=$(mktemp -d)
-cp deploy/project/ontology.yaml "$backup/"
+cp -a deploy/project/current/. "$backup/"  # flat deployments should copy their active project instead
 docker compose exec -T -u postgres db pg_dumpall --globals-only > "$backup/roles.sql"
 for name in crm edits; do
   docker compose exec -T -u postgres db pg_dump -Fc "$name" > "$backup/$name.dump" || exit 1

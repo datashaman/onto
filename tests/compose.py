@@ -112,7 +112,7 @@ def exercise():
     wait_ready(False)
     compose("start", "db")
     wait_ready()
-    config = Path("project/ontology.yaml")
+    config = Path("project/current/ontology.yaml")
     original = config.read_text()
     for content, ready in [("invalid", False), (original, True)]:
         config.write_text(content)
@@ -126,20 +126,45 @@ def exercise():
     _, decision = request("/approvals", "priya", dict(operation="approve", approval_id=pending["approval_id"]))
     assert decision["status"] == "recorded"
 
+    candidate = Path("project/releases/next")
+    candidate.mkdir()
+    (candidate / "ontology.yaml").write_text(original.replace("objects:", """objects:
+  Region:
+    source: regions.csv
+    key: id
+    tenant_key: tenant_id
+    properties: {id: {}, name: {}}""").replace("[Order.*]", "[Order.*, Region.*]"))
+    assert subprocess.run(["./promote.sh", "next"]).returncode != 0
+    assert os.readlink("project/current") == "releases/initial"
+    wait_ready()
+    (candidate / "regions.csv").write_text("tenant_id,id,name\nnorth,1,North\nsouth,1,South\n")
+    for release in ("next", "initial"):
+        subprocess.run(["./promote.sh", release], check=True, timeout=90)
+        assert os.readlink("project/current") == "releases/" + release
+        sid, _ = request("/mcp", "alice", init)
+        request("/mcp", "alice", dict(jsonrpc="2.0", method="notifications/initialized"), sid, 202)
+        description = json.loads(tool("describe")["content"][0]["text"])
+        assert ("Region" in description["objects"]) == (release == "next")
+        if release == "next":
+            row = tool("get", object="Region", key="1")
+            assert json.loads(row["content"][0]["text"])["name"] == "North"
+
 
 def setup():
     Path("target/debug").mkdir(parents=True)
     os.link(ROOT / "target/debug/onto", "target/debug/onto")
     Path("deploy").mkdir()
-    for name in ("compose.yaml", "Dockerfile", "Dockerfile.dockerignore", "start.sh", "nginx.conf", "init.sh", "ontology.yaml"):
+    for name in ("compose.yaml", "Dockerfile", "Dockerfile.dockerignore", "start.sh", "promote.sh", "nginx.conf", "init.sh", "ontology.yaml"):
         shutil.copy(ROOT / "deploy" / name, "deploy")
     os.chdir("deploy")
     Path("private").mkdir(mode=0o700)
-    Path("project").mkdir()
+    Path("project/releases/initial").mkdir(parents=True)
+    Path("project/current").symlink_to("releases/initial")
+    os.environ["ONTO_PROJECT_DIR"] = "/project/current"
     Path("private/bootstrap").write_text(secrets.token_hex())
     Path("private/client_id").write_text("app")
     Path("private/client_secret").write_text("secret")
-    Path("project/ontology.yaml").write_text(
+    Path("project/current/ontology.yaml").write_text(
         Path("ontology.yaml").read_text().replace("identity.example.com", "issuer")
     )
     subprocess.run(
