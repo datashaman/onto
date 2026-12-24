@@ -1,7 +1,7 @@
 name: CI
 on:
   push:
-    branches: ['**']
+    branches: [main] # branches with a PR are tested by pull_request; others can use workflow_dispatch
   pull_request:
   workflow_dispatch:
   workflow_call:
