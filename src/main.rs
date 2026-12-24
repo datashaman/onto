@@ -715,6 +715,15 @@ async fn session_for(o: &Ontology, pool: &Store, user: &str, purpose: &str, just
 }
 
 /// Without a store, plan the entire revision using only source schemas.
+// Only validated object names and fixed hints may cross the service log boundary.
+#[derive(Debug)]
+struct PlanIssue(String);
+
+impl std::fmt::Display for PlanIssue {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str(&self.0) }
+}
+impl Error for PlanIssue {}
+
 async fn build_objects<'a>(
     o: &'a Ontology, pool: Option<&Store>, derived: &mut BTreeMap<String, Vec<String>>,
 ) -> Result<Vec<(&'a String, DataFrame)>> {
@@ -749,7 +758,13 @@ async fn build_selected<'a>(
             (Some(pool), None) => current(obj, ob, pool).await,
             (None, _) => serve::validate_source(o, obj, ob).await,
         }}.await;
-        let df=match frame{Err(_) if isolate=>continue,other=>other?};
+        let df = match frame {
+            Err(_) if isolate => continue,
+            Err(_) if pool.is_none() && o.security.is_some() => {
+                return Err(PlanIssue(format!("{obj} schema: check source access, columns and action rules")).into());
+            }
+            other => other?,
+        };
         plans.push((obj.to_lowercase(), df.logical_plan().clone()));
         private.register_table(obj.to_lowercase(), df.clone().into_view())?;
         built.push((obj, df));
@@ -768,7 +783,7 @@ async fn build_selected<'a>(
                     let props = &o.objects[obj].properties;
                     let cols: Vec<String> = df.schema().fields().iter().map(|f| f.name().clone()).filter(|n| props.contains_key(n)).collect();
                     if let Some(missing) = props.keys().find(|p| !cols.contains(p)) {
-                        return Err(format!("{obj}: sql does not return property {missing:?}").into());
+                        return Err(PlanIssue(format!("{obj}: sql does not return property {missing:?}")).into());
                     }
                     let df = df.select(cols.iter().map(|c| Expr::Column(Column::from_name(c))))?;
                     derived.insert(obj.to_lowercase(), lineage::tables(df.logical_plan(), &plans));
@@ -777,14 +792,18 @@ async fn build_selected<'a>(
                     built.push((obj, df));
                 }
                 Err(e) => {
-                    first_err.get_or_insert(format!("{obj}: {e}"));
+                    first_err.get_or_insert((obj, e));
                     left.push((obj, sql));
                 }
             }
         }
         if left.len() == pending.len() {
             if isolate && built.len()<o.objects.values().filter(|o|o.source.is_some()).count()+derived.len(){break}
-            return Err(first_err.expect("nothing registered, so something failed").into());
+            let (obj, error) = first_err.expect("nothing registered, so something failed");
+            if pool.is_none() && o.security.is_some() {
+                return Err(PlanIssue(format!("{obj}: check derived SQL, referenced objects, columns and dependency cycles")).into());
+            }
+            return Err(format!("{obj}: {error}").into());
         }
         pending = left;
     }

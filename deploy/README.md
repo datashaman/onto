@@ -75,10 +75,12 @@ On TERM or INT, readiness drops and new work receives 503. Allow in-flight respo
 
 Follow the [v0.29.0 to v1.0.0 migration guide](../docs/migration.md#shared-service) with writers stopped. Save exact policy bytes and verified dumps of both databases. Restore into isolated databases with provider egress disabled. Compare counts per dataset and tenant, versions, pending and unsettled IDs, receipts and their audit records before and after startup. Confirm no dispatch occurred. The service limits require no storage migration. Verify an older binary against a separate restored copy before authorizing rollback. Never overwrite unresolved external actions with stale backups.
 
-Keep the Compose variables above set. Stage a reviewed replacement as `deploy/project/next.yaml`.
+Keep the Compose variables above set. Stage a reviewed replacement as `deploy/project/candidate/ontology.yaml` with any relative sources.
 
 ```sh
-mv deploy/project/next.yaml deploy/project/ontology.yaml
+set -e
+docker compose exec -T -e ONTO_DIR=/project/candidate onto sh /start.sh doctor --preflight
+mv deploy/project/candidate/ontology.yaml deploy/project/ontology.yaml
 docker compose kill -s HUP onto
 docker compose logs --tail 10 onto
 docker compose exec onto curl -fsS http://127.0.0.1:8080/readyz

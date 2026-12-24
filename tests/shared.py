@@ -1580,9 +1580,9 @@ if __name__ == "__main__":
             p = subprocess.run([BIN, "serve"], env=settings, capture_output=True, timeout=12)
             assert p.returncode != 0 and b"panicked" not in p.stderr, p.stderr
 
-        def doctor(expected, address, **changes):
+        def doctor(expected, address, mode="--connect", **changes):
             settings = env | {"ONTO_LISTEN": f"127.0.0.1:{address}"} | changes
-            p = subprocess.run([BIN, "doctor", "--connect"], env=settings, capture_output=True, text=True, timeout=25)
+            p = subprocess.run([BIN, "doctor", mode], env=settings, capture_output=True, text=True, timeout=25)
             assert p.returncode == expected and "secret" not in p.stdout + p.stderr, p
             return p.stdout
 
@@ -1647,8 +1647,24 @@ if __name__ == "__main__":
             count = sql("SELECT count(*) FROM onto_audit", "log")
             assert "PASS readyz" in doctor(0, listen)
             assert sql("SELECT count(*) FROM onto_audit", "log") == count
-            reload_policy(yaml.replace("SELECT * FROM totals", "SELECT * FROM absent"), False)
+            bad = yaml.replace("SELECT * FROM totals", "SELECT * FROM absent_secret")
+            if not upgrade:
+                sid = request("alice")
+                generation = sql("SELECT generation FROM onto_policy", "log")
+                config.write_text(bad)
+                assert "FAIL Nested" in doctor(1, listen)
+                assert "FAIL Nested" in doctor(1, 0, "--preflight")
+                assert sql("SELECT generation FROM onto_policy", "log") == generation
+                request("alice", sid, "ping", full=True)
+                probe("/readyz", 200)
+            reload_policy(bad, False)
             assert "FAIL readyz" in doctor(1, listen)
+            if not upgrade:
+                raw = Path("service.log").read_text()
+                assert "Nested: check derived SQL" in raw and "absent_secret" not in raw
+                config.write_text(yaml)
+                assert "PASS candidate plan" in doctor(0, 0, "--preflight")
+                probe("/readyz", 503)
             reload_policy(yaml)
             assert "PASS readyz" in doctor(0, listen)
             exercise()

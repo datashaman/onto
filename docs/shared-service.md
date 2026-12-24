@@ -33,10 +33,20 @@ by HTTPS introspection using HTTP Basic client authentication. The response must
 include `active: true`, matching `iss` and `aud`, a future `exp`, `sub`, `client_id`
 and the `onto:use` scope. Reinitialize after an hour or a policy reload.
 
+Before replacing a running policy, put the candidate `ontology.yaml` and relative
+sources in a trusted staging directory. With the service credentials run
+`ONTO_DIR=/path/to/staging onto doctor --preflight`. It checks the existing edit
+schema, constructs the OAuth client and plans sources, rules and derived SQL
+using the activation planner. It can read source files and contact S3. It skips
+health probes, leaves sessions and approvals intact and makes no database changes.
+A pass does not guarantee migration privileges or that dependencies stay available.
+Resolve failures before sending HUP.
+
 Replace the YAML atomically and send `kill -HUP <pid>`. Onto pauses admissions,
 drains active requests and invalidates sessions. Wait for `policy activated`
 before treating revocation as complete. A failed reload returns HTTP 503
-until a corrected reload succeeds. Restart to change environment variables.
+until a corrected reload succeeds. Inspect the private `reload_failure` event's
+`reason` for the failing stage or object and repeat preflight on the corrected file. Restart to change environment variables.
 
 Shared projects disable local data commands and stdio MCP. Inspect an edit
 with `onto history sales-prod north Order 42`. Shared history uses `onto_edits`

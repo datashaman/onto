@@ -164,28 +164,41 @@ struct Shared {
     stripe: Option<Arc<refunds::Stripe>>,
 }
 
+type Credentials = (reqwest::Client, String, String, Option<Arc<refunds::Stripe>>);
+
+pub fn credentials(o: &Ontology) -> Result<Credentials> {
+    let mut builder = reqwest::Client::builder()
+        .https_only(true)
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(5));
+    if let Some(file) = std::env::var_os("ONTO_OAUTH_CA") {
+        builder = builder.tls_certs_only(reqwest::Certificate::from_pem_bundle(&std::fs::read(file)?)?);
+    }
+    let client_id = std::env::var("ONTO_OAUTH_CLIENT_ID")?;
+    let secret = std::env::var("ONTO_OAUTH_CLIENT_SECRET")?;
+    if client_id.trim().is_empty() || secret.trim().is_empty() {
+        return Err("missing introspection credentials".into());
+    }
+    let client = builder.build()?;
+    let stripe = o.actions.values().any(|a|a.execute.is_some()).then(refunds::Stripe::load).transpose()?.map(Arc::new);
+    Ok((client, client_id, secret, stripe))
+}
+
+pub async fn candidate_plan(o: &Ontology) -> std::result::Result<(), String> {
+    build_objects(o, None, &mut BTreeMap::new()).await.map(drop).map_err(|error| {
+        error.downcast_ref::<PlanIssue>().map_or_else(|| "check object schemas and derived SQL".into(), ToString::to_string)
+    })
+}
+
 impl Shared {
-    async fn load_revision() -> Result<Self> {
-        let config = std::fs::read_to_string("ontology.yaml")?;
-        let o = load(&config)?;
+    async fn load_revision() -> std::result::Result<Self, String> {
+        let config = std::fs::read_to_string("ontology.yaml").map_err(|_| "cannot read ontology.yaml")?;
+        let o = load(&config).map_err(|_| "check ontology.yaml syntax, policies and references")?;
         o.security.as_ref().ok_or("serve requires security")?;
-        let mut builder = reqwest::Client::builder()
-            .https_only(true)
-            .redirect(reqwest::redirect::Policy::none())
-            .timeout(Duration::from_secs(5));
-        if let Some(file) = std::env::var_os("ONTO_OAUTH_CA") {
-            builder = builder.tls_certs_only(reqwest::Certificate::from_pem_bundle(&std::fs::read(file)?)?);
-        }
-        let client_id = std::env::var("ONTO_OAUTH_CLIENT_ID")?;
-        let secret = std::env::var("ONTO_OAUTH_CLIENT_SECRET")?;
-        if client_id.trim().is_empty() || secret.trim().is_empty() {
-            return Err("missing introspection credentials".into());
-        }
-        build_objects(&o, None, &mut BTreeMap::new()).await?;
-        let client = builder.build()?;
+        let (client, client_id, secret, stripe) = credentials(&o).map_err(|_| "check OAuth credentials, CA and action credentials")?;
+        candidate_plan(&o).await?;
         let revision = Uuid::new_v4().to_string();
-        let stripe = o.actions.values().any(|a|a.execute.is_some()).then(refunds::Stripe::load).transpose()?.map(Arc::new);
-        let (db, generation) = security::database(&config, &revision).await?;
+        let (db, generation) = security::database(&config, &revision).await.map_err(|_| "check edit database connectivity and migration permissions")?;
         Ok(Self {
             ontology: Arc::new(o),
             db,
@@ -806,9 +819,13 @@ async fn start(mode: Mode<'_>, open: bool) -> Result<()> {
                         log(json!({"event":"activation","message":"policy activated"}));
                         Some(Service::new(Backend::Shared(s)))
                     }
-                    _ => {
+                    failure => {
+                        let reason = match failure {
+                            Ok(Err(reason)) => reason,
+                            _ => "activation task failed".into(),
+                        };
                         metrics.lock().unwrap().reloads[0] += 1;
-                        log(json!({"event":"reload_failure","message":"reload failed; service blocked"}));
+                        log(json!({"event":"reload_failure","message":"reload failed; service blocked","reason":reason}));
                         None
                     }
                 };

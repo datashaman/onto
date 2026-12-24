@@ -1093,7 +1093,11 @@ Plain diff returns 0 for a completed comparison. With `--check`, expansions and 
 
 ### Diagnose configuration
 
-Run `onto doctor` for offline checks of configuration, file access, required environment settings and reviewer coverage. On a trusted host, `onto doctor --connect` also probes PostgreSQL catalogs and shared loopback health endpoints, allowing five seconds per probe. It performs no migrations or business reads. S3, actual OAuth authentication and Stripe connectivity remain untested. Warnings and skips alone exit 0, failed checks exit 1 and bad usage exits 2.
+Run `onto doctor` for offline checks of configuration, file access, required environment settings and reviewer coverage. On a trusted host, `onto doctor --connect` also probes PostgreSQL catalogs and shared loopback health endpoints, allowing five seconds per probe. Shared projects also plan the candidate objects and rules unless a source uses S3.
+Planning can read local files, including all CSV rows. For a shared candidate use
+`onto doctor --preflight` to include S3 and skip the running service probes.
+Neither command activates the candidate, runs migrations, authenticates with OAuth
+or contacts Stripe. See the [shared service procedure](shared-service.md). Warnings and skips alone exit 0, failed checks exit 1 and bad usage exits 2.
 
 ### Check pull requests
 

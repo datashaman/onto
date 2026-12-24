@@ -45,10 +45,11 @@ async fn probe(addr: std::net::SocketAddr, path: &str) -> Result<&'static str> {
 }
 
 pub async fn run(args: &[&str]) -> Result<bool> {
+    let preflight = args == ["--preflight"];
     let connect = match args {
         [] => false,
-        ["--connect"] => true,
-        _ => return Err("usage: onto doctor [--connect]".into()),
+        ["--connect" | "--preflight"] => true,
+        _ => return Err("usage: onto doctor [--connect|--preflight]".into()),
     };
     let dir = env::var_os("ONTO_DIR").unwrap_or_else(|| ".".into());
     let dir = Path::new(&dir);
@@ -59,6 +60,9 @@ pub async fn run(args: &[&str]) -> Result<bool> {
         println!("FAIL ontology.yaml. Check ONTO_DIR, YAML and policy references.\nSKIP dependent checks");
         return Ok(true);
     };
+    if preflight && o.security.is_none() {
+        return Err("--preflight requires a shared project".into());
+    }
     println!("PASS ontology.yaml and Cedar policies");
     let mut failed = false;
     let mut check = |ok: bool, label: &str, hint: &str| {
@@ -83,12 +87,13 @@ pub async fn run(args: &[&str]) -> Result<bool> {
     if connect && let Err(e) = rest::selected(&o, true,None,false).await {
         check(false, "HTTP sources", &e.to_string());
     }
+    let skip_s3 = !preflight && o.objects.values().any(|ob| ob.source.as_deref().is_some_and(|p| p.starts_with("s3://")));
     for (name, ob) in &o.objects {
         if ob.http.is_some() { continue; }
         let Some(path) = &ob.source else { continue };
         if sheet::matches(path) { continue; }
         if path.starts_with("s3://") {
-            println!("SKIP {name} S3 connectivity");
+            if skip_s3 { println!("SKIP {name} S3 connectivity"); }
             continue;
         }
         if relational::matches(path) {
@@ -102,7 +107,7 @@ pub async fn run(args: &[&str]) -> Result<bool> {
             let label = format!("{name} {}_DATABASE_URL", alias.to_ascii_uppercase());
             let valid = postgres::source_options(alias, shared).is_ok();
             check(valid, &label, "Check URL, TLS settings and separate shared database names");
-            if connect && valid {
+            if connect && valid && (!shared || skip_s3) {
                 let result = tokio::time::timeout(LIMIT, async {
                     if shared {
                         serve::validate_source(&o, name, ob).await?;
@@ -110,14 +115,13 @@ pub async fn run(args: &[&str]) -> Result<bool> {
                         postgres::table(path, ob, true, &[], &[], None).await?;
                     }
                     Result::Ok(())
-                })
-                .await;
+                }).await;
                 check(
-                    matches!(result, Ok(Ok(()))),
+                    matches!(result, Ok(Ok(_))),
                     &format!("{name} schema"),
                     "Check connection, columns, rules and read-only privileges",
                 );
-            } else if connect {
+            } else if connect && !valid {
                 println!("SKIP {name} schema")
             }
         } else {
@@ -173,7 +177,7 @@ pub async fn run(args: &[&str]) -> Result<bool> {
         if connect && addr.is_err() {
             println!("SKIP private health probes")
         }
-        if connect && let Ok(addr) = addr {
+        if connect && !preflight && let Ok(addr) = addr {
             for path in ["livez", "readyz"] {
                 let result = probe(addr, path).await.unwrap_or("unreachable, check ONTO_LISTEN and service process");
                 check(result == "ready", path, result);
@@ -198,6 +202,20 @@ pub async fn run(args: &[&str]) -> Result<bool> {
                     );
                 }
                 Err(_) => println!("SKIP edit database"),
+            }
+        }
+    }
+    if shared && connect {
+        // Match the service's working directory for relative credential and source paths.
+        std::env::set_current_dir(dir)?;
+        check(serve::credentials(&o).is_ok(), "activation credentials", "Check OAuth, CA and action credentials");
+        if skip_s3 {
+            println!("SKIP candidate plan with S3 sources. Use --preflight on a trusted project");
+        } else {
+            match tokio::time::timeout(LIMIT, serve::candidate_plan(&o)).await {
+                Ok(Ok(())) => check(true, "candidate plan", ""),
+                Ok(Err(reason)) => check(false, &reason, "Candidate cannot activate"),
+                Err(_) => check(false, "candidate plan", "Planning exceeded five seconds"),
             }
         }
     }
