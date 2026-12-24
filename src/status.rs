@@ -178,6 +178,8 @@ struct Observation {
     binding: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     quality: Option<quality::Evidence>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    input: Option<String>,
 }
 
 pub fn binding(ob: &Object) -> String {
@@ -249,6 +251,47 @@ async fn probe(ob: &mut Object, table: Option<&typed::Table>, latest: &mut Lates
 }
 
 type Entries = BTreeMap<String, Observation>;
+// Keep file identity separate from the rule binding so refresh retains anomaly baselines.
+async fn local_input(path: &str) -> Result<String> {
+    if !path.ends_with('/') {
+        let m = fs::metadata(path)?;
+        if !m.is_file() {
+            return Err(UNSAFE.into());
+        }
+        return Ok(temporal::hash(
+            format!(
+                "{:?}",
+                (
+                    m.dev(),
+                    m.ino(),
+                    m.len(),
+                    m.mtime(),
+                    m.mtime_nsec(),
+                    m.ctime(),
+                    m.ctime_nsec()
+                )
+            )
+            .as_bytes(),
+        ));
+    }
+    let mut files = part_files(&new_ctx(), path).await?;
+    files.sort_unstable_by(|a, b| a.0.location.cmp(&b.0.location));
+    let parts = files
+        .into_iter()
+        .map(|(m, _)| (m.location, m.e_tag, m.last_modified, m.size))
+        .collect::<Vec<_>>();
+    Ok(temporal::hash(format!("{parts:?}").as_bytes()))
+}
+
+async fn unchanged(ob: &Object, saved: Option<&Observation>) -> bool {
+    let path = ob.source.as_deref().unwrap();
+    Connector::of(path) != Connector::File
+        || match saved.and_then(|v| v.input.as_ref()) {
+            Some(old) => local_input(path).await.is_ok_and(|current| current == *old),
+            None => false,
+        }
+}
+
 fn quality_binding(o: &Ontology, n: &str, q: &quality::Config, key: &[u8]) -> Result<String> {
     let sources = q
         .dependencies(o, n)?
@@ -311,6 +354,13 @@ async fn refresh(o: &mut Ontology, mut previous: Entries, key: &[u8]) -> Result<
                 fields: fields.remove(&n).unwrap_or_default(),
                 ..Latest::default()
             };
+            let path = ob.source.as_deref().unwrap();
+            let track = !latest.fields.is_empty() && Connector::of(path) == Connector::File;
+            let input = if track {
+                local_input(path).await.ok()
+            } else {
+                None
+            };
             let source = match &group {
                 Err(e) => classify(e.as_ref()),
                 Ok(tables) => {
@@ -330,6 +380,13 @@ async fn refresh(o: &mut Ontology, mut previous: Entries, key: &[u8]) -> Result<
                     }
                 }
             };
+            if track
+                && source == Health::Reachable
+                && (input.is_none()
+                    || local_input(ob.source.as_deref().unwrap()).await.ok() != input)
+            {
+                return Err("local input changed during quality refresh".into());
+            }
             let checked_at = Utc::now();
             let invalid = latest.invalid || latest.newest.is_some_and(|t| t > checked_at);
             let expires = if source == Health::Reachable && !invalid {
@@ -352,6 +409,7 @@ async fn refresh(o: &mut Ontology, mut previous: Entries, key: &[u8]) -> Result<
                     invalid,
                     binding: binding(ob),
                     quality: None,
+                    input,
                 },
             );
         }
@@ -598,6 +656,9 @@ pub async fn gate(o: &Ontology, pool: &Store, required: &[String]) -> Result<()>
             return Err(UNSAFE.into());
         }
         for (target, fields) in q.dependencies(o, name)? {
+            if !unchanged(&o.objects[&target], saved.get(&target)).await {
+                return Err(UNSAFE.into());
+            }
             for field in fields {
                 if corrected(pool, &target, &field).await? {
                     return Err(UNSAFE.into());
@@ -628,6 +689,7 @@ pub async fn attach(o: &Ontology, pool: &Store, purpose: &str, objects: &mut Map
             continue;
         };
         let mut visible = true;
+        let mut current = true;
         for (target, fields) in deps {
             for f in fields {
                 if o.purposes[purpose].filters.contains_key(&target)
@@ -643,9 +705,10 @@ pub async fn attach(o: &Ontology, pool: &Store, purpose: &str, objects: &mut Map
             if !visible {
                 break;
             }
+            current &= unchanged(&o.objects[&target], saved.get(&target)).await;
         }
         if visible && let Some(info) = objects.get_mut(name) {
-            let entry = saved.get(name).and_then(|v| {
+            let entry = saved.get(name).filter(|_| current).and_then(|v| {
                 v.quality
                     .as_ref()
                     .filter(|e| !e.mismatched)
@@ -882,6 +945,7 @@ mod tests {
             invalid: false,
             binding: binding(&ob),
             quality: None,
+            input: None,
         };
         let at = |seconds| evaluate(&ob, Some(&v), t + TimeDelta::seconds(seconds));
         assert_eq!(at(-1)["source"], "unknown");
