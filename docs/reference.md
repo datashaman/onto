@@ -69,6 +69,7 @@ onto init <postgres|mysql|mariadb>://alias --schema NAME [--table NAME ...]
 onto explain <purpose> <Object.field>
 onto compare <left-purpose> <right-purpose> [--json]   # offline local access comparison
 onto test
+onto test metrics   # local, reads live data using onto.metrics.yaml
 onto snapshot create                                   # print a new baseline version
 onto snapshot list                                     # published snapshots as JSON lines
 onto conflicts <purpose> [<Object> <key>]              # inspect visible source differences
