@@ -1,0 +1,18 @@
+groups:
+  - name: onto
+    rules:
+      - alert: OntoServiceUnavailable
+        expr: |
+          onto_check_success{check="ready"} == 0
+          or time() - onto_check_last_run_seconds{check="ready"} > 180
+          or absent(onto_check_success{check="ready"})
+        for: 1m
+        annotations:
+          summary: Onto readiness failed or the scheduled probe stopped
+      - alert: OntoProjectionUnverified
+        expr: |
+          onto_check_success{check="orders_north"} == 0
+          or time() - onto_check_last_success_seconds{check="orders_north"} > 1800
+          or absent(onto_check_success{check="orders_north"})
+        annotations:
+          summary: Check the orders north projection and edit store before attempting repair
