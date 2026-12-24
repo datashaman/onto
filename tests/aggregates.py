@@ -353,6 +353,45 @@ def tracked_setup():
     )
 
 
+def gated_incremental():
+    tracked_setup()
+    h.sql((EXAMPLE / "metric-reference.sql").read_text())
+    h.config.write_text(h.config.read_text().replace(
+        "max_age: 2h", "max_age: 2h\n      metric_reference: reporting.daily_reference"
+    ))
+    view = (EXAMPLE / "incremental.sql").read_text().split("CREATE OR REPLACE VIEW")[1]
+    h.sql("CREATE OR REPLACE VIEW" + view.replace("= 1 AS first_day", ">= 1 AS first_day"))
+    refresh(code=1)
+    assert h.sql("SELECT count(*) FROM reporting.daily") == "0"
+    h.sql("CREATE OR REPLACE VIEW" + view)
+    assert "metrics=pass" in refresh()
+    assert "mode=checked" in refresh()
+    # A missed change for brand 12 must fail even when only brand 11 is queued.
+    h.sql("INSERT INTO reporting.runs VALUES ('north',3,'2026-11-01',1,1)")
+    refresh(code=1)
+    h.start()
+    try:
+        sid = h.request("alice")
+        def fresh():
+            return h.call("alice", sid, "query_fresh", object="daily", format="json",
+                          sql="SELECT sum(starts) AS n FROM daily",
+                          from_month="2026-11", through_month="2026-11")
+        assert fresh() == "failed publication"
+        assert "reason=retry" in refresh()
+        assert json.loads(fresh()) == [{"n": 3}]
+        h.sql("""DELETE FROM reporting.runs WHERE scope='north' AND day='2026-11-01';
+                 INSERT INTO reporting.daily_changes(tenant,month,venture_id)
+                 VALUES ('north','2026-11-01',11)""")
+        refresh(code=1)
+        assert fresh() == "failed publication"
+        assert h.sql("SELECT count(*) FROM reporting.daily_changes") == "1"
+        assert "reason=retry" in refresh()
+        assert h.sql("SELECT count(*) FROM reporting.daily_changes") == "0"
+        assert json.loads(fresh()) == [{"n": 3}]
+    finally:
+        h.stop()
+
+
 def incremental():
     tracked_setup()
     ledger = (
@@ -472,6 +511,8 @@ if __name__ == "__main__":
         test()
     with tempfile.TemporaryDirectory() as tmp, h.fixture(sys.argv[1], tmp):
         metric_gate()
+    with tempfile.TemporaryDirectory() as tmp, h.fixture(sys.argv[1], tmp):
+        gated_incremental()
     with tempfile.TemporaryDirectory() as tmp, h.fixture(sys.argv[1], tmp):
         incremental()
         print("Aggregate checks passed")
