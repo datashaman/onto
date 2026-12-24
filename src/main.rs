@@ -172,7 +172,7 @@ impl Object {
         }
         if relational::matches(path) {
             if !predicates.is_empty() || !private.is_empty() { return Err("database source requires a local project".into()); }
-            ctx.register_batch("src", relational::batch(std::path::Path::new("."), path, self, schema_only).await?)?;
+            ctx.register_table("src", Arc::new(relational::table(std::path::Path::new("."), path, self).await?))?;
             return Ok(());
         }
         if path.starts_with("postgres://") {

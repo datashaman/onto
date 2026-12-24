@@ -130,25 +130,3 @@ pub(super) async fn catalog(db: &mut MySqlConnection, tables: &[String], discove
     .await?;
     Ok((out, links))
 }
-
-pub(super) async fn read(mut db: MySqlConnection, table: &str, ob: &Object, schema_only: bool) -> Result<RecordBatch> {
-    let (tables, _) = catalog(&mut db, &[table.into()], false).await?;
-    let schema = projection(tables, table, ob)?;
-    if schema_only {
-        return Ok(RecordBatch::new_empty(schema));
-    }
-    // Only a single prepared projection, with validated identifiers. Keep decimal and unsigned text exact.
-    let names =
-        ob.properties.keys().map(|n| format!("CAST(`{n}` AS CHAR CHARACTER SET utf8mb4)")).collect::<Vec<_>>().join(",");
-    let sql = format!("SELECT {names} FROM `{table}`");
-    let mut cols = vec![Vec::new(); ob.properties.len()];
-    let mut rows = sqlx::query(AssertSqlSafe(sql)).fetch(&mut db);
-    while let Some(row) = rows.try_next().await? {
-        for (i, col) in cols.iter_mut().enumerate() {
-            let value: Option<&str> = row.try_get(i)?;
-            serve::limits::reserve(64 + 2 * value.map_or(0, str::len))?;
-            col.push(value.map(str::to_owned));
-        }
-    }
-    finish(cols, schema, ob)
-}

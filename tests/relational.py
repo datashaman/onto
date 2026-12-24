@@ -64,6 +64,18 @@ def exercise(source, *args, **settings):
     rules: ["amount > 0"]""",
         )
     )
+    def query(sql):
+        return run("query", "local", sql, **settings)
+
+    assert "| 2 |" in query("SELECT count(*) AS n FROM orders")
+    assert "| 1 |" in query("SELECT count(*) AS n FROM orders WHERE 10 < id AND amount >= 150")
+    assert "| 0 |" in query("SELECT count(*) AS n FROM customers WHERE name = 'ana' OR name = 'Ana '")
+    assert "| 0 |" in query("SELECT count(*) AS n FROM customers WHERE name = 'Ana'' OR true --'")
+    assert "| 1 |" in query("SELECT count(*) AS n FROM codes WHERE code = 9007199254740993")
+    assert "| 0 |" in query("SELECT count(*) AS n FROM codes WHERE code = 9007199254740992")
+    assert "| 2 |" in query("SELECT count(*) AS n FROM orders a JOIN orders b ON a.id = b.id")
+    plan = query("EXPLAIN SELECT id FROM orders WHERE id > 10")
+    assert "StreamingTableExec" in plan and "filters=" in plan, plan
     order = json.loads(run("get", "local", "orders", "10", **settings))
     assert order["buyer"] == {"id": 7, "name": "Ana"} and order["amount"] == 120
     limited = config.read_text()
@@ -131,6 +143,8 @@ def sqlite():
         db.execute("UPDATE orders SET amount='bad' WHERE id=10")
         db.commit()
         run("get", "local", "orders", "10", fail=True)
+        assert "10" in run("query", "local", "SELECT id FROM orders WHERE id = 10")
+        run("query", "local", "SELECT id FROM orders WHERE amount > 0", fail=True)
         db.execute("PRAGMA journal_mode=wal")
         db.execute("UPDATE orders SET amount=100")
         db.commit()

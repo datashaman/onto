@@ -142,38 +142,23 @@ pub(super) async fn catalog(db: &mut SqliteConnection, tables: &[String], discov
     Ok((out, links))
 }
 
-pub(super) async fn read(mut db: SqliteConnection, table: &str, ob: &Object, schema_only: bool) -> Result<RecordBatch> {
-    let (tables, _) = catalog(&mut db, &[table.into()], false).await?;
-    let schema = projection(tables, table, ob)?;
-    if schema_only {
-        return Ok(RecordBatch::new_empty(schema));
-    }
-    let names = ob.properties.keys().map(|n| format!("`{n}`")).collect::<Vec<_>>().join(",");
-    let sql = format!("SELECT {names} FROM main.`{table}`");
-    let mut cols = vec![Vec::new(); ob.properties.len()];
-    let mut rows = sqlx::query(AssertSqlSafe(sql)).fetch(&mut db);
-    while let Some(row) = rows.try_next().await? {
-        for (i, col) in cols.iter_mut().enumerate() {
-            let raw = row.try_get_raw(i)?;
-            let value = if raw.is_null() {
-                None
-            } else {
-                Some(match (schema.field(i).data_type(), raw.type_info().name()) {
-                    (DataType::Int64, "INTEGER") => row.try_get::<i64, _>(i)?.to_string(),
-                    (DataType::Float64, "REAL") => {
-                        let f: f64 = row.try_get(i)?;
-                        if !f.is_finite() {
-                            return Err("non-finite".into());
-                        }
-                        f.to_string()
-                    }
-                    (DataType::Utf8, "TEXT") => row.try_get(i)?,
-                    _ => return Err("incompatible storage class".into()),
-                })
-            };
-            serve::limits::reserve(64 + 2 * value.as_ref().map_or(0, String::len))?;
-            col.push(value);
-        }
-    }
-    finish(cols, schema, ob)
+pub(super) fn value(row: &sqlx::sqlite::SqliteRow, i: usize, ty: &DataType) -> Result<Option<String>> {
+    let raw = row.try_get_raw(i)?;
+    let value = if raw.is_null() {
+        None
+    } else {
+        Some(match (ty, raw.type_info().name()) {
+            (DataType::Int64, "INTEGER") => row.try_get::<i64, _>(i)?.to_string(),
+            (DataType::Float64, "REAL") => {
+                let f: f64 = row.try_get(i)?;
+                if !f.is_finite() {
+                    return Err("non-finite".into());
+                }
+                f.to_string()
+            }
+            (DataType::Utf8, "TEXT") => row.try_get(i)?,
+            _ => return Err("incompatible storage class".into()),
+        })
+    };
+    Ok(value)
 }
