@@ -10,6 +10,40 @@ onto demo
 
 See the [operator checklist](validation.md) for browser, deployment and client checks.
 
+## Connector contract
+
+Start in [connector.rs](../src/connector.rs). Classify the saved source
+locator with `Connector::of`. Discovery inputs may differ from saved locators.
+Declare the adapter's capabilities and add a valid locator to
+`connector::source_contract`. Run it offline with
+`cargo test --locked connector::source_contract`.
+
+| Adapter | Explicit field types | Database metadata | Shared projects |
+|---|---|---|---|
+| Local files and S3 | No | No | Yes |
+| PostgreSQL | No | Yes | Yes |
+| SQLite, MySQL and MariaDB | No | Yes | No |
+| Excel, Google Sheets and REST | Yes | No | No |
+
+The contract test loads a project without opening its source, checks routing
+and verifies local versus shared eligibility. Shared eligibility still requires
+the project's security checks. Keep new adapters local until they can enforce
+tenant and subject predicates before user SQL runs.
+
+For each adapter, verify these boundaries with a disposable fixture.
+
+1. Validate locators offline. Keep credentials out of YAML and errors. Exercise
+   malformed aliases, paths, options and unsupported modes.
+2. In scripted and guided discovery verify stable keys, missing values,
+   unsupported types and sensitive fields. Scripted discovery starts with no grants.
+3. Register only declared columns. Exercise a masked query, a keyed read and a
+   correction. Keep the source read-only and charge memory and time limits.
+4. Check doctor, drift, status and snapshot replay. Test missing credentials,
+   schema changes and failed reads. Keep live credentials out of CI.
+
+Use the adapter suites below for end-to-end coverage. File readers also run
+through Rust tests and `tests/local.py`. S3 tests use an in-memory object store.
+
 ## Rust tests
 
 With a scratch PostgreSQL server running, for example

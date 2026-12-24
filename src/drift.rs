@@ -93,13 +93,14 @@ async fn inspect(
     mut latest: Option<&mut status::Latest>,
 ) -> Result<(Source, bool)> {
     let path = ob.source.as_deref().unwrap();
-    let db = relational::matches(path) || path.starts_with("postgres:");
+    let connector = Connector::of(path);
+    let db = connector.database();
     let sparse = ob.json() || ob.http.is_some();
-    let inferred = sparse || sheet::matches(path) || path.ends_with(".csv");
+    let inferred = sparse || connector.typed() || path.ends_with(".csv");
     let mut data = discover::Dataset::default();
     let valid;
     let mut empty = BTreeSet::new();
-    if sheet::matches(path) || ob.http.is_some() {
+    if connector.typed() {
         let t = tables.get(path);
         valid = t
             .as_ref()
@@ -111,7 +112,7 @@ async fn inspect(
         }
     } else {
         if db {
-            data = if relational::matches(path) {
+            data = if connector == Connector::Relational {
                 relational::metadata(path).await?
             } else {
                 postgres::metadata(path).await?
