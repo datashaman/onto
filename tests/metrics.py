@@ -58,3 +58,28 @@ with tempfile.TemporaryDirectory() as tmp:
         run("test", "metrics", ok=False)
     checks.write_text(suite + suite)
     run("test", "metrics", ok=False)
+
+    gated = ontology.replace("  revenue:", """    quality:
+      check_every: 1h
+      rules:
+        positive: {field: cents, min: 1}
+  revenue:""") + "  dashboard: {reads: [revenue.*], require_quality: [orders]}\n"
+    config.write_text(gated)
+    dashboard = ["query", "dashboard", "SELECT total FROM revenue"]
+    run(*dashboard, ok=False)
+    run("status", "--refresh", "--check")
+    assert "12500" in run(*dashboard)
+    orders = Path("orders.json")
+    original = orders.read_text()
+    orders.write_text(original.replace(":500}", ":-5}"))
+    run("status", "--refresh", "--check", ok=False)
+    run(*dashboard, ok=False)
+    run("get", "dashboard", "revenue", "1", ok=False)
+    run("query", "review", "SELECT total FROM revenue")
+    orders.write_text(original)
+    run("status", "--refresh", "--check")
+    assert "12500" in run(*dashboard)
+    config.write_text(gated + "\n")
+    run(*dashboard, ok=False)
+    config.write_text(gated.replace("[orders]", "[finance]"))
+    run("policies", ok=False)

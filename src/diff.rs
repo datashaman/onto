@@ -164,6 +164,10 @@ fn compare(a: &Ontology, b: &Ontology) -> Result<Report> {
         for grant in reads(b).difference(&reads(a)).filter(|g| g.ends_with('*')) {
             out.notices.insert(format!("future_fields {p} {grant}"));
         }
+        let gates = |o: &Ontology| o.purposes.get(*p).and_then(|v| v.require_quality.clone()).unwrap_or_default();
+        if gates(a) != gates(b) {
+            out.control("require_quality", "uncertain", p, "*");
+        }
         if !b.purposes.contains_key(*p) {
             out.notices.insert(format!("removed_purpose {p}"));
         }

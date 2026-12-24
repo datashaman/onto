@@ -51,6 +51,22 @@ pub fn duration<'de, D: serde::Deserializer<'de>>(
 }
 
 pub fn validate(o: &Ontology) -> Result<()> {
+    for names in o
+        .purposes
+        .values()
+        .filter_map(|p| p.require_quality.as_ref())
+    {
+        if names.is_empty()
+            || names.iter().any(|n| {
+                o.objects
+                    .get(n)
+                    .and_then(|ob| ob.quality.as_ref())
+                    .is_none()
+            })
+        {
+            return Err("require_quality needs local sources with quality checks".into());
+        }
+    }
     for (n, ob) in &o.objects {
         if let Some(q) = &ob.quality {
             q.dependencies(o, n)?;
@@ -563,6 +579,33 @@ async fn corrected(pool: &Store, name: &str, field: &str) -> Result<bool> {
         }
         _ => true,
     })
+}
+
+pub async fn gate(o: &Ontology, pool: &Store, required: &[String]) -> Result<()> {
+    if matches!(pool, Store::Replay(..))
+        || temporal::hash(&fs::read("ontology.yaml")?) != o.revision
+    {
+        return Err(UNSAFE.into());
+    }
+    let saved = read(o, limits::load()?.bytes)?;
+    for name in required {
+        let q = o.objects[name].quality.as_ref().ok_or(UNSAFE)?;
+        let evidence = saved
+            .get(name)
+            .and_then(|v| v.quality.as_ref())
+            .filter(|e| !e.mismatched);
+        if quality::verdict(&q.evaluate(evidence, Utc::now(), false)) != "pass" {
+            return Err(UNSAFE.into());
+        }
+        for (target, fields) in q.dependencies(o, name)? {
+            for field in fields {
+                if corrected(pool, &target, &field).await? {
+                    return Err(UNSAFE.into());
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 pub async fn attach(o: &Ontology, pool: &Store, purpose: &str, objects: &mut Map<String, Value>) {
