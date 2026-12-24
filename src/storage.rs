@@ -13,6 +13,8 @@ pub enum Store {
 // The advisory lock serialises concurrent first-time setup (parallel tests, parallel CLIs).
 const SCHEMA: &str = r#"
 SELECT pg_advisory_xact_lock(7262);
+-- Take temporal::locked!'s publication lock before trigger DDL can block an in-flight edit.
+SELECT pg_advisory_xact_lock(7263);
 CREATE TABLE IF NOT EXISTS edits (
     id      bigserial PRIMARY KEY,
     ts      timestamptz NOT NULL DEFAULT now(),
