@@ -546,7 +546,8 @@ async fn register_source(ctx: &SessionContext, name: &str, path: &str, json: boo
         let table = listed::ListedFiles { json, compression, store: url.object_store(), schema: schema.clone(), files };
         let mut df = ctx.read_table(Arc::new(table))?;
         for k in &keys {
-            let v = parts.iter().find(|(pk, _)| pk == k).map(|(_, v)| v.clone());
+            // Hive and Spark name the folder for rows with no value __HIVE_DEFAULT_PARTITION__.
+            let v = parts.iter().find(|(pk, _)| pk == k).map(|(_, v)| v.clone()).filter(|v| v != "__HIVE_DEFAULT_PARTITION__");
             let in_file = df.schema().has_column_with_unqualified_name(k);
             if in_file && v.is_none() {
                 // Outside any k= folder the file's own value is the only one; keep it, as text like the folders'.
@@ -1479,7 +1480,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn percent_encoded_partition_folders_read_decoded() {
+    async fn hive_partition_folder_names_read_as_written_values() {
         use datafusion::dataframe::DataFrameWriteOptions;
         let dir = tempfile::tempdir().unwrap();
         let ctx = new_ctx();
@@ -1489,6 +1490,13 @@ mod tests {
         let b = ctx.sql("SELECT ts FROM t WHERE ts = '2026-12-20 10:00'").await.unwrap().collect().await.unwrap();
         let out = pretty_format_batches(&b).unwrap().to_string();
         assert!(out.contains("| 2026-12-20 10:00 |"), "{out}");
+        let out = dir.path().join("ts=__HIVE_DEFAULT_PARTITION__").join("part.parquet");
+        ctx.sql("SELECT 2 AS id").await.unwrap().write_parquet(out.to_str().unwrap(), DataFrameWriteOptions::new(), None).await.unwrap();
+        let ctx = new_ctx();
+        register_source(&ctx, "t", &format!("{}/", dir.path().display()), false).await.unwrap();
+        let b = ctx.sql("SELECT id FROM t WHERE ts IS NULL").await.unwrap().collect().await.unwrap();
+        let out = pretty_format_batches(&b).unwrap().to_string();
+        assert!(out.contains("| 2  |") && !out.contains("| 1  |"), "Hive's default partition reads as NULL: {out}");
     }
 
     #[tokio::test]
