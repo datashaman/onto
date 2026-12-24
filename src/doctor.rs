@@ -9,9 +9,9 @@ async fn edits(options: sqlx::postgres::PgConnectOptions, shared: bool) -> Resul
     let mut db = PgConnection::connect_with(&options).await?;
     let mut tx = db.begin_with("BEGIN READ ONLY").await?;
     let tables = if shared {
-        vec!["onto_policy", "onto_audit", "onto_approvals", "onto_versions", "onto_edits"]
+        vec!["onto_policy", "onto_audit", "onto_approvals", "onto_versions", "onto_edits", "onto_current_edits"]
     } else {
-        vec!["edits"]
+        vec!["edits", "current_edits"]
     };
     let ok: bool = sqlx::query_scalar(
         "SELECT bool_and(EXISTS(SELECT FROM pg_catalog.pg_class WHERE oid=pg_catalog.to_regclass(t) AND relkind IN ('r','p')))

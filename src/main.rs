@@ -587,7 +587,6 @@ async fn register_source(ctx: &SessionContext, name: &str, path: &str, json: boo
 
 /// The object as it is now: source rows with the latest edit per (key, field) applied.
 /// Built in a private session, so the raw source is never nameable from user SQL.
-// shortcut: re-reads the whole edit history per request; materialise when edits get large.
 async fn current(name: &str, ob: &Object, pool: &Store) -> Result<DataFrame> {
     let predicates = match pool {
         Store::Shared(scope) => scope.predicates(name, ob)?,

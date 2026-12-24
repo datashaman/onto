@@ -573,6 +573,12 @@ out of version control. Init adds it to `.gitignore`. The file owner can modify 
 Set `DATABASE_URL` to use PostgreSQL. A connection failure stops the command.
 Switching backends does not migrate existing edits.
 
+On first open, Onto builds a table of current corrections from the append-only
+history (`current_edits` locally or `onto_current_edits` in shared mode).
+Allow time and disk space for this migration before restarting writers. Each
+new edit updates the table in the same transaction. Historical reads still use
+the original log. Back up and restore the entire store, including triggers.
+
 ## Compare purposes
 
 From the [listings example](../examples/listings/ontology.yaml) directory, run
