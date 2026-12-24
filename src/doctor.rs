@@ -93,7 +93,7 @@ pub async fn run(args: &[&str]) -> Result<bool> {
         }
         if relational::matches(path) {
             if connect {
-                let result = tokio::time::timeout(LIMIT, relational::batch(dir, path, ob, true)).await;
+                let result = tokio::time::timeout(LIMIT, relational::table(dir, path, ob)).await;
                 check(matches!(result, Ok(Ok(_))), &format!("{name} schema"),
                       "Check source path, alias, TLS, read-only grants, primary key and columns");
             }

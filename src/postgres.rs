@@ -269,6 +269,25 @@ async fn check_coverage(coverage: &Coverage, tx: &mut PgConnection) -> Result<()
     Ok(())
 }
 
+pub(crate) fn comparison(filter: &Expr) -> Option<(&Expr, &'static str, &ScalarValue)> {
+    let Expr::BinaryExpr(binary) = filter else { return None };
+    let (expr, op, value) = match (binary.left.as_ref(), binary.right.as_ref()) {
+        (expr, Expr::Literal(v, _)) => (expr, binary.op, v),
+        (Expr::Literal(v, _), expr) => (expr, binary.op.swap()?, v),
+        _ => return None,
+    };
+    let op = match op {
+        Operator::Eq => "=",
+        Operator::NotEq => "<>",
+        Operator::Lt => "<",
+        Operator::LtEq => "<=",
+        Operator::Gt => ">",
+        Operator::GtEq => ">=",
+        _ => return None,
+    };
+    Some((expr, op, value))
+}
+
 impl Table {
     // Use the same translation for planning and execution. Only schema names and fixed operators enter SQL.
     fn predicate(&self, filter: &Expr, param: usize) -> Option<(String, Option<String>)> {
@@ -292,21 +311,7 @@ impl Table {
             let cast = if field.data_type() == &DataType::Utf8 { "::text" } else { "" };
             return Some((format!(r#""{}"{cast} {test}"#, field.name()), None));
         }
-        let Expr::BinaryExpr(binary) = filter else { return None };
-        let (expr, op, value) = match (binary.left.as_ref(), binary.right.as_ref()) {
-            (expr, Expr::Literal(v, _)) => (expr, binary.op, v),
-            (Expr::Literal(v, _), expr) => (expr, binary.op.swap()?, v),
-            _ => return None,
-        };
-        let op = match op {
-            Operator::Eq => "=",
-            Operator::NotEq => "<>",
-            Operator::Lt => "<",
-            Operator::LtEq => "<=",
-            Operator::Gt => ">",
-            Operator::GtEq => ">=",
-            _ => return None,
-        };
+        let (expr, op, value) = comparison(filter)?;
         let (field, ty) = match expr {
             Expr::Cast(c) if c.field.data_type() == &DataType::Utf8 => {
                 let field = column(&c.expr)?;

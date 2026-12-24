@@ -982,8 +982,11 @@ real and text columns with matching stored values. MySQL and MariaDB support
 integer, floating-point and text columns plus exact decimals up to 38 digits.
 Single-record reads return these decimals as strings to preserve precision.
 
-Onto reads the declared columns into memory before evaluating your query.
-Start with small tables. A SQL limit on the result does not limit the source scan.
+Onto streams the columns each scan needs in batches. Simple integer and text
+comparisons and null checks can run in the database. SQLite also rechecks
+filters in DataFusion to preserve storage-class validation. Other filters run
+locally. A limit reaches the database only when DataFusion can safely apply it
+before local processing. Final query results still accumulate in memory.
 Reads of separate tables may observe different moments. Projects with these
 sources cannot use shared serving or source snapshots. Edit history remains available.
 
