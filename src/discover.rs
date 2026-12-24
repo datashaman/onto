@@ -3,21 +3,39 @@ use std::{collections::HashSet, path::Path};
 
 const IGNORED: &str = ".onto/\n";
 
-pub fn csv_schema(path: &str) -> Result<Schema> {
-    use std::io::{BufRead, BufReader, Seek};
+pub fn csv_schema(path: &str, batch_size: usize) -> Result<Schema> {
+    use std::io::{BufRead, BufReader, Read, Seek};
 
     let mut file = BufReader::new(std::fs::File::open(path)?);
-    if serve::limits::active() {
-        serve::limits::reserve(file.get_ref().metadata()?.len() as usize)?;
-    }
+    let limited = serve::limits::active();
+    let mut peak = 0;
+    let mut account = |bytes: usize| -> Result<()> {
+        if limited && bytes > peak {
+            serve::limits::reserve(bytes - peak)?;
+            peak = bytes;
+        }
+        Ok(())
+    };
     // Both CSV parsers tolerate unclosed quotes. Validate even rows skipped by LIMIT.
     let mut quoted = false;
     let mut row = 1;
     let mut line = Vec::new();
-    while file.read_until(b'\n', &mut line)? != 0 {
+    let mut record_bytes = 0usize;
+    loop {
+        // Check before growing an unterminated line or a multiline field beyond the budget.
+        loop {
+            let added = file.by_ref().take(8192).read_until(b'\n', &mut line)?;
+            record_bytes += added;
+            account(record_bytes.saturating_mul(2))?;
+            if added == 0 || line.last() == Some(&b'\n') { break; }
+        }
+        if line.is_empty() { break; }
         let data = if row == 1 && !quoted { line.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(&line) } else { &line };
         let mut i = 0;
         while i < data.len() {
+            if limited && !quoted && data[i] == b',' {
+                record_bytes += 16;
+            }
             if data[i] == b'"' {
                 if quoted && data.get(i + 1) == Some(&b'"') {
                     i += 2;
@@ -32,12 +50,17 @@ pub fn csv_schema(path: &str) -> Result<Schema> {
             }
             i += 1;
         }
-        if !quoted { row += 1; }
+        account(record_bytes.saturating_mul(2))?;
+        if !quoted {
+            row += 1;
+            record_bytes = 0;
+        }
         line.clear();
     }
     if quoted {
         return Err(format!("{path}: row {row}: unclosed quote").into());
     }
+    drop(line);
     file.rewind()?;
     let mut reader = csv::Reader::from_reader(file);
     let headers = reader.headers().map_err(|_| format!("{path}: row 1: invalid UTF-8 header"))?.clone();
@@ -48,8 +71,15 @@ pub fn csv_schema(path: &str) -> Result<Schema> {
     // Snapshot schemas from v1.6 mark only columns with empty fields as nullable.
     let mut nullable = vec![false; headers.len()];
     let mut record = csv::StringRecord::new();
-    let mut row = 2;
+    let mut row = 2usize;
+    let mut batch_bytes = 0;
     while reader.read_record(&mut record).map_err(|_| format!("{path}: row {row}: malformed CSV or invalid UTF-8"))? {
+        if limited {
+            // Allow for both decoded strings and Arrow buffers, including offsets.
+            batch_bytes += record.as_slice().len() + 8 * record.len();
+            account(batch_bytes * 2)?;
+            if (row - 1).is_multiple_of(batch_size) { batch_bytes = 0; }
+        }
         for (flag, value) in nullable.iter_mut().zip(&record) {
             *flag |= value.is_empty();
         }

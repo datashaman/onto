@@ -488,7 +488,7 @@ async fn register_source(ctx: &SessionContext, name: &str, path: &str, json: boo
         datasource::file_format::{FileFormat, json::JsonFormat, parquet::ParquetFormat},
     };
     if path.ends_with(".csv") {
-        let schema = discover::csv_schema(path)?;
+        let schema = discover::csv_schema(path, ctx.state().config().batch_size())?;
         let url = reqwest::Url::from_file_path(std::fs::canonicalize(path)?).map_err(|_| "invalid CSV path")?;
         let options = CsvReadOptions::new().schema(&schema).newlines_in_values(true).null_regex(Some("^$".into()));
         ctx.register_csv(name, url.as_str(), options).await?;
@@ -1479,7 +1479,7 @@ mod tests {
         assert_eq!(notes.null_count(), 2);
         for bad in ["3,\"open", "3,bad\"quote", "3,a,b"] {
             std::fs::write(&file, format!("id,note\n1,ok\n2,ok\n{bad}"))?;
-            assert!(discover::csv_schema(path).unwrap_err().to_string().contains("row 4"));
+            assert!(discover::csv_schema(path, 2).unwrap_err().to_string().contains("row 4"));
         }
         Ok(())
     }
