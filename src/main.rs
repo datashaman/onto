@@ -1445,12 +1445,12 @@ mod tests {
 
     #[tokio::test]
     async fn sql_reads_values_inside_json_text() {
-        // Lake rows like {"location": "[{\"depth\":\"1\",\"slug\":\"bucuresti\"}, ...]"}: pick a level by its depth.
+        // Lake rows like {"location": "[{\"depth\":\"1\",\"slug\":\"springfield\"}, ...]"}: pick a level by its depth.
         let sql = r#"SELECT listing_id, json_get_str(l, 'slug') AS slug
-            FROM (SELECT listing_id, unnest(json_get_array('[{"depth":"1","slug":"bucuresti"},{"depth":"2","slug":"sector-3"}]')) AS l FROM listing WHERE listing_id = 1)
+            FROM (SELECT listing_id, unnest(json_get_array('[{"depth":"1","slug":"springfield"},{"depth":"2","slug":"downtown"}]')) AS l FROM listing WHERE listing_id = 1)
             WHERE json_get_str(l, 'depth') = '2'"#;
         let out = run("owner", sql, "").await.unwrap();
-        assert!(out.contains("| 1          | sector-3 |"), "{out}");
+        assert!(out.contains("| 1          | downtown |"), "{out}");
         let out = run("owner", r#"SELECT '{"offer_type":{"id":"for-sale"}}' ->> 'offer_type' AS o"#, "").await;
         assert!(out.is_ok_and(|o| o.contains(r#"{"id":"for-sale"}"#)), "operators work too");
     }
