@@ -1265,22 +1265,32 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn postgres_sources_read_only_the_columns_a_query_uses() {
+    async fn postgres_pushes_down_projections_and_row_filters() {
         use sqlx::{Connection, Executor};
         let url = test_database_url();
         let mut admin = sqlx::PgConnection::connect(&url).await.unwrap();
-        admin.execute("DROP TABLE IF EXISTS projected; CREATE TABLE projected (id int PRIMARY KEY, a text, b text);
-            INSERT INTO projected VALUES (1, 'x', 'y'), (2, 'z', NULL);
+        admin.execute("DROP TABLE IF EXISTS projected; CREATE TABLE projected (id int PRIMARY KEY, a text, b text, d date, flag boolean);
+            INSERT INTO projected VALUES (1, 'x', 'y', '2026-01-01', true), (2, 'z', NULL, '2026-01-02', false);
             DO $$ BEGIN CREATE ROLE onto_reader LOGIN; EXCEPTION WHEN duplicate_object THEN NULL; END $$;
             GRANT SELECT ON projected TO onto_reader").await.unwrap();
         // SAFETY: tests run on one thread (see the module note); nothing reads the environment concurrently.
         unsafe { std::env::set_var("PGSRC_DATABASE_URL", url.replacen("onto@", "onto_reader@", 1)) };
-        let o = load("objects:\n  P:\n    source: postgres://pgsrc/public/projected\n    key: id\n    properties: { id: {}, a: {}, b: {} }\npurposes: {}\n").unwrap();
+        let o = load("objects:\n  P:\n    source: postgres://pgsrc/public/projected\n    key: id\n    properties: { id: {}, a: {}, b: {}, d: {}, flag: {} }\npurposes: {}\n").unwrap();
         let ctx = new_ctx();
         o.objects["P"].register(&ctx, false, &[]).await.unwrap();
+        let q = async |sql: &str| ctx.sql(sql).await.unwrap().collect().await.map(|b| pretty_format_batches(&b).unwrap().to_string());
+        for predicate in ["flag = false", "1 < id AND b IS NULL AND a = 'z'", "d >= DATE '2026-01-02'", "CAST(id AS VARCHAR) = '2'"] {
+            let sql = format!("SELECT count(*) AS n FROM src WHERE {predicate}");
+            let plan = q(&format!("EXPLAIN {sql}")).await.unwrap();
+            assert!(!plan.contains("FilterExec"), "{plan}");
+            assert!(q(&sql).await.unwrap().contains("| 1 |"), "{sql}");
+        }
+        for predicate in ["a = 'x'' OR true --'", "CAST(id AS VARCHAR) = '01'", "id > 1 AND upper(a) = 'X'", "flag = false AND id = 1"] {
+            let sql = format!("SELECT count(*) AS n FROM src WHERE {predicate}");
+            assert!(q(&sql).await.unwrap().contains("| 0 |"), "{sql}");
+        }
         // Registered with column b; once it is gone, only queries that use b can notice.
         admin.execute("ALTER TABLE projected DROP COLUMN b").await.unwrap();
-        let q = async |sql: &str| ctx.sql(sql).await.unwrap().collect().await.map(|b| pretty_format_batches(&b).unwrap().to_string());
         let out = q("SELECT id, a FROM src ORDER BY id").await.unwrap();
         assert!(out.contains("| 1  | x |") && out.contains("| 2  | z |"), "{out}");
         assert!(q("SELECT count(*) AS n FROM src").await.unwrap().contains("| 2 |"), "no columns, only the row count");

@@ -1036,9 +1036,12 @@ onto query local "SELECT o.id, o.amount + CAST(s.fee AS INT) AS total
 ```
 
 The same join works in a derived object and over MCP. DataFusion runs the SQL
-locally. Each query or get loads the configured columns of each table into
-memory in a separate transaction. Use modest tables and expect no shared
-snapshot across sources. Integers, booleans, floating-point values, dates
+locally. Each scan requests only the columns it needs. PostgreSQL applies
+simple comparisons against integer, boolean, date and text literals, plus
+null checks. Values are bound as parameters. DataFusion evaluates unsupported
+filters locally, including floating-point and decimal comparisons. Each scan
+loads the matching rows into memory in a separate transaction, so even two
+scans of the same table can see different snapshots. Integers, booleans, floating-point values, dates
 and fixed decimals up to 38 digits with scale between zero and precision
 retain their types. Other values, including UUIDs and timestamps, use
 PostgreSQL's text representation.

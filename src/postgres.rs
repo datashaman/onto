@@ -3,6 +3,7 @@ use super::*;
 use crate::discover::Dataset;
 use datafusion::arrow::compute::{CastOptions, cast_with_options};
 use datafusion::arrow::datatypes::SchemaRef;
+use datafusion::logical_expr::{Operator, TableProviderFilterPushDown};
 use sqlx::{AssertSqlSafe, Connection, PgConnection, Row};
 
 pub fn source(path: &str) -> Result<(&str, &str, &str)> {
@@ -269,9 +270,86 @@ async fn check_coverage(coverage: &Coverage, tx: &mut PgConnection) -> Result<()
 }
 
 impl Table {
+    // Use the same translation for planning and execution. Only schema names and fixed operators enter SQL.
+    fn predicate(&self, filter: &Expr, param: usize) -> Option<(String, Option<String>)> {
+        let column = |expr: &Expr| {
+            let Expr::Column(c) = expr else { return None };
+            self.schema.field_with_name(&c.name).ok()
+        };
+        // DataFusion simplifies flag = true/false to flag or NOT flag.
+        if matches!(filter, Expr::Column(_) | Expr::Not(_)) {
+            let (expr, op) = match filter {
+                Expr::Not(expr) => (expr.as_ref(), "NOT "),
+                _ => (filter, ""),
+            };
+            let field = column(expr)?;
+            return (field.data_type() == &DataType::Boolean).then(|| (format!(r#"{op}"{}""#, field.name()), None));
+        }
+        if let Expr::IsNull(expr) | Expr::IsNotNull(expr) = filter {
+            let field = column(expr)?;
+            let test = if matches!(filter, Expr::IsNull(_)) { "IS NULL" } else { "IS NOT NULL" };
+            // Composite PostgreSQL values have different NULL tests before conversion to text.
+            let cast = if field.data_type() == &DataType::Utf8 { "::text" } else { "" };
+            return Some((format!(r#""{}"{cast} {test}"#, field.name()), None));
+        }
+        let Expr::BinaryExpr(binary) = filter else { return None };
+        let (expr, op, value) = match (binary.left.as_ref(), binary.right.as_ref()) {
+            (expr, Expr::Literal(v, _)) => (expr, binary.op, v),
+            (Expr::Literal(v, _), expr) => (expr, binary.op.swap()?, v),
+            _ => return None,
+        };
+        let op = match op {
+            Operator::Eq => "=",
+            Operator::NotEq => "<>",
+            Operator::Lt => "<",
+            Operator::LtEq => "<=",
+            Operator::Gt => ">",
+            Operator::GtEq => ">=",
+            _ => return None,
+        };
+        let (field, ty) = match expr {
+            Expr::Cast(c) if c.field.data_type() == &DataType::Utf8 => {
+                let field = column(&c.expr)?;
+                if !matches!(field.data_type(), DataType::Int16 | DataType::Int32 | DataType::Int64 | DataType::Utf8) {
+                    return None;
+                }
+                (field, &DataType::Utf8)
+            }
+            _ => {
+                let field = column(expr)?;
+                (field, field.data_type())
+            }
+        };
+        let name = field.name();
+        let (cast, bind) = match (ty, value) {
+            (DataType::Int16 | DataType::Int32 | DataType::Int64,
+                ScalarValue::Int16(Some(_)) | ScalarValue::Int32(Some(_)) | ScalarValue::Int64(Some(_))) =>
+                ("::bigint", value.to_string()),
+            (DataType::Boolean, ScalarValue::Boolean(Some(v))) => ("::boolean", v.to_string()),
+            (DataType::Date32, ScalarValue::Date32(Some(days))) => {
+                let date = chrono::NaiveDate::from_epoch_days(*days)?;
+                if !(1..=9999).contains(&chrono::Datelike::year(&date)) { return None; }
+                ("::date", date.to_string())
+            }
+            (DataType::Utf8, ScalarValue::Utf8(Some(v)) | ScalarValue::Utf8View(Some(v)) | ScalarValue::LargeUtf8(Some(v)))
+                if !v.contains('\0') => {
+                // Keep integer indexes usable for get() without treating "01" as "1".
+                if op == "=" && field.data_type().is_signed_integer()
+                    && let Ok(id) = v.parse::<i64>() && id.to_string() == *v
+                {
+                    return Some((format!(r#""{name}" = ${param}::text::bigint"#), Some(v.clone())));
+                }
+                // Match Arrow's byte ordering, including for UUIDs and other sources exposed as strings.
+                return Some((format!(r#""{name}"::text COLLATE "C" {op} ${param}"#), Some(v.clone())));
+            }
+            _ => return None,
+        };
+        Some((format!(r#""{name}" {op} ${param}::text{cast}"#), Some(bind)))
+    }
+
     /// The rows of `schema`'s columns, in one REPEATABLE READ snapshot.
     // shortcut: each scan materialises its columns; stream batches when sources outgrow the memory budget.
-    async fn read(&self, schema: SchemaRef) -> Result<RecordBatch> {
+    async fn read(&self, schema: SchemaRef, filters: &[Expr]) -> Result<RecordBatch> {
         let kept = self.conn.lock().expect("connection lock").take();
         let mut conn = match kept {
             Some(c) => c,
@@ -280,9 +358,16 @@ impl Table {
         let mut tx = read_only(&mut conn).await?;
         check_coverage(&self.coverage, &mut tx).await?;
         let select: Vec<_> = schema.fields().iter().map(|f| format!(r#""{}"::text"#, f.name())).collect();
-        let sql = format!("SELECT {}{}", select.join(", "), self.from);
+        let mut sql = format!("SELECT {}{}", select.join(", "), self.from);
+        let mut binds = self.binds.clone();
+        for (i, filter) in filters.iter().enumerate() {
+            let (condition, value) = self.predicate(filter, binds.len() + 1).ok_or("unsupported PostgreSQL scan filter")?;
+            sql.push_str(if i == 0 && self.binds.is_empty() { " WHERE " } else { " AND " });
+            sql.push_str(&condition);
+            binds.extend(value);
+        }
         let mut query = sqlx::query(AssertSqlSafe(sql));
-        for value in &self.binds {
+        for value in binds {
             query = query.bind(value);
         }
         let mut cols = vec![Vec::<Option<String>>::new(); select.len()];
@@ -318,14 +403,24 @@ impl datafusion::catalog::TableProvider for Table {
         datafusion::datasource::TableType::Base
     }
 
+    fn supports_filters_pushdown(&self, filters: &[&Expr]) -> datafusion::error::Result<Vec<TableProviderFilterPushDown>> {
+        Ok(filters.iter().map(|filter| {
+            if self.predicate(filter, 1).is_some() {
+                TableProviderFilterPushDown::Exact
+            } else {
+                TableProviderFilterPushDown::Unsupported
+            }
+        }).collect())
+    }
+
     async fn scan(
-        &self, _: &dyn datafusion::catalog::Session, projection: Option<&[usize]>, _: &[Expr], _: Option<usize>,
+        &self, _: &dyn datafusion::catalog::Session, projection: Option<&[usize]>, filters: &[Expr], _: Option<usize>,
     ) -> datafusion::error::Result<Arc<dyn datafusion::physical_plan::ExecutionPlan>> {
         let schema = Arc::new(match projection {
             Some(p) => self.schema.project(p)?,
             None => self.schema.as_ref().clone(),
         });
-        let batch = self.read(schema.clone()).await.map_err(datafusion::error::DataFusionError::External)?;
+        let batch = self.read(schema.clone(), filters).await.map_err(datafusion::error::DataFusionError::External)?;
         Ok(datafusion::datasource::memory::MemorySourceConfig::try_new_exec(&[vec![batch]], schema, None)?)
     }
 }
