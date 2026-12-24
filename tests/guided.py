@@ -180,6 +180,36 @@ def help_checks(binary):
     assert not os.listdir()
 
 
+def partial_discovery(binary):
+    def init(*args, ok=True):
+        result = subprocess.run([binary, "init", *args], env={"PATH": os.environ["PATH"]},
+                                text=True, capture_output=True, timeout=15)
+        assert (result.returncode == 0) == ok, result
+        return result.stdout + result.stderr
+
+    data = Path("data")
+    data.mkdir()
+    (data / "Orders.csv").write_text("id,amount\n1,10\n2,20\n")
+    (data / "Client.csv").write_text("code,label\n1,Anna\n2,Bob\n")
+    message = init("./data")
+    assert "Client=code" in message and "--draft" in message
+    assert "Client.csv" not in Path("ontology.yaml").read_text()
+    assert "--draft" in init("./data", "Client=code", ok=False)
+    before = {p: p.read_bytes() for p in Path(".").iterdir() if p.is_file()}
+    args = ["--draft", "retry", "./data", "Client=code"]
+    init(*args)
+    draft = Path("ontology.retry.yaml").read_text()
+    assert "Client.csv" in draft and "Orders.csv" in draft and "key: code" in draft and "reads: []" in draft
+    assert "Client.code" in Path("onto.tests.retry.yaml").read_text()
+    init(*args, ok=False)
+    assert Path("ontology.retry.yaml").read_text() == draft
+    init("--draft", "../bad", "./data", ok=False)
+    Path("onto.tests.other.yaml").symlink_to("ontology.yaml")
+    init("--draft", "other", "./data", "Client=code", ok=False)
+    assert not Path("ontology.other.yaml").exists()
+    assert all(p.read_bytes() == content for p, content in before.items())
+
+
 def local_files(binary):
     env = {"PATH": os.environ["PATH"]}
     data = Path("data")
@@ -241,7 +271,7 @@ def local_files(binary):
 
 if __name__ == "__main__":
     binary = Path(sys.argv[1]).resolve()
-    for check in (help_checks, local_files, sheets):
+    for check in (help_checks, partial_discovery, local_files, sheets):
         with tempfile.TemporaryDirectory() as tmp:
             os.chdir(tmp)
             check(binary)

@@ -132,7 +132,9 @@ def discovery():
         csv.write_text(f"id,name\n001,Ana\n{bad_key},Ion\n")
         run("init", "data", fail=True)
     csv.write_text("id,other_id,phone\n001,1,secret\n002,2,secret\n")
-    assert "Customer=<column>" in run("init", "data", fail=True)
+    choices = run("init", "data", fail=True)
+    assert "Customer=id" in choices and "Customer=other_id" in choices
+    assert "Customer=phone" not in choices and "secret" not in choices
     assert not Path("ontology.yaml").exists()
     assert "secret" not in run("init", "data", "Customer=id")
     assert ".onto/" in Path(".gitignore").read_text().splitlines()

@@ -202,7 +202,11 @@ async fn inspect(path: &Path, name: &str, selection: Option<&str>) -> Result<Dat
         Some(k) if candidates.iter().any(|c| c == k) => k.to_owned(),
         None if ids.len() == 1 => ids[0].clone(),
         None if candidates.len() == 1 && !data.fields.keys().any(|f| is_id(f)) => candidates[0].clone(),
-        _ => return Err(format!("need one verified key; retry with {name}=<column>").into()),
+        _ if candidates.is_empty() => return Err("add a stable, unique text or integer key".into()),
+        _ => {
+            let choices = candidates.iter().map(|c| format!("{name}={c}")).collect::<Vec<_>>().join(" or ");
+            return Err(format!("need one verified key; choose a permanent key with {choices}").into());
+        }
     };
     Ok(data)
 }
@@ -338,9 +342,9 @@ pub fn link(datasets: &mut BTreeMap<String, Dataset>, links: Vec<(String, String
     }
 }
 
-pub async fn init(dir: &str, keys: &[&str]) -> Result<()> {
-    if Path::new("ontology.yaml").try_exists()? {
-        return Err("ontology.yaml already exists".into());
+pub async fn init(dir: &str, keys: &[&str], draft: Option<&str>) -> Result<()> {
+    if draft.is_none() && Path::new("ontology.yaml").try_exists()? {
+        return Err("ontology.yaml already exists. Retry safely with onto init --draft retry SOURCE [options]".into());
     }
     let alias = dir.strip_prefix("postgres://");
     let datasets = match alias {
@@ -351,6 +355,11 @@ pub async fn init(dir: &str, keys: &[&str]) -> Result<()> {
         None => files(dir, keys).await?,
     };
     let (yaml, tests) = generate(&datasets, None)?;
+    if let Some(name) = draft {
+        guide::save(&yaml, &tests, draft)?;
+        println!("Created ontology.{name}.yaml and onto.tests.{name}.yaml with no grants. Review and merge selected objects and tests manually. The active project is unchanged.");
+        return Ok(());
+    }
     std::fs::File::create_new("ontology.yaml")?.write_all(yaml.as_bytes())?;
     match std::fs::File::create_new("onto.tests.yaml") {
         Ok(mut file) => file.write_all(tests.as_bytes())?,
@@ -359,7 +368,7 @@ pub async fn init(dir: &str, keys: &[&str]) -> Result<()> {
     }
     ignore_files()?;
     println!(
-        "Created ontology.yaml with no grants. Identifier detection is incomplete. Review tags, links and grants, update onto.tests.yaml and run onto test."
+        "Created ontology.yaml with no grants. Identifier detection is incomplete. Review tags, links and grants, update onto.tests.yaml and run onto test. To retry skipped sources, insert --draft retry after onto init and append any key selections."
     );
     Ok(())
 }

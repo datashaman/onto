@@ -24,6 +24,7 @@ const COMMANDS: &[Command] = &[
             "<Google Sheets URL>",
             "--guided <./FILE.xlsx|sheets://alias|database> [--schema NAME]",
             "<directory> [Object=key ...]",
+            "--draft NAME SOURCE [scripted discovery options]",
             "<./FILE.xlsx|sheets://alias> [--sheet NAME ...] [Object=key ...]",
             "https://host/path --alias NAME [--auth bearer|api_key|none] [--items FIELD] [--object NAME] [--cursor PARAM FIELD | --offset PARAM LIMIT SIZE | --next FIELD PARAM] [Object=key]",
             "sqlite://./FILE [--table NAME ...]",
@@ -276,7 +277,7 @@ pub fn show(args: &[&str]) -> super::Result<bool> {
     }
     if cmd.name == "init" {
         println!(
-            "Scripted file discovery starts with no grants. Guided setup asks before saving or starting Explorer."
+            "Scripted file discovery starts with no grants. Retry a partial import with onto init --draft retry ./data Customer=id. Guided setup asks before saving or starting Explorer."
         );
         println!("Worksheets can also open a temporary preview without saving. Use an empty project directory.");
     }
