@@ -1,5 +1,5 @@
 use super::*;
-use sqlx::{PgPool, SqlitePool, sqlite::SqliteConnectOptions};
+use sqlx::{Connection, PgPool, SqlitePool, sqlite::SqliteConnectOptions};
 use std::path::Path;
 
 #[derive(Clone)]
@@ -124,10 +124,7 @@ pub async fn open_with_location(show: bool) -> Result<Store> {
         Err(std::env::VarError::NotPresent) => {
             let dir = std::env::current_dir()?.join(".onto");
             std::fs::create_dir_all(&dir)?;
-            let path = dir.join("edits.sqlite");
-            if dir.is_symlink() || path.is_symlink() || path.metadata().is_ok_and(|m| std::os::unix::fs::MetadataExt::nlink(&m) != 1) {
-                return Err("refusing a linked SQLite edit store".into());
-            }
+            let path = sqlite_path(&dir)?;
             if show { eprintln!("SQLite at {}", path.display()); }
             local(&path).await
         }
@@ -136,6 +133,28 @@ pub async fn open_with_location(show: bool) -> Result<Store> {
     store.import_audit_log(Path::new("audit.log")).await?;
     Ok(store)
 }
+
+fn sqlite_path(dir: &Path) -> Result<std::path::PathBuf> {
+    let path = dir.join("edits.sqlite");
+    if dir.is_symlink() || path.is_symlink() || path.metadata().is_ok_and(|m| std::os::unix::fs::MetadataExt::nlink(&m) != 1) {
+        return Err("refusing a linked SQLite edit store".into());
+    }
+    Ok(path)
+}
+
+const SQLITE_TABLE: &str = "
+    CREATE TABLE IF NOT EXISTS current_edits(
+        object TEXT NOT NULL, key TEXT NOT NULL, field TEXT NOT NULL, edit_id INTEGER NOT NULL,
+        PRIMARY KEY(object,key,field)
+    ) WITHOUT ROWID;";
+
+const SQLITE_PROJECT: &str = "
+    INSERT OR IGNORE INTO current_edits
+        SELECT e.object,e.key,f.key,max(e.id) FROM edits e, json_each(e.after) f GROUP BY e.object,e.key,f.key;
+    CREATE TRIGGER IF NOT EXISTS project_edit AFTER INSERT ON edits BEGIN
+        INSERT INTO current_edits SELECT NEW.object,NEW.key,f.key,NEW.id FROM json_each(NEW.after) f WHERE true
+        ON CONFLICT(object,key,field) DO UPDATE SET edit_id=max(edit_id,excluded.edit_id);
+    END;";
 
 pub async fn local(path: &Path) -> Result<Store> {
     let pool = SqlitePool::connect_with(SqliteConnectOptions::new().filename(path).create_if_missing(true)).await?;
@@ -170,20 +189,92 @@ pub async fn local(path: &Path) -> Result<Store> {
     if !sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='current_edits')")
         .fetch_one(&pool).await? {
         let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
-        sqlx::raw_sql("
-            CREATE TABLE IF NOT EXISTS current_edits(
-                object TEXT NOT NULL, key TEXT NOT NULL, field TEXT NOT NULL, edit_id INTEGER NOT NULL,
-                PRIMARY KEY(object,key,field)
-            ) WITHOUT ROWID;
-            INSERT OR IGNORE INTO current_edits
-                SELECT e.object,e.key,f.key,max(e.id) FROM edits e, json_each(e.after) f GROUP BY e.object,e.key,f.key;
-            CREATE TRIGGER IF NOT EXISTS project_edit AFTER INSERT ON edits BEGIN
-                INSERT INTO current_edits SELECT NEW.object,NEW.key,f.key,NEW.id FROM json_each(NEW.after) f WHERE true
-                ON CONFLICT(object,key,field) DO UPDATE SET edit_id=max(edit_id,excluded.edit_id);
-            END;").execute(&mut *tx).await?;
+        sqlx::raw_sql(SQLITE_TABLE).execute(&mut *tx).await?;
+        sqlx::raw_sql(SQLITE_PROJECT).execute(&mut *tx).await?;
         tx.commit().await?;
     }
     Ok(Store::Local(pool))
+}
+
+pub async fn projection(o: &Ontology, args: &[&str]) -> Result<()> {
+    let [op @ ("check" | "rebuild"), scope @ ..] = args else {
+        return Err("usage: onto projection <check|rebuild> [dataset tenant]".into());
+    };
+    let rebuild = *op == "rebuild";
+    let valid = match (&o.security, scope) {
+        (Some(sec), [dataset, tenant]) => {
+            let pool = security::operator_db(sec, dataset, tenant).await?;
+            pg_projection(&pool, Some((dataset, tenant)), rebuild).await?
+        }
+        (None, []) => match std::env::var("DATABASE_URL") {
+            Ok(url) => pg_projection(&PgPool::connect(&url).await?, None, rebuild).await?,
+            Err(std::env::VarError::NotPresent) => sqlite_projection(rebuild).await?,
+            Err(e) => return Err(e.into()),
+        },
+        _ => return Err("use dataset and tenant only for shared projects, where both are required".into()),
+    };
+    if !valid { return Err("current edits disagree with history or the projection trigger is inactive".into()); }
+    println!("Current edits verified");
+    Ok(())
+}
+
+async fn sqlite_projection(rebuild: bool) -> Result<bool> {
+    let path = sqlite_path(Path::new(".onto"))?;
+    let options = SqliteConnectOptions::new().filename(path).read_only(!rebuild);
+    let mut db = sqlx::SqliteConnection::connect_with(&options).await?;
+    let mut tx = db.begin_with(if rebuild { "BEGIN IMMEDIATE" } else { "BEGIN" }).await?;
+    if rebuild {
+        sqlx::raw_sql(SQLITE_TABLE).execute(&mut *tx).await?;
+        sqlx::raw_sql("DROP TRIGGER IF EXISTS project_edit; DELETE FROM current_edits;").execute(&mut *tx).await?;
+        sqlx::raw_sql(SQLITE_PROJECT).execute(&mut *tx).await?;
+    }
+    let valid: bool = sqlx::query_scalar("
+        WITH expected AS (SELECT e.object,e.key,f.key AS field,max(e.id) AS edit_id
+            FROM edits e, json_each(e.after) f GROUP BY e.object,e.key,f.key)
+        SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='trigger' AND name='project_edit' AND tbl_name='edits')
+            AND NOT EXISTS(SELECT * FROM expected EXCEPT SELECT * FROM current_edits)
+            AND NOT EXISTS(SELECT * FROM current_edits EXCEPT SELECT * FROM expected)")
+        .fetch_one(&mut *tx).await?;
+    if valid { tx.commit().await?; }
+    Ok(valid)
+}
+
+async fn pg_projection(pool: &PgPool, scope: Option<(&str, &str)>, rebuild: bool) -> Result<bool> {
+    let (log, table, columns, filter) = if scope.is_some() {
+        ("onto_edits", "onto_current_edits", "dataset,tenant,", "WHERE dataset=$1 AND tenant=$2")
+    } else {
+        ("edits", "current_edits", "", "")
+    };
+    let mut tx = pool.begin().await?;
+    let expected = format!("SELECT DISTINCT ON (e.object,e.key,f.key)
+        {columns}e.object,e.key,f.key AS field,f.value,e.id AS edit_id
+        FROM {log} e CROSS JOIN LATERAL jsonb_each(e.after) f {filter}
+        ORDER BY e.object,e.key,f.key,e.id DESC");
+    if rebuild {
+        // Prevent new log entries between reconstruction and verification.
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!("LOCK TABLE {log} IN SHARE ROW EXCLUSIVE MODE")))
+            .execute(&mut *tx).await?;
+        if scope.is_some() {
+            // Shared schema creation belongs to service startup, outside tenant-scoped repair.
+            sqlx::raw_sql("LOCK TABLE onto_current_edits IN SHARE ROW EXCLUSIVE MODE").execute(&mut *tx).await?;
+        }
+        project_edits(&mut tx, scope.is_some()).await?;
+        for statement in [format!("DELETE FROM {table} {filter}"), format!("INSERT INTO {table} {expected}")] {
+            let mut query = sqlx::query(sqlx::AssertSqlSafe(statement));
+            if let Some((dataset, tenant)) = scope { query = query.bind(dataset).bind(tenant); }
+            query.execute(&mut *tx).await?;
+        }
+    }
+    let mut query = sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(format!("
+        WITH expected AS ({expected}), actual AS (SELECT * FROM {table} {filter})
+        SELECT EXISTS(SELECT 1 FROM pg_trigger WHERE tgrelid='{log}'::regclass
+            AND tgname='update_{table}' AND tgenabled IN ('O','A'))
+            AND NOT EXISTS(SELECT * FROM expected EXCEPT ALL SELECT * FROM actual)
+            AND NOT EXISTS(SELECT * FROM actual EXCEPT ALL SELECT * FROM expected)")));
+    if let Some((dataset, tenant)) = scope { query = query.bind(dataset).bind(tenant); }
+    let valid = query.fetch_one(&mut *tx).await?;
+    if valid { tx.commit().await?; }
+    Ok(valid)
 }
 
 impl Store {

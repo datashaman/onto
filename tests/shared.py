@@ -1652,6 +1652,18 @@ if __name__ == "__main__":
             reload_policy(yaml)
             assert "PASS readyz" in doctor(0, listen)
             exercise()
+            if not upgrade:
+                args = [BIN, "projection"]
+                scope = ["sales-prod", "north"]
+                subprocess.run([*args, "check", *scope], env=env, check=True)
+                sql("DELETE FROM onto_current_edits WHERE dataset='sales-prod' AND tenant='north'", "log")
+                sql("INSERT INTO onto_current_edits VALUES ('sales-prod','other','Order','42','amount','10',1)", "log")
+                for target in [scope, ["wrong", "north"], []]:
+                    assert subprocess.run([*args, "check", *target], env=env, capture_output=True).returncode
+                subprocess.run([*args, "rebuild", *scope], env=env, check=True)
+                subprocess.run([*args, "check", *scope], env=env, check=True)
+                assert sql("SELECT count(*) FROM onto_current_edits WHERE tenant='other'", "log") == "1"
+                sql("DELETE FROM onto_current_edits WHERE tenant='other'", "log")
             reliable_edits()
             approvals()
             sandbox(upgrade)

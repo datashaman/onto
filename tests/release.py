@@ -275,6 +275,29 @@ def correction(**settings):
     assert [e["after"]["price"] for e in log] == [125000, 130000]
     assert log[1]["before"]["price"] == "125000"
     assert json.loads(run("get", "owner", "StreetStats", "10", **settings))["total_price"] == 340000
+    if "--contract" not in sys.argv:
+        run("projection", "check", **settings)
+        if "DATABASE_URL" in settings:
+            subprocess.run(["psql", "-X", settings["DATABASE_URL"], "-v", "ON_ERROR_STOP=1", "-c",
+                            "UPDATE current_edits SET value='0'; ALTER TABLE edits DISABLE TRIGGER update_current_edits"], check=True)
+        else:
+            with sqlite3.connect(".onto/edits.sqlite") as db:
+                db.execute("UPDATE current_edits SET edit_id=1")
+            assert "disagree" in run("projection", "check", fail=True)
+            with sqlite3.connect(".onto/edits.sqlite") as db:
+                assert db.execute("SELECT edit_id FROM current_edits").fetchone() == (1,)
+                db.execute("""CREATE TRIGGER block_rebuild BEFORE INSERT ON current_edits
+                    BEGIN SELECT RAISE(ABORT, 'blocked'); END""")
+            run("projection", "rebuild", fail=True)
+            with sqlite3.connect(".onto/edits.sqlite") as db:
+                assert db.execute("SELECT edit_id FROM current_edits").fetchone() == (1,)
+                db.execute("DROP TRIGGER block_rebuild")
+                db.execute("DROP TRIGGER project_edit")
+        run("projection", "check", fail=True, **settings)
+        run("projection", "rebuild", **settings)
+        run("projection", "check", **settings)
+        assert json.loads(run("history", "Listing", "1", **settings)) == log
+        assert json.loads(run("get", "owner", "StreetStats", "10", **settings))["total_price"] == 340000
     if "DATABASE_URL" not in settings:
         with sqlite3.connect(".onto/edits.sqlite") as db:
             for sql in ("DELETE FROM edits", "UPDATE edits SET reason = 'changed'"):

@@ -582,6 +582,22 @@ Allow time and disk space for this migration before restarting writers. Each
 new edit updates the table in the same transaction. Historical reads still use
 the original log. Back up and restore the entire store, including triggers.
 
+### Check and rebuild current edits
+
+After restoring a store, run `onto projection check` locally or
+`onto projection check DATASET TENANT` for a shared project. This read-only
+check compares current edits with the full history in scope and checks for an
+active update trigger. It exits nonzero on failure. It does not verify the
+authenticity of the log or inspect the trigger body.
+
+If the projection is inconsistent and the log is intact, back up the store,
+pause writers and run `onto projection rebuild` with the same scope. This
+reinstalls the trigger and replaces the selected rows in one transaction.
+Verification must pass before commit. PostgreSQL locks the edit log across
+tenants during repair. The trigger is shared, so if it was missing or disabled,
+check every affected tenant separately. Initialize a missing shared schema
+through service startup before using these commands.
+
 ## Compare purposes
 
 From the [listings example](../examples/listings/ontology.yaml) directory, run
