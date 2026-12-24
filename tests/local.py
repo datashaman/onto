@@ -709,6 +709,14 @@ purposes:
         sid = request()
         assert call("query", sql="SELECT repeat('x', 1200)")["_meta"]["onto/limit"] == "result_bytes"
         assert call("query", sql="SELECT repeat('x', 18000000)")["_meta"]["onto/limit"] == "memory"
+        original = listing.read_bytes()
+        try:
+            listing.write_bytes(original + (b"4," + b"1" * 128 + b",7\n") * 140000)
+            assert "140002" in call("query", sql="SELECT count(price) FROM listing")["content"][0]["text"]
+            listing.write_bytes(original + b'4,"' + (b"x" * 999 + b"\n") * 9000 + b'",7\n')
+            assert call("query", sql="SELECT price FROM listing LIMIT 1")["_meta"]["onto/limit"] == "memory"
+        finally:
+            listing.write_bytes(original)
     with serve(binary, project, ONTO_QUERY_TIMEOUT_MS="500") as (url, token, _, _):
         sid = request()
         with closing(sqlite3.connect(project / ".onto/edits.sqlite")) as db:
