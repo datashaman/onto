@@ -45,12 +45,17 @@ pub fn csv_schema(path: &str) -> Result<Schema> {
     if headers.is_empty() || headers.iter().any(|h| h.trim().is_empty() || !seen.insert(h)) {
         return Err(format!("{path}: row 1: duplicate or empty header").into());
     }
+    // Snapshot schemas from v1.6 mark only columns with empty fields as nullable.
+    let mut nullable = vec![false; headers.len()];
     let mut record = csv::StringRecord::new();
     let mut row = 2;
     while reader.read_record(&mut record).map_err(|_| format!("{path}: row {row}: malformed CSV or invalid UTF-8"))? {
+        for (flag, value) in nullable.iter_mut().zip(&record) {
+            *flag |= value.is_empty();
+        }
         row += 1;
     }
-    Ok(Schema::new(headers.iter().map(|h| Field::new(h, DataType::Utf8, true)).collect::<Vec<_>>()))
+    Ok(Schema::new(headers.iter().zip(nullable).map(|(h, nulls)| Field::new(h, DataType::Utf8, nulls)).collect::<Vec<_>>()))
 }
 
 #[derive(Default)]
