@@ -12,7 +12,7 @@ use datafusion::{
         TableType,
         file_format::file_compression_type::FileCompressionType,
         listing::PartitionedFile,
-        physical_plan::{FileGroup, FileScanConfigBuilder, FileSource, JsonSource, ParquetSource},
+        physical_plan::{FileGroup, parquet::CachedParquetFileReaderFactory, FileScanConfigBuilder, FileSource, JsonSource, ParquetSource},
         source::DataSourceExec,
     },
     execution::object_store::ObjectStoreUrl,
@@ -53,7 +53,12 @@ impl TableProvider for ListedFiles {
         let source: Arc<dyn FileSource> = if self.json {
             Arc::new(JsonSource::new(self.schema.clone()))
         } else {
-            let mut parquet = ParquetSource::new(self.schema.clone()).with_table_parquet_options(state.table_options().parquet.clone());
+            // Footers are cached in the shared runtime, as ListingTable does; without this every query refetches them.
+            let rt = state.runtime_env();
+            let reader = CachedParquetFileReaderFactory::new(rt.object_store(&self.store)?, rt.cache_manager.get_file_metadata_cache());
+            let mut parquet = ParquetSource::new(self.schema.clone())
+                .with_table_parquet_options(state.table_options().parquet.clone())
+                .with_parquet_file_reader_factory(Arc::new(reader));
             if let Some(filter) = conjunction(filters.iter().cloned()) {
                 let df_schema = DFSchema::try_from(self.schema.as_ref().clone())?;
                 parquet = parquet.with_predicate(state.create_physical_expr(filter, &df_schema)?);
