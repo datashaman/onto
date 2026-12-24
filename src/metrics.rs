@@ -153,15 +153,93 @@ fn grain_sql(o: &Ontology, purpose: &str, target: &str) -> Result<String> {
 #[derive(Deserialize)]
 #[serde(untagged, deny_unknown_fields)]
 enum Check {
-    Grain { purpose: String, grain: String },
-    Assert { purpose: String, assert: String },
-    Reconcile { purpose: String, reconcile: String },
+    Grain {
+        purpose: String,
+        grain: String,
+    },
+    Assert {
+        purpose: String,
+        assert: String,
+    },
+    Grouped {
+        purpose: String,
+        actual: String,
+        reference: String,
+    },
+    Reconcile {
+        purpose: String,
+        reconcile: String,
+    },
+}
+
+fn exact(ty: &DataType) -> bool {
+    ty.is_integer() || matches!(ty, DataType::Decimal128(..) | DataType::Decimal256(..))
+}
+
+// The last column is the measure. All preceding columns form one composite key.
+async fn groups(
+    o: &Ontology,
+    db: &Store,
+    user: &str,
+    purpose: &str,
+    sql: &str,
+) -> Result<std::collections::HashMap<Vec<ScalarValue>, ScalarValue>> {
+    let (session, df, inputs) = plan_query(o, db, user, purpose, "", sql, None).await?;
+    let mut stream = df.execute_stream().await?;
+    let mut totals = std::collections::HashMap::new();
+    let mut valid = true;
+    while let Some(batch) = stream.try_next().await? {
+        let Some((measure, keys)) = batch.columns().split_last() else {
+            return Err("missing measure".into());
+        };
+        if keys.is_empty()
+            || !exact(measure.data_type())
+            || batch.columns().iter().any(|a| a.logical_null_count() != 0)
+        {
+            valid = false;
+            break;
+        }
+        for row in 0..batch.num_rows() {
+            let key = keys
+                .iter()
+                .map(|a| ScalarValue::try_from_array(a, row))
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            if totals
+                .insert(key, ScalarValue::try_from_array(measure, row)?)
+                .is_some()
+            {
+                valid = false;
+                break;
+            }
+        }
+        if !valid {
+            break;
+        }
+    }
+    report_reads(db, &session, user, purpose, "", "query", &inputs).await?;
+    if !valid {
+        totals.clear();
+    }
+    Ok(totals)
 }
 
 impl Check {
     async fn passes(&self, o: &Ontology, db: &Store, user: &str) -> Result<bool> {
         let generated;
         let (purpose, sql) = match self {
+            Self::Grouped {
+                purpose,
+                actual,
+                reference,
+            } => {
+                if !o.purposes.contains_key(purpose) {
+                    return Err("unknown metric purpose".into());
+                }
+                let values = groups(o, db, user, purpose, actual).await?;
+                return Ok(
+                    !values.is_empty() && values == groups(o, db, user, purpose, reference).await?
+                );
+            }
             Self::Grain { purpose, grain } => {
                 generated = grain_sql(o, purpose, grain)?;
                 (purpose, &generated)
@@ -187,8 +265,7 @@ impl Check {
             (Self::Reconcile { .. }, [actual, reference]) => {
                 // Never round monetary totals through floating point or JSON.
                 let ty = actual.data_type();
-                Ok((ty.is_integer()
-                    || matches!(ty, DataType::Decimal128(..) | DataType::Decimal256(..)))
+                Ok(exact(ty)
                     && ty == reference.data_type()
                     && actual.is_valid(0)
                     && reference.is_valid(0)
