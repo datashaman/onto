@@ -8,6 +8,7 @@ use std::collections::BTreeSet;
 #[serde(deny_unknown_fields)]
 pub struct Rule {
     input: String,
+    pub metric_reference: Option<String>,
     pub date: String,
     incremental: Option<Tracking>,
     pub dimensions: Vec<String>,
@@ -129,6 +130,21 @@ pub fn validate(o: &mut Ontology) -> Result<()> {
             ob.properties.keys().collect::<Vec<_>>(),
         ))?;
         r.input = format!("{}.{}", quote(ns), quote(view));
+        if let Some(reference) = &mut r.metric_reference {
+            let (ns, view) = reference.split_once('.').ok_or("expected schema.view")?;
+            if ob.metrics.is_empty()
+                || ob.metrics.contains_key(&ob.key)
+                || [ns, view].iter().any(|s| !plain(s) || s.len() > 63)
+            {
+                return Err("metric_reference needs a view and declared measures".into());
+            }
+            *reference = format!("{}.{}", quote(ns), quote(view));
+            if [r.input.as_str(), &r.target, &r.ledger].contains(&reference.as_str()) {
+                return Err("use an independent metric reference".into());
+            }
+            r.binding
+                .push_str(&serde_json::to_string(&(reference, &ob.metrics))?);
+        }
         if let Some(t) = &mut r.incremental {
             let (ns, table) = t.outbox.split_once('.').ok_or("expected schema.outbox")?;
             if !r.dimensions.contains(&t.dimension)
@@ -155,15 +171,18 @@ pub fn validate(o: &mut Ontology) -> Result<()> {
 
 impl Rule {
     async fn revision(&self, c: &mut PgConnection) -> Result<String> {
-        let definition: String = sqlx::query_scalar(
-            "SELECT pg_get_viewdef(oid) FROM pg_class WHERE oid=$1::text::regclass AND relkind='v'",
-        )
-        .bind(&self.input)
-        .fetch_one(c)
-        .await?;
-        Ok(temporal::hash(
-            format!("{}:{definition}", self.binding).as_bytes(),
-        ))
+        let mut revision = self.binding.clone();
+        for view in std::iter::once(&self.input).chain(&self.metric_reference) {
+            let definition: String = sqlx::query_scalar(
+                "SELECT pg_get_viewdef(oid) FROM pg_class WHERE oid=$1::text::regclass AND relkind='v'",
+            )
+            .bind(view)
+            .fetch_one(&mut *c)
+            .await?;
+            revision.push(':');
+            revision.push_str(&definition);
+        }
+        Ok(temporal::hash(revision.as_bytes()))
     }
 
     async fn report(&self, c: &mut PgConnection, tenant: &str) -> Result<Value> {
@@ -488,6 +507,53 @@ impl Rule {
             .rows_affected();
             (inserted, updated, removed)
         };
+        // Compare the whole proposed month, even on idle and partial refreshes.
+        if let Some(reference) = &self.metric_reference {
+            let metrics = ob.metrics.keys().cloned().collect::<Vec<_>>();
+            let compatible: bool = sqlx::query_scalar(
+                "SELECT count(*)=cardinality($3::text[])+cardinality($4::text[]) FROM pg_attribute a
+                 JOIN pg_attribute b USING(attname,atttypid,atttypmod,attcollation)
+                 WHERE a.attrelid=$1::text::regclass AND b.attrelid=$2::text::regclass
+                 AND (a.attcollation=0 OR EXISTS(SELECT FROM pg_collation WHERE oid=a.attcollation AND collisdeterministic))
+                 AND (a.attname::text=ANY($3::text[]) OR (a.attname::text=ANY($4::text[])
+                   AND a.atttypid IN ('int2'::regtype,'int4'::regtype,'int8'::regtype,'numeric'::regtype)))")
+                .bind(target).bind(reference).bind(&grain).bind(&metrics).fetch_one(&mut *db).await?;
+            if !compatible {
+                return Err(CoverageError("incompatible metric reference").into());
+            }
+            let values = metrics
+                .iter()
+                .map(|m| quote(m))
+                .collect::<Vec<_>>()
+                .join(",");
+            let invalid = metrics
+                .iter()
+                .map(|m| {
+                    format!(
+                        "{0} IS NULL OR {0}::text IN ('NaN','Infinity','-Infinity')",
+                        quote(m)
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(" OR ");
+            // Target grain is unique and non-null. Multiset equality rejects duplicate
+            // reference keys and missing groups on either side, including an empty month.
+            let matches: bool = sqlx::query_scalar(AssertSqlSafe(format!(
+                "WITH actual AS (SELECT {keys},{values} FROM {target} WHERE {filter}),
+                      expected AS (SELECT {keys},{values} FROM {reference} WHERE {filter})
+                 SELECT NOT EXISTS(SELECT FROM actual WHERE {invalid})
+                    AND NOT EXISTS(TABLE actual EXCEPT ALL TABLE expected)
+                    AND NOT EXISTS(TABLE expected EXCEPT ALL TABLE actual)"
+            )))
+            .bind(tenant)
+            .bind(month)
+            .fetch_one(&mut *db)
+            .await?;
+            if !matches {
+                return Err(CoverageError("metric reconciliation failed").into());
+            }
+            details.push_str(" metrics=pass");
+        }
         if let (Some(t), Some(w)) = (&self.incremental, &work) {
             t.consume(db, w).await?;
         }
@@ -567,7 +633,7 @@ pub async fn run(args: &[&str]) -> Result<()> {
             );
             Ok(())
         }
-        Err(_) => {
+        Err(error) => {
             // Never overwrite a later successful publication with an older failure.
             let _ = sqlx::query(AssertSqlSafe(format!(
                 "UPDATE {} SET attempted_at=$3::text::timestamptz,failed=true
@@ -580,6 +646,9 @@ pub async fn run(args: &[&str]) -> Result<()> {
             .bind(attempt)
             .execute(&mut db)
             .await;
+            if error.is::<CoverageError>() {
+                return Err(error);
+            }
             Err("refresh failed, check coverage, definition, privileges, constraints and lock availability".into())
         }
     }

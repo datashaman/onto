@@ -1163,7 +1163,14 @@ order is irrelevant. Keep results small enough to fit in memory.
 Run against stable inputs because
 checks do not share a transaction. The command prints check names and outcomes
 and exits nonzero on any failure or error. It supplies no identifier justification.
-A passing suite does not automatically publish or block reads.
+A passing local suite does not automatically publish or block reads.
+
+For shared PostgreSQL summaries, set `materialize.metric_reference` to a
+separate `schema.view` with the tenant key, date, dimensions and all declared
+metrics. Each refresh compares the entire tenant-month by key and exact
+value in the publication transaction. A mismatch rolls back the update and
+marks the attempt failed. Use `query_fresh` to require successful coverage.
+See the [publication guide](../examples/aggregates/README.md).
 
 
 ## Gate dashboard reads on source quality
