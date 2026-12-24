@@ -95,6 +95,30 @@ def interactive():
             os.close(slave)
 
 
+def lineage():
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    from threading import Thread
+
+    events = []
+
+    class Receiver(BaseHTTPRequestHandler):
+        def do_POST(self):
+            events.append((self.path, json.loads(self.rfile.read(int(self.headers["Content-Length"])))))
+            self.send_error(503)
+
+    run("init")
+    with HTTPServer(("127.0.0.1", 0), Receiver) as server:
+        server.timeout = 5
+        thread = Thread(target=server.handle_request)
+        thread.start()
+        result = run("query", "local", "select price from listing",
+                     OPENLINEAGE_URL=f"http://127.0.0.1:{server.server_port}/")
+        thread.join()
+    assert "120000" in result
+    assert len(events) == 1 and events[0][0] == "/api/v1/lineage"
+    assert events[0][1]["eventType"] == "COMPLETE"
+
+
 def discovery():
     Path("data").mkdir()
     csv = Path("data/Customer.csv")
@@ -646,7 +670,7 @@ def postgres():
 
 scenarios = [contract, correction]
 if "--contract" not in sys.argv:
-    scenarios += [offline, freshness, google_auth, http_sources, interactive, discovery, temporal, spreadsheets]
+    scenarios += [offline, freshness, google_auth, http_sources, interactive, lineage, discovery, temporal, spreadsheets]
 if "--postgres" in sys.argv:
     scenarios.append(postgres)
 for scenario in scenarios:

@@ -239,7 +239,7 @@ column types per file, and scans use the listed sizes instead of a request per f
 | `ONTO_OAUTH_CLIENT_ID`, `ONTO_OAUTH_CLIENT_SECRET` | Service credentials for token introspection |
 | `ONTO_OAUTH_CA` | Optional PEM bundle to replace the default introspection trust roots |
 | `ONTO_DIR` | folder holding `ontology.yaml`; relative sources resolve from here (default: current directory) |
-| `OPENLINEAGE_URL` | send lineage events to `$OPENLINEAGE_URL/api/v1/lineage` (http only) |
+| `OPENLINEAGE_URL` | send lineage events to `$OPENLINEAGE_URL/api/v1/lineage` (HTTP or HTTPS, redirects disabled) |
 | `AWS_*` | S3 access, see above |
 
 Set `OPENLINEAGE_URL` to emit [OpenLineage](https://openlineage.io/) events for local
