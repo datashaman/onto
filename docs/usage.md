@@ -1191,3 +1191,22 @@ and requires nonempty labels. It does not interpret the timezone, period or
 inclusion text. Review changes with `onto diff` and test against independent
 totals. Keep owner and inclusion text suitable for readers of the metric.
 Edit definitions in YAML. See the [dashboard example](../examples/aggregates/ontology.yaml).
+
+Run `onto metrics dashboard` for an offline JSON preview of a purpose's catalog.
+MCP `describe` returns definitions under each object's `metrics` and Explorer
+displays them alongside the fields. Readers must be able to read the measure
+and every grain field without justification. Catalog visibility says nothing
+about freshness, quality or whether a particular user has a session.
+
+To test the example's grain in a local project, add a case to `onto.metrics.yaml`
+and run `onto test metrics`. Here the object is named `revenue`.
+
+```yaml
+one_row_per_day_and_region:
+  purpose: review
+  grain: revenue.paid_cents
+```
+
+The check requires at least one visible row, no null grain values and no
+duplicate combinations. An empty grain requires exactly one row. Check for
+missing days or regions separately against a reference calendar or roster.

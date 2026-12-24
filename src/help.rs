@@ -61,6 +61,13 @@ const COMMANDS: &[Command] = &[
     },
     Command {
         group: "Check access",
+        name: "metrics",
+        summary: "List metric definitions visible to a purpose as JSON.",
+        forms: &["<purpose>"],
+        example: "dashboard",
+    },
+    Command {
+        group: "Check access",
         name: "explain",
         summary: "Explain a field grant or denial.",
         forms: &["<purpose> <Object.field>"],

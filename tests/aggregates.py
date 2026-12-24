@@ -110,6 +110,9 @@ def test():
                 format="json",
             )
 
+        daily = json.loads(h.call("alice", sid, "describe"))["objects"]["daily"]
+        assert daily["metrics"]["starts"]["time"]["field"] == "day"
+        assert "metrics" not in json.loads(h.call("eve", h.request("eve"), "describe"))["objects"]["daily"]
         assert state() == "fresh"
         assert json.loads(fresh()) == [{"n": 3}]
         for user, expected in [("bob", 99), ("eve", None)]:

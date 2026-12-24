@@ -707,6 +707,14 @@ function render() {
   for (const [field, access] of Object.entries(item.fields)) {
     add("fields","dt",field);
     add("fields","dd",field === item.key ? "Key · " + access : access);
+    const metric = item.metrics?.[field];
+    if (metric && Object.hasOwn(item.metrics,field)) {
+      const t = metric.time;
+      const period = t.kind === "window" ? t.period + " by " + t.field + " (" + t.timezone + ")" : "All time";
+      add("fields","dd",metric.unit + " · Owner " + metric.owner + " · Rollup " + metric.rollup);
+      add("fields","dd",period + " · " + (metric.grain.length ? "One row per " + metric.grain.join(", ") : "Single total"));
+      add("fields","dd",metric.inclusion);
+    }
   }
   for (const [link, target] of Object.entries(item.links || {})) {
     button("links", link + " → " + target.to, () => go(target.to)).id = "target-" + link;

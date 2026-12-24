@@ -111,3 +111,29 @@ with tempfile.TemporaryDirectory() as tmp:
     ]:
         config.write_text(defined.replace(old, new))
         run("policies", ok=False)
+
+    config.write_text(defined)
+    assert '"revenue.total"' in run("metrics", "review")
+    checks.write_text("singleton: {purpose: review, grain: revenue.total}\n")
+    assert "singleton pass" in run("test", "metrics")
+    config.write_text(defined.replace("1 AS id, sum(cents) AS total FROM orders WHERE paid",
+                                      "id, cents AS total FROM orders"))
+    assert "singleton fail" in run("test", "metrics", ok=False)
+
+    grouped = defined.replace("1 AS id, sum(cents) AS total FROM orders WHERE paid",
+                              "id, paid, cents AS total FROM orders").replace(
+        "properties: {id: {}, total: {}}", "properties: {id: {}, paid: {}, total: {}}", 1
+    ).replace("grain: []", "grain: [paid]") + "  restricted: {reads: [revenue.total]}\n"
+    for hidden in [grouped.replace("revenue.*", "revenue.paid"),
+                   grouped.replace("paid: {}, total:", "paid: {tags: [identifier]}, total:")]:
+        config.write_text(hidden)
+        assert run("metrics", "review").strip() == "{}"
+    config.write_text(grouped)
+    assert run("metrics", "restricted").strip() == "{}"
+    checks.write_text("by_status: {purpose: restricted, grain: revenue.total}\n")
+    run("test", "metrics", ok=False)
+    checks.write_text("by_status: {purpose: review, grain: revenue.total}\n")
+    assert "by_status pass" in run("test", "metrics")
+    for value in ["true", "null"]:
+        orders.write_text(original.replace("false", value))
+        assert "by_status fail" in run("test", "metrics", ok=False)
