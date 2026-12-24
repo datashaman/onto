@@ -86,16 +86,86 @@ pub fn validate(o: &Ontology) -> Result<()> {
     Ok(())
 }
 
+fn readable(
+    o: &Ontology,
+    purpose: &str,
+    name: &str,
+    field: &str,
+    metric: &Definition,
+) -> Result<bool> {
+    for f in std::iter::once(field).chain(metric.grain.iter().map(String::as_str)) {
+        if operator::decision(o, purpose, &format!("{name}.{f}"))? != "allowed" {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+pub fn catalog(o: &Ontology, purpose: &str) -> Result<()> {
+    if !o.purposes.contains_key(purpose) {
+        return Err("unknown purpose".into());
+    }
+    let mut out = BTreeMap::new();
+    for (name, ob) in &o.objects {
+        for (field, m) in &ob.metrics {
+            if readable(o, purpose, name, field, m)? {
+                out.insert(format!("{name}.{field}"), m);
+            }
+        }
+    }
+    println!("{}", serde_json::to_string_pretty(&out)?);
+    Ok(())
+}
+
+fn grain_sql(o: &Ontology, purpose: &str, target: &str) -> Result<String> {
+    let (name, field) = target.split_once('.').ok_or("expected Object.measure")?;
+    let metric = o
+        .objects
+        .get(name)
+        .and_then(|ob| ob.metrics.get(field))
+        .ok_or("unknown metric")?;
+    if !readable(o, purpose, name, field, metric)? {
+        return Err("metric unavailable".into());
+    }
+    // Only validated plain object and property names enter the query.
+    let table = format!(r#""{}""#, name.to_lowercase());
+    if metric.grain.is_empty() {
+        return Ok(format!("SELECT count(*) = 1 FROM {table}"));
+    }
+    let keys = metric
+        .grain
+        .iter()
+        .map(|k| format!(r#""{k}""#))
+        .collect::<Vec<_>>();
+    let present = keys
+        .iter()
+        .map(|k| format!("{k} IS NOT NULL"))
+        .collect::<Vec<_>>()
+        .join(" AND ");
+    let group = keys.join(", ");
+    Ok(format!(
+        "SELECT count(*) > 0 AND max(n) = 1 AND min(valid) = 1 FROM
+         (SELECT count(*) AS n, CASE WHEN {present} THEN 1 ELSE 0 END AS valid
+          FROM {table} GROUP BY {group}) AS groups_checked"
+    ))
+}
+
 #[derive(Deserialize)]
 #[serde(untagged, deny_unknown_fields)]
 enum Check {
+    Grain { purpose: String, grain: String },
     Assert { purpose: String, assert: String },
     Reconcile { purpose: String, reconcile: String },
 }
 
 impl Check {
     async fn passes(&self, o: &Ontology, db: &Store, user: &str) -> Result<bool> {
+        let generated;
         let (purpose, sql) = match self {
+            Self::Grain { purpose, grain } => {
+                generated = grain_sql(o, purpose, grain)?;
+                (purpose, &generated)
+            }
             Self::Assert { purpose, assert } => (purpose, assert),
             Self::Reconcile { purpose, reconcile } => (purpose, reconcile),
         };
@@ -111,7 +181,7 @@ impl Check {
             .filter(|b| b.num_rows() == 1 && rows.next().is_none())
             .ok_or("expected a single metric row")?;
         match (self, row.columns()) {
-            (Self::Assert { .. }, [ok]) => Ok(ok
+            (Self::Assert { .. } | Self::Grain { .. }, [ok]) => Ok(ok
                 .as_boolean_opt()
                 .is_some_and(|v| v.is_valid(0) && v.value(0))),
             (Self::Reconcile { .. }, [actual, reference]) => {

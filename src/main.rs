@@ -1158,7 +1158,7 @@ async fn cli(args: Vec<String>) -> Result<()> {
         match argv[..] {
             ["history", dataset, tenant, object, key] => return security::history(&o, dataset, tenant, object, key).await,
             ["audit", dataset, tenant, id] => return security::decisions(sec, dataset, tenant, id).await,
-            ["policies"] | ["test"] | ["explain", _, _] => (),
+            ["policies"] | ["test"] | ["metrics", _] | ["explain", _, _] => (),
             _ => return Err("shared projects require onto serve or scoped operator history or audit".into()),
         }
     }
@@ -1166,6 +1166,7 @@ async fn cli(args: Vec<String>) -> Result<()> {
     if temporal::cli(&o, &user, &argv).await? { return Ok(()); }
     match argv[..] {
         ["explain", purpose, field] => operator::explain(&o, purpose, field)?,
+        ["metrics", purpose] => metrics::catalog(&o, purpose)?,
         ["test", "metrics"] => metrics::run(&o, &user).await?,
         ["test"] => operator::test(&o, &std::fs::read_to_string("onto.tests.yaml")?).await?,
         ["history", object, key] => {

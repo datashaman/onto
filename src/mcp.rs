@@ -83,7 +83,7 @@ impl OntoMcp {
         let mut tools = vec![
             Tool::new(
                 "describe",
-                "List the objects, fields and actions available under this server's purpose. Call this first.",
+                "List the objects, fields, metrics and actions available under this server's purpose. Call this first.",
                 schema(json!({ "type": "object", "properties": {} })),
             )
             .annotate(read_only.clone()),
@@ -292,6 +292,11 @@ impl OntoMcp {
             if !fields.is_empty() {
                 visible.insert(obj, fields.keys().cloned().collect::<Vec<_>>());
                 let mut info = json!({ "table": obj.to_lowercase(), "fields": fields });
+                for (field, metric) in &ob.metrics {
+                    if fields.get(field).is_some_and(|v| v == "readable") && metric.grain.iter().all(|f| fields.get(f).is_some_and(|v| v == "readable")) {
+                        info["metrics"][field] = json!(metric);
+                    }
+                }
                 if fields.contains_key(&ob.key) { info["key"] = json!(ob.key); }
                 if let Some(v)=self.o.reconciliation.get(obj){
                     info["unified"]=json!(true);
