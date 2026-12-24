@@ -1276,7 +1276,7 @@ mod tests {
         // SAFETY: tests run on one thread (see the module note); nothing reads the environment concurrently.
         unsafe { std::env::set_var("PGSRC_DATABASE_URL", url.replacen("onto@", "onto_reader@", 1)) };
         let o = load("objects:\n  P:\n    source: postgres://pgsrc/public/projected\n    key: id\n    properties: { id: {}, a: {}, b: {}, d: {}, flag: {} }\npurposes: {}\n").unwrap();
-        let ctx = new_ctx();
+        let ctx = SessionContext::new_with_config(SessionConfig::new().with_batch_size(2));
         o.objects["P"].register(&ctx, false, &[]).await.unwrap();
         let q = async |sql: &str| ctx.sql(sql).await.unwrap().collect().await.map(|b| pretty_format_batches(&b).unwrap().to_string());
         for predicate in ["flag = false", "1 < id AND b IS NULL AND a = 'z'", "d >= DATE '2026-01-02'", "CAST(id AS VARCHAR) = '2'"] {
@@ -1295,6 +1295,18 @@ mod tests {
         assert!(out.contains("| 1  | x |") && out.contains("| 2  | z |"), "{out}");
         assert!(q("SELECT count(*) AS n FROM src").await.unwrap().contains("| 2 |"), "no columns, only the row count");
         assert!(q("SELECT b FROM src").await.is_err(), "b is read only when asked for");
+        assert!(q("EXPLAIN SELECT b FROM src").await.is_ok(), "planning must not read source rows");
+        admin.execute("INSERT INTO projected (id) VALUES (3), (4), (5)").await.unwrap();
+        let mut stream = ctx.sql("SELECT id FROM src").await.unwrap().execute_stream().await.unwrap();
+        for expected in [2, 2, 1] {
+            assert_eq!(stream.try_next().await.unwrap().unwrap().num_rows(), expected);
+        }
+        assert!(stream.try_next().await.unwrap().is_none());
+        assert!(q("SELECT count(*) AS n FROM src").await.unwrap().contains("| 5 |"));
+        let mut early = ctx.sql("SELECT id FROM src").await.unwrap().execute_stream().await.unwrap();
+        early.try_next().await.unwrap().unwrap();
+        drop(early);
+        admin.execute("SET lock_timeout = '5s'").await.unwrap();
         admin.execute("DROP TABLE projected").await.unwrap();
     }
 

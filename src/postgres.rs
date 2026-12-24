@@ -4,6 +4,8 @@ use crate::discover::Dataset;
 use datafusion::arrow::compute::{CastOptions, cast_with_options};
 use datafusion::arrow::datatypes::SchemaRef;
 use datafusion::logical_expr::{Operator, TableProviderFilterPushDown};
+use datafusion::execution::{TaskContext, memory_pool::MemoryConsumer};
+use datafusion::physical_plan::{SendableRecordBatchStream, stream::RecordBatchReceiverStreamBuilder, streaming::{PartitionStream, StreamingTableExec}};
 use sqlx::{AssertSqlSafe, Connection, PgConnection, Row};
 
 pub fn source(path: &str) -> Result<(&str, &str, &str)> {
@@ -180,6 +182,7 @@ pub async fn discover(alias: &str, args: &[&str]) -> Result<BTreeMap<String, Dat
 
 /// A source table as DataFusion sees it. Registration checks the catalog, columns and scope; rows
 /// are read only when a query scans the table, and only the columns that query uses.
+#[derive(Clone)]
 pub struct Table {
     alias: String,
     shared: bool,
@@ -190,7 +193,8 @@ pub struct Table {
     coverage: Coverage,
     schema: SchemaRef,
     /// The connection registration used, kept for the first scan.
-    conn: std::sync::Mutex<Option<PgConnection>>,
+    conn: Arc<std::sync::Mutex<Option<PgConnection>>>,
+    deadline: Option<tokio::time::Instant>,
 }
 
 impl std::fmt::Debug for Table {
@@ -254,7 +258,7 @@ pub async fn table(path: &str, ob: &Object, schema_only: bool, predicates: &[(&s
         from.push_str(" WHERE ");
         from.push_str(&conditions.join(" AND "));
     }
-    Ok(Table { alias: alias.to_string(), shared, from, binds, coverage, schema: Arc::new(Schema::new(fields)), conn: std::sync::Mutex::new(Some(conn)) })
+    Ok(Table { alias: alias.to_string(), shared, from, binds, coverage, schema: Arc::new(Schema::new(fields)), conn: Arc::new(std::sync::Mutex::new(Some(conn))), deadline: serve::limits::deadline() })
 }
 
 type Coverage = Option<(materialize::Rule, String, Option<materialize::Range>)>;
@@ -347,49 +351,65 @@ impl Table {
         Some((format!(r#""{name}" {op} ${param}::text{cast}"#), Some(bind)))
     }
 
-    /// The rows of `schema`'s columns, in one REPEATABLE READ snapshot.
-    // shortcut: each scan materialises its columns; stream batches when sources outgrow the memory budget.
-    async fn read(&self, schema: SchemaRef, filters: &[Expr]) -> Result<RecordBatch> {
+    async fn read(self, ctx: Arc<TaskContext>, out: tokio::sync::mpsc::Sender<datafusion::error::Result<RecordBatch>>) -> Result<()> {
         let kept = self.conn.lock().expect("connection lock").take();
         let mut conn = match kept {
             Some(c) => c,
             None => connection(&self.alias, self.shared).await?,
         };
         let mut tx = read_only(&mut conn).await?;
+        serve::limits::statement_timeout_at(&mut tx, self.deadline).await?;
         check_coverage(&self.coverage, &mut tx).await?;
+        let schema = self.schema;
         let select: Vec<_> = schema.fields().iter().map(|f| format!(r#""{}"::text"#, f.name())).collect();
-        let mut sql = format!("SELECT {}{}", select.join(", "), self.from);
-        let mut binds = self.binds.clone();
-        for (i, filter) in filters.iter().enumerate() {
-            let (condition, value) = self.predicate(filter, binds.len() + 1).ok_or("unsupported PostgreSQL scan filter")?;
-            sql.push_str(if i == 0 && self.binds.is_empty() { " WHERE " } else { " AND " });
-            sql.push_str(&condition);
-            binds.extend(value);
-        }
+        let sql = format!("SELECT {}{}", select.join(", "), self.from);
         let mut query = sqlx::query(AssertSqlSafe(sql));
-        for value in binds {
+        for value in self.binds {
             query = query.bind(value);
         }
-        let mut cols = vec![Vec::<Option<String>>::new(); select.len()];
-        let mut count = 0;
         let mut rows = query.fetch(&mut *tx);
-        while let Some(row) = rows.try_next().await? {
-            count += 1;
-            serve::limits::reserve(64)?;
-            for (i, col) in cols.iter_mut().enumerate() {
-                let value: Option<&str> = row.try_get(i)?;
-                serve::limits::reserve(64 + 2 * value.map_or(0, str::len))?;
-                col.push(value.map(str::to_owned));
+        let memory = MemoryConsumer::new("PostgreSQL scan").register(ctx.memory_pool());
+        let size = ctx.session_config().batch_size();
+        // Wait for the previous batch to leave the queue before allocating another.
+        while let Ok(slot) = out.reserve().await {
+            memory.free();
+            let mut cols = vec![Vec::<Option<String>>::new(); schema.fields().len()];
+            let mut count = 0;
+            while count < size {
+                let Some(row) = rows.try_next().await? else { break };
+                count += 1;
+                memory.try_grow(64)?;
+                for (i, col) in cols.iter_mut().enumerate() {
+                    let value: Option<&str> = row.try_get(i)?;
+                    memory.try_grow(64 + 2 * value.map_or(0, str::len))?;
+                    col.push(value.map(str::to_owned));
+                }
             }
+            if count == 0 { break; }
+            let batch = if cols.is_empty() {
+                let options = datafusion::arrow::array::RecordBatchOptions::new().with_row_count(Some(count));
+                RecordBatch::try_new_with_options(schema.clone(), vec![], &options)?
+            } else {
+                cast(cols, schema.clone())?
+            };
+            slot.send(Ok(batch));
+            if count < size { break; }
         }
         drop(rows);
         tx.commit().await?;
-        if cols.is_empty() {
-            // count(*) and the like read no columns, only how many rows there are.
-            let options = datafusion::arrow::array::RecordBatchOptions::new().with_row_count(Some(count));
-            return Ok(RecordBatch::try_new_with_options(schema, vec![], &options)?);
-        }
-        cast(cols, schema)
+        Ok(())
+    }
+}
+
+impl PartitionStream for Table {
+    fn schema(&self) -> &SchemaRef { &self.schema }
+
+    fn execute(&self, ctx: Arc<TaskContext>) -> SendableRecordBatchStream {
+        let mut stream = RecordBatchReceiverStreamBuilder::new(self.schema.clone(), 1);
+        let out = stream.tx();
+        let scan = self.clone();
+        stream.spawn(async move { scan.read(ctx, out).await.map_err(datafusion::error::DataFusionError::External) });
+        stream.build()
     }
 }
 
@@ -414,14 +434,24 @@ impl datafusion::catalog::TableProvider for Table {
     }
 
     async fn scan(
-        &self, _: &dyn datafusion::catalog::Session, projection: Option<&[usize]>, filters: &[Expr], _: Option<usize>,
+        &self, _: &dyn datafusion::catalog::Session, projection: Option<&[usize]>, filters: &[Expr], limit: Option<usize>,
     ) -> datafusion::error::Result<Arc<dyn datafusion::physical_plan::ExecutionPlan>> {
         let schema = Arc::new(match projection {
             Some(p) => self.schema.project(p)?,
             None => self.schema.as_ref().clone(),
         });
-        let batch = self.read(schema.clone(), filters).await.map_err(datafusion::error::DataFusionError::External)?;
-        Ok(datafusion::datasource::memory::MemorySourceConfig::try_new_exec(&[vec![batch]], schema, None)?)
+        let mut scan = self.clone();
+        scan.schema = schema.clone();
+        for (i, filter) in filters.iter().enumerate() {
+            let (condition, value) = self.predicate(filter, scan.binds.len() + 1).ok_or_else(|| datafusion::error::DataFusionError::Internal("unsupported PostgreSQL scan filter".into()))?;
+            scan.from.push_str(if i == 0 && self.binds.is_empty() { " WHERE " } else { " AND " });
+            scan.from.push_str(&condition);
+            scan.binds.extend(value);
+        }
+        if let Some(n) = limit {
+            scan.from.push_str(&format!(" LIMIT {n}"));
+        }
+        Ok(Arc::new(StreamingTableExec::try_new(schema, vec![Arc::new(scan)], None, [], false, limit)?))
     }
 }
 
