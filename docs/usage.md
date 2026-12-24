@@ -1143,11 +1143,24 @@ paid_total:
   reconcile: SELECT r.total, f.total AS expected FROM revenue r CROSS JOIN finance f
 ```
 
-Each query must return exactly one row. An assertion requires one true boolean.
+Each scalar check must return exactly one row. An assertion requires one true boolean.
 Reconciliation requires two equal, non-null integers or decimals of the same
 type, including precision and scale. Use integer minor units or cast both sides
-explicitly to a common exact type. For grouped results, use a boolean assertion
-that also checks for missing and extra groups. Run against stable inputs because
+explicitly to a common exact type. For grouped results supply two separate queries.
+
+```yaml
+daily:
+  purpose: review
+  actual: SELECT day, currency, sum(cents) FROM sales GROUP BY day, currency
+  reference: SELECT day, currency, total_cents FROM finance_daily
+```
+
+The last column is the exact measure. All earlier columns form the key in
+order. Use matching types. Both queries must return at least one row, with
+unique keys, no nulls and identical totals for the same set of keys. Row
+order is irrelevant. Keep results small enough to fit in memory.
+
+Run against stable inputs because
 checks do not share a transaction. The command prints check names and outcomes
 and exits nonzero on any failure or error. It supplies no identifier justification.
 A passing suite does not automatically publish or block reads.

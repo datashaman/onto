@@ -56,6 +56,20 @@ with tempfile.TemporaryDirectory() as tmp:
                 "SELECT 1", "SELECT cents, cents FROM orders", "SELECT missing FROM finance"]:
         checks.write_text(f'bad: {{purpose: review, reconcile: "{sql}"}}')
         run("test", "metrics", ok=False)
+    actual = "SELECT id, 'USD', total FROM revenue UNION ALL SELECT 2, 'USD', 500"
+    reference = "SELECT 2, 'USD', 500 UNION ALL SELECT id, 'USD', total FROM finance"
+    def compare(left, right, ok=False):
+        checks.write_text(f"daily:\n  purpose: review\n  actual: {left}\n  reference: {right}\n")
+        assert ("daily pass" if ok else "daily fail") in run("test", "metrics", ok=ok)
+    compare(actual, reference, True)
+    for bad in [reference.split(" UNION")[0], reference + " UNION ALL SELECT 3, 'USD', 1",
+                reference + " UNION ALL SELECT 2, 'USD', 500", reference.replace("500", "501"),
+                reference.replace("USD", "EUR"), reference.replace("500", "NULL")]:
+        compare(actual, bad)
+        compare(bad, actual)
+    for bad in ["SELECT 1", "SELECT 1, 2 WHERE false", "SELECT NULL, 1", "SELECT 1, CAST(2.5 AS DOUBLE)",
+                "SELECT 1, 2 UNION ALL SELECT 1, 2"]:
+        compare(bad, bad)
     checks.write_text(suite + suite)
     run("test", "metrics", ok=False)
 
