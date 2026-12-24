@@ -283,8 +283,7 @@ use memory proportional to the input and share the query memory limit.
 Checks use upstream values before corrections. Local Explorer and MCP
 `describe` show only the verdict and check time when all involved rows,
 keys and fields are readable without justification or corrections.
-Refresh status to reload the saved result. Checks never block reads or
-edits. In assisted Author, select the object's quality context explicitly
+Refresh status to reload the saved result. Checks are advisory by default. In assisted Author, select the object's quality context explicitly
 to share checks and assertions with the model.
 
 Protect `.onto/status.json` and, for category checks, `.onto/quality.key`.
@@ -1140,3 +1139,26 @@ that also checks for missing and extra groups. Run against stable inputs because
 checks do not share a transaction. The command prints check names and outcomes
 and exits nonzero on any failure or error. It supplies no identifier justification.
 A passing suite does not automatically publish or block reads.
+
+
+## Gate dashboard reads on source quality
+
+In a local project, add a nonempty list of source objects with quality checks
+to a purpose in `ontology.yaml`. Include every upstream source you depend on.
+
+```yaml
+purposes:
+  dashboard: {reads: [revenue.*], require_quality: [orders]}
+```
+
+Run `onto status --refresh --check` after changing the project or inputs and
+schedule refreshes within each source's `check_every`. Every new query or get
+for this purpose requires a current pass on all listed sources. Warnings,
+missing baselines, missing or expired evidence and corrections to checked
+fields block the entire purpose. Historical replay cannot use live evidence.
+Keep a separate review purpose for diagnosis. A blocked read reveals that a
+gate did not pass, even when the source itself is hidden.
+
+This checks saved observations, so changes between refreshes can go undetected.
+It does not run metric tests, revoke displayed results, gate edits or restrict
+operator commands. Shared projects do not collect local quality observations.

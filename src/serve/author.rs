@@ -70,7 +70,7 @@ impl Editor {
             obj.sql.as_ref() == previous.and_then(|o| o.sql.as_ref()) && (previous.is_some() || obj.tenant_key.is_none())
         }) && old.purposes.keys().all(|p| candidate.purposes.contains_key(p))
             && candidate.purposes.iter().all(|(p, purpose)| {
-                old.purposes.get(p).map_or_else(|| purpose.filters.is_empty(), |a| purpose.filters == a.filters)
+                old.purposes.get(p).map_or_else(|| purpose.filters.is_empty() && purpose.require_quality.is_none(), |a| purpose.filters == a.filters && purpose.require_quality == a.require_quality)
             })
     }
 

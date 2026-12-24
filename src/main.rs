@@ -218,6 +218,8 @@ struct Property {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Purpose {
+    #[serde(default, deserialize_with = "security::required_if_present")]
+    require_quality: Option<Vec<String>>,
     #[serde(default)]
     filters: BTreeMap<String, BTreeMap<String,String>>,
     reads: Vec<String>,
@@ -656,6 +658,9 @@ async fn session(o: &Ontology, pool: &Store, user: &str, purpose: &str, justific
 }
 
 async fn session_for(o: &Ontology, pool: &Store, user: &str, purpose: &str, justification: &str, fresh: Option<&materialize::Range>) -> Result<Session> {
+    if let Some(required) = o.purposes.get(purpose).and_then(|p| p.require_quality.as_ref()) {
+        status::gate(o, pool, required).await.map_err(|_| "quality gate unavailable or not passing")?;
+    }
     let mut s = Session { ctx: new_ctx(), views: Vec::new(), derived: BTreeMap::new(), identifiers: Vec::new() };
     s.ctx.add_optimizer_rule(Arc::new(identifiers::Untrack));
     let register = |s: &mut Session, obj: &str, df: DataFrame| -> Result<()> {
