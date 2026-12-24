@@ -87,9 +87,19 @@ pub fn start(deadline: tokio::time::Instant) {
     BUDGET.with(|b| b.deadline.set(Some(deadline)));
 }
 
+pub fn deadline() -> Option<tokio::time::Instant> {
+    BUDGET.try_with(|b| b.deadline.get()).ok().flatten()
+}
+
 pub async fn statement_timeout(conn: &mut sqlx::PgConnection) -> Result<()> {
-    if let Ok(Some(end)) = BUDGET.try_with(|b| b.deadline.get()) {
-        let ms = end.saturating_duration_since(tokio::time::Instant::now()).as_millis().max(1);
+    statement_timeout_at(conn, deadline()).await
+}
+
+pub async fn statement_timeout_at(conn: &mut sqlx::PgConnection, deadline: Option<tokio::time::Instant>) -> Result<()> {
+    if let Some(end) = deadline {
+        // Rounding down can surface a database error before the request deadline.
+        let remaining = end.saturating_duration_since(tokio::time::Instant::now());
+        let ms = remaining.as_nanos().div_ceil(1_000_000).max(1);
         sqlx::query("SELECT set_config('statement_timeout', $1, true)").bind(ms.to_string()).execute(conn).await?;
     }
     Ok(())
@@ -156,7 +166,7 @@ pub async fn collect(df: DataFrame, final_rows: bool) -> Result<Vec<RecordBatch>
     let mut stream = df.execute_stream().await.map_err(unwrap)?;
     let mut batches = Vec::new();
     let mut count = 0;
-    while let Some(batch) = stream.try_next().await? {
+    while let Some(batch) = stream.try_next().await.map_err(unwrap)? {
         count += batch.num_rows();
         if final_rows && count > limit {
             mark("result_rows");
