@@ -33,6 +33,7 @@ object_store = { version = "0.14", features = ["aws"] }
 futures = "0.3"
 async-trait = "0.1"
 csv = "1"
+unicode-width = "0.2"
 zip = { version = "6", default-features = false, features = ["deflate-flate2"] }
 roxmltree = "0.21"
 tempfile = "3"

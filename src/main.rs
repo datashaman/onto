@@ -37,6 +37,7 @@ use temporal::{append_edit,cross};
 #[cfg(test)]
 use storage::connect;
 
+mod output;
 mod diff;
 mod doctor;
 mod discover;
@@ -794,12 +795,20 @@ fn audit(user: &str, purpose: &str, justification: &str, field: &str) -> Result<
     Ok(())
 }
 
+#[cfg(test)]
 async fn query(o: &Ontology, pool: &Store, user: &str, purpose: &str, justification: &str, sql: &str) -> Result<Vec<RecordBatch>> {
     query_for(o, pool, user, purpose, justification, sql, None).await
 }
 
 async fn query_for(o: &Ontology, pool: &Store, user: &str, purpose: &str, justification: &str, sql: &str, fresh: Option<&materialize::Range>) -> Result<Vec<RecordBatch>> {
     let justification = justification.trim();
+    let (s, df, inputs) = plan_query(o, pool, user, purpose, justification, sql, fresh).await?;
+    let out = serve::limits::collect(df, true).await?;
+    report_reads(pool, &s, user, purpose, justification, "query", &inputs).await?;
+    Ok(out)
+}
+
+async fn plan_query(o: &Ontology, pool: &Store, user: &str, purpose: &str, justification: &str, sql: &str, fresh: Option<&materialize::Range>) -> Result<(Session, DataFrame, Vec<String>)> {
     let s = session_for(o, pool, user, purpose, justification, fresh).await?;
     if o.security.is_some() || serve::limits::active() {
         use datafusion::sql::{parser::Statement, sqlparser::ast::Statement as Sql};
@@ -812,9 +821,7 @@ async fn query_for(o: &Ontology, pool: &Store, user: &str, purpose: &str, justif
     let df = s.ctx.sql_with_options(sql, read_only()).await?;
     let inputs = lineage::tables(df.logical_plan(), &s.views);
     if fresh.is_some() && inputs.is_empty() { return Err("summary reference required".into()); }
-    let out = serve::limits::collect(df, true).await?;
-    report_reads(pool, &s, user, purpose, justification, "query", &inputs).await?;
-    Ok(out)
+    Ok((s, df, inputs))
 }
 
 /// Lineage for a completed read. Derived objects are built inside the read, so their build steps
@@ -1138,10 +1145,8 @@ async fn cli(args: Vec<String>) -> Result<()> {
             println!("{}", serde_json::to_string_pretty(&storage::open().await?.history(object, key).await?)?);
         }
         ["policies"] => print!("{}", cedar_policies(&o)),
-        ["query", purpose, sql] | ["query", purpose, sql, _] => {
-            let justification = args.get(3).map_or("", String::as_str);
-            let out = query(&o, &storage::open().await?, &user, purpose, justification, sql).await?;
-            println!("{}", pretty_format_batches(&out)?);
+        ["query", purpose, sql, ref rest @ ..] => {
+            output::query(&o, &storage::open().await?, &user, purpose, sql, rest).await?;
         }
         ["get", purpose, object, key] | ["get", purpose, object, key, _] => {
             let justification = args.get(4).map_or("", String::as_str);

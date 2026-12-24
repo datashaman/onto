@@ -76,7 +76,7 @@ onto changes <purpose> <Object> <key> --from <version> --to <version> [--impact]
 onto events [--after <cursor>] [--follow]              # private operator feed
 onto history <Object> <key>
 onto policies                                          # print the generated Cedar policies
-onto query <purpose> <sql> [justification] [--at <version>]
+onto query <purpose> <sql> [justification] [--format table|csv|ndjson] [--at <version>]
 onto get <purpose> <Object> <key> [justification] [--at <version>]
 onto act <purpose> <Action> <key> <params-json> <reason>
 onto mcp <purpose>                                     # MCP server over stdio
@@ -87,6 +87,24 @@ onto approvals <show|approve|reject|reconcile|cancel> <approval-id>
 onto history <dataset> <tenant> <Object> <key>         # shared operator history
 onto audit <dataset> <tenant> <request-id-or-receipt-or-approval-id>  # shared operator decisions
 ```
+
+### Query output
+
+The default table aligns columns across the whole result. Onto stages the
+rows in memory up to 1 MiB and then uses a temporary file. Allow enough
+temporary disk space for large tables.
+
+```sh
+onto query local 'SELECT id, name FROM customer' --format csv > customers.csv
+onto query local 'SELECT id, name FROM customer' --format ndjson > customers.ndjson
+```
+
+CSV includes one header and writes nulls as empty fields. NDJSON writes one
+JSON object per line with explicit nulls. Both formats stream to stdout unless
+the session has access to identifier fields. In that case Onto stages the
+export until the query and required audit writes succeed. A direct stream
+can contain partial results if a later batch fails. Check the exit status
+before using an export. Put `--format` before `--at` for snapshot queries.
 
 See [recorded versions](usage.md#recorded-versions) for capture requirements, coverage gaps and backups.
 
