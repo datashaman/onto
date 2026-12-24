@@ -724,7 +724,7 @@ purposes:
     shutil.copy(ROOT / "deploy/ontology.yaml", project / "ontology.yaml")
     assert "shared" in cli("serve", "--local", fail=True)
     shutil.rmtree(project)
-    shutil.copytree(ROOT / "examples/listings", project, ignore=shutil.ignore_patterns(".onto", "audit.log"))
+    shutil.copytree(ROOT / "examples/listings", project, ignore=shutil.ignore_patterns(".onto"))
     assert "listing-maintenance" in cli("serve", "--local", fail=True)
     with serve(binary, project, "listing-maintenance", ONTO_MAX_IN_FLIGHT="1") as (url, token, output, proc):
         sid = request()
@@ -755,7 +755,7 @@ purposes:
         sid = request()
         assert "+40700000001" not in str(call("get", object="Agent", key="100"))
         assert "+40700000001" in str(call("get", object="Agent", key="100", justification="contact"))
-        assert "contact" in (project / "audit.log").read_text()
+        assert "contact" in cli("audit")
     print("Local starter, HTTP security, limits and edits passed")
 
 
@@ -862,11 +862,15 @@ def query_output(binary, project):
     config = project / "ontology.yaml"
     config.write_text(config.read_text().replace("Agent.name]", "Agent.name, Agent.phone]"))
     args = ["query", "local", "SELECT phone FROM agent", "review", "--format", "csv"]
-    (project / "audit.log").mkdir()
-    run(*args, fail=True)
-    (project / "audit.log").rmdir()
+    # Identifier output waits for its audit entry: a failed audit write shows nothing.
+    with closing(sqlite3.connect(project / ".onto/edits.sqlite")) as db:
+        db.execute("CREATE TRIGGER fail BEFORE INSERT ON audit BEGIN SELECT RAISE(ABORT, 'test'); END")
+        db.commit()
+        run(*args, fail=True)
+        db.execute("DROP TRIGGER fail")
+        db.commit()
     assert "private-555" in run(*args)
-    assert "Agent.phone" in (project / "audit.log").read_text()
+    assert "Agent.phone" in run("audit")
 
 
 if __name__ == "__main__":

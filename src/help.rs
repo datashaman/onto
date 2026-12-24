@@ -212,8 +212,8 @@ const COMMANDS: &[Command] = &[
     Command {
         group: "Connect and operate",
         name: "audit",
-        summary: "Inspect a shared decision or receipt.",
-        forms: &["<dataset> <tenant> <request-id-or-receipt-or-approval-id>"],
+        summary: "Inspect local identifier reads, or a shared decision or receipt.",
+        forms: &["", "<dataset> <tenant> <request-id-or-receipt-or-approval-id>"],
         example: "sales north request-1",
     },
     Command {

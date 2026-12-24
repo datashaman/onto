@@ -1,7 +1,7 @@
 use super::*;
 use std::{collections::HashSet, path::Path};
 
-const IGNORED: &str = ".onto/\naudit.log\n";
+const IGNORED: &str = ".onto/\n";
 
 pub fn csv_batch(path: &str) -> Result<RecordBatch> {
     // csv tolerates unclosed quotes, which can silently merge multiple records.

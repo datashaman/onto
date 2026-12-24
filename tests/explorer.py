@@ -109,7 +109,7 @@ actions: {}
     config.write_text(config.read_text().replace("id: {}", "id: {tags: [identifier]}").replace("items:", "protected:"))
     check(project, "protected")
     listings = project / "listings"
-    shutil.copytree(ROOT / "examples/listings", listings, ignore=shutil.ignore_patterns(".onto", "audit.log"))
+    shutil.copytree(ROOT / "examples/listings", listings, ignore=shutil.ignore_patterns(".onto"))
     check(listings, "listing-maintenance")
     subprocess.run([binary, "snapshot", "create"], cwd=listings, env=env, check=True)
     subprocess.run([binary, "act", "listing-maintenance", "CorrectPrice", "1", '{"price":125000}', "impact"],
@@ -117,4 +117,5 @@ actions: {}
     check(listings, "listing-maintenance", "impact")
     check(listings, "listing-maintenance", "impact-limit", ONTO_MAX_RESULT_ROWS="1")
     check(listings, "agent-outreach")
-    assert (listings / "audit.log").read_text().count("contact") == 1
+    audit = subprocess.run([binary, "audit"], cwd=listings, env=env, capture_output=True, text=True, check=True).stdout
+    assert [e["justification"] for e in json.loads(audit)].count("contact") == 1

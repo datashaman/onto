@@ -111,7 +111,7 @@ def discovery():
     assert "Customer=<column>" in run("init", "data", fail=True)
     assert not Path("ontology.yaml").exists()
     assert "secret" not in run("init", "data", "Customer=id")
-    assert {".onto/", "audit.log"} <= set(Path(".gitignore").read_text().splitlines())
+    assert ".onto/" in Path(".gitignore").read_text().splitlines()
     config = Path("ontology.yaml")
     original = config.read_text()
     assert "identifier" in original and "secret" not in original
@@ -234,7 +234,7 @@ def correction(**settings):
     before = hashes()
     for purpose in ("listing-maintenance", "agent-outreach"):
         mcp(purpose, **settings)
-    assert len(Path("audit.log").read_text().splitlines()) == 1
+    assert len(json.loads(run("audit", **settings))) == 1
     assert "FAIL" not in run("doctor", "--connect", **settings)
     act = ("act", "listing-maintenance", "CorrectPrice", "1")
     assert "price > 0" in run(*act, '{"price":-1}', "invalid", fail=True, **settings)
@@ -517,7 +517,7 @@ def spreadsheets(**store):
     config.write_text(restricted.replace("customers.name]", "customers.name, customers.email]"))
     assert "email" not in cli("get", "local", "customers", "007")
     assert "ana@example.test" in cli("get", "local", "customers", "007", "verify contact")
-    assert "verify contact" in Path("audit.log").read_text()
+    assert "verify contact" in cli("audit")
     config.write_text(restricted)
     baseline = cli("snapshot", "create").strip()
     cli("act", "local", "Correct", "001", '{"amount":125}', "verified")
@@ -562,7 +562,7 @@ def spreadsheets(**store):
 
 
 def temporal():
-    shutil.copytree(LISTINGS, ".", dirs_exist_ok=True, ignore=shutil.ignore_patterns(".onto", "audit.log"))
+    shutil.copytree(LISTINGS, ".", dirs_exist_ok=True, ignore=shutil.ignore_patterns(".onto"))
     def edit(price):
         return run("act", "listing-maintenance", "CorrectPrice", "1", json.dumps({"price":price}), "verified")
 
@@ -578,7 +578,7 @@ def temporal():
     assert changes["10"]["total_price"] == {"before":"331000","after":"335000"}
     assert "phone" not in run("get","owner","Listing","1","--at",a)
     assert "phone" in run("get","owner","Listing","1","reason","--at",a)
-    assert "reason" in Path("audit.log").read_text()
+    assert "reason" in run("audit")
     with sqlite3.connect(".onto/edits.sqlite") as db:
         db.execute("CREATE TRIGGER fail BEFORE INSERT ON onto_versions BEGIN SELECT RAISE(ABORT,'test'); END;")
         run("act","listing-maintenance","CorrectPrice","1",'{"price":122000}',"rollback",fail=True)

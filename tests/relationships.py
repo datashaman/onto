@@ -87,7 +87,7 @@ def walkthrough():
     assert not any(s in report for s in ("shop.db", "Ana", "Review suggestions"))
     assert "buyers" not in scan("support")
     config.write_text(opening.replace("buyer_id: {type: text}", "buyer_id: {type: text, tags: [identifier]}"))
-    assert "buyer_id" not in scan("local") and not Path("audit.log").exists()
+    assert "buyer_id" not in scan("local") and run("audit") == "[]\n"
     config.write_text(opening.replace("buyers.id, ", "").replace("shop.db", "unavailable.db"))
     assert "buyers" not in scan("local")
     config.write_text(opening.replace("shop.db", "unavailable.db"))

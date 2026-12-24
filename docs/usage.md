@@ -567,7 +567,7 @@ exit nonzero. `onto history <Object> <key>` prints edits in order. Keep history 
 explanations with the operator because they can reveal restricted information.
 
 SQLite defaults to `.onto/edits.sqlite` in the ontology directory. Keep `.onto/`
-and `audit.log` out of version control. Init adds both to `.gitignore`. The file owner can modify local state.
+out of version control. Init adds it to `.gitignore`. The file owner can modify local state.
 Set `DATABASE_URL` to use PostgreSQL. A connection failure stops the command.
 Switching backends does not migrate existing edits.
 
