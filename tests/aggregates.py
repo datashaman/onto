@@ -55,6 +55,8 @@ def test():
     )
     policy = h.config.read_text()
     for invalid in [
+        policy.replace("grain: [day, venture_id,", "grain: [day,"),
+        policy.replace("field: day,", "field: client_type,"),
         policy.replace("reporting.daily_input", "reporting.daily_input;DROP"),
         policy.replace("dimensions: [venture_id", "dimensions: [day"),
         policy.replace(

@@ -1162,3 +1162,32 @@ gate did not pass, even when the source itself is hidden.
 This checks saved observations, so changes between refreshes can go undetected.
 It does not run metric tests, revoke displayed results, gate edits or restrict
 operator commands. Shared projects do not collect local quality observations.
+
+## Define a metric
+
+Add `metrics` to an object in `ontology.yaml`. Each key names an existing
+output property. For example, a daily revenue view could declare the following.
+
+```yaml
+metrics:
+  paid_cents:
+    owner: Finance
+    unit: USD cents
+    inclusion: Orders paid during the day, excluding refunds
+    rollup: sum
+    grain: [day, region]
+    time: {kind: window, field: day, period: day, timezone: UTC}
+```
+
+Grain lists the fields that together identify one result row. Use `grain: []`
+for a single total and `time: {kind: all_time}` for an unbounded measure.
+A window's field must belong to the grain. Materialized metrics must match
+the publication date and all configured dimensions within a tenant.
+Use `sum`, `min`, `max` or `none` for combining rows. For example, use
+`none` for a ratio that needs recalculation from its numerator and denominator.
+
+The source or derived SQL implements the calculation. Onto validates references
+and requires nonempty labels. It does not interpret the timezone, period or
+inclusion text. Review changes with `onto diff` and test against independent
+totals. Keep owner and inclusion text suitable for readers of the metric.
+Edit definitions in YAML. See the [dashboard example](../examples/aggregates/ontology.yaml).

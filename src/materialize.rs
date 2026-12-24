@@ -10,7 +10,7 @@ pub struct Rule {
     input: String,
     pub date: String,
     incremental: Option<Tracking>,
-    dimensions: Vec<String>,
+    pub dimensions: Vec<String>,
     #[serde(deserialize_with = "status::duration")]
     max_age: chrono::TimeDelta,
     #[serde(skip)]
