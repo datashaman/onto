@@ -309,6 +309,46 @@ def probe(path, expected):
     assert response.status == expected and response.read() == b"" and response.getheader("Cache-Control") == "no-store"
 
 
+def project_reload(doctor):
+    current = Path("current")
+    for name in ("first", "second"):
+        root = Path(name)
+        root.mkdir()
+        (root / "ontology.yaml").write_text(yaml.replace("customers.csv", f"{name}.csv"))
+        (root / f"{name}.csv").write_text(Path("customers.csv").read_text().replace("Ana", name))
+
+    def select(name):
+        Path("next").symlink_to(name)
+        Path("next").replace(current)
+
+    def read_name(sid):
+        return json.loads(call("alice", sid, "get", object="Customer", key="7"))["name"]
+
+    select("first")
+    env["ONTO_DIR"] = "current"
+    try:
+        start()
+        sid = request("alice")
+        assert read_name(sid) == "first"
+        assert "PASS candidate plan" in doctor(0, 0, "--preflight", ONTO_DIR="second")
+        select("second")
+        assert read_name(sid) == "first"
+        process.send_signal(signal.SIGHUP)
+        wait_for("policy activated")
+        assert read_name(request("alice")) == "second"
+        select("missing")
+        process.send_signal(signal.SIGHUP)
+        wait_for("service blocked")
+        probe("/readyz", 503)
+        select("first")
+        process.send_signal(signal.SIGHUP)
+        wait_for("policy activated")
+        assert read_name(request("alice")) == "first"
+    finally:
+        del env["ONTO_DIR"]
+        stop()
+
+
 def reload_policy(content, success=True):
     config.write_text(content)
     process.send_signal(signal.SIGHUP)
@@ -1641,6 +1681,8 @@ if __name__ == "__main__":
         finally:
             stop()
         env = tcp
+        if not upgrade:
+            project_reload(doctor)
         budgets()
         try:
             start()

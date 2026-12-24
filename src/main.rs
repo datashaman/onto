@@ -1092,6 +1092,7 @@ async fn cli(args: Vec<String>) -> Result<()> {
         ["inspect", dataset, tenant, "--output", path] => return inspect::run(dataset, tenant, path).await,
         _ => (),
     }
+    if argv == ["serve"] { return serve::run(serve::Mode::Shared).await; }
     // MCP clients launch servers from arbitrary directories; ONTO_DIR points at the ontology.
     let author = argv.first() == Some(&"author");
     if let Some(dir) = std::env::var_os("ONTO_DIR") && let Err(e) = std::env::set_current_dir(dir) {
@@ -1137,7 +1138,6 @@ async fn cli(args: Vec<String>) -> Result<()> {
         return discover::init(dir, keys, None).await;
     }
     match argv[..] {
-        ["serve"] => return serve::run(serve::Mode::Shared).await,
         ["serve", "--local"] => return serve::run(serve::Mode::Local(None)).await,
         ["serve", "--local", purpose] => return serve::run(serve::Mode::Local(Some(purpose))).await,
         _ => (),

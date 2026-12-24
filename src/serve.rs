@@ -191,7 +191,12 @@ pub async fn candidate_plan(o: &Ontology) -> std::result::Result<(), String> {
 }
 
 impl Shared {
-    async fn load_revision() -> std::result::Result<Self, String> {
+    async fn load_revision(project: Option<std::path::PathBuf>) -> std::result::Result<Self, String> {
+        // Called only on startup or after draining. Pin policy and relative reads
+        // to one directory even if the operator replaces the link before HUP.
+        if let Some(dir) = project {
+            std::env::set_current_dir(dir).map_err(|_| "cannot open ONTO_DIR")?;
+        }
         let config = std::fs::read_to_string("ontology.yaml").map_err(|_| "cannot read ontology.yaml")?;
         let o = load(&config).map_err(|_| "check ontology.yaml syntax, policies and references")?;
         o.security.as_ref().ok_or("serve requires security")?;
@@ -744,6 +749,7 @@ async fn start(mode: Mode<'_>, open: bool) -> Result<()> {
     if !matches!(mode, Mode::Author(Some(_))) {
         limits::init(&limits)?;
     }
+    let mut project = None;
     let (backend, listener) = match mode {
         Mode::Local(_) | Mode::Assist(_) | Mode::Author(_) | Mode::Preview(_) => {
             let (service, listener) = local::Local::open(&mode, address("127.0.0.1:0")?).await?;
@@ -759,7 +765,9 @@ async fn start(mode: Mode<'_>, open: bool) -> Result<()> {
             (Backend::Local(service), listener)
         }
         Mode::Shared => {
-            let service = Shared::load_revision().await.map_err(|_|
+            // Preserve the link, including when ONTO_DIR is relative to the launch directory.
+            project = std::env::var_os("ONTO_DIR").map(std::path::absolute).transpose()?;
+            let service = Shared::load_revision(project.clone()).await.map_err(|_|
                 "shared service configuration, credentials or schema unavailable. For local projects use onto serve --local <purpose>")?;
             (Backend::Shared(service), TcpListener::bind(listen_address()?).await?)
         }
@@ -786,7 +794,7 @@ async fn start(mode: Mode<'_>, open: bool) -> Result<()> {
             }
             if reloading && !draining {
                 reloading = false;
-                reloads.spawn(Shared::load_revision());
+                reloads.spawn(Shared::load_revision(project.clone()));
             }
         }
         tokio::select! {
