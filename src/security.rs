@@ -156,10 +156,9 @@ impl Scope {
 
     pub(crate) async fn edits(&self, conn: &mut PgConnection, name: &str, key: Option<&str>) -> Result<Edits> {
         let mut rows = sqlx::query_as::<_, (String, String, String)>(
-            "SELECT DISTINCT ON (e.key,f.key) e.key,f.key,f.value #>> '{}'
-            FROM onto_edits e CROSS JOIN LATERAL jsonb_each(e.after) f
-            WHERE dataset=$1 AND tenant=$2 AND object=$3 AND ($4::text IS NULL OR e.key=$4)
-            ORDER BY e.key,f.key,e.id DESC",
+            "SELECT key,field,value #>> '{}' FROM onto_current_edits
+            WHERE dataset=$1 AND tenant=$2 AND object=$3 AND ($4::text IS NULL OR key=$4)
+            ORDER BY key,field",
         )
         .bind(&self.dataset)
         .bind(&self.identity.tenant)
@@ -312,6 +311,7 @@ pub async fn database(config: &str, revision: &str) -> Result<(PgPool, String)> 
     )
     .execute(&mut *tx)
     .await?;
+    storage::project_edits(&mut tx, true).await?;
     let generation = approvals::activate(&mut tx, config, revision).await?;
     tx.commit().await?;
     Ok((db, generation))

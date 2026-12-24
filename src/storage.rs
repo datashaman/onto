@@ -45,6 +45,39 @@ CREATE OR REPLACE TRIGGER audit_append_only BEFORE UPDATE OR DELETE OR TRUNCATE 
     FOR EACH STATEMENT EXECUTE FUNCTION edits_append_only();
 "#;
 
+// Called under the edit table's schema lock. Backfill and trigger installation commit together.
+pub async fn project_edits(conn: &mut sqlx::PgConnection, shared: bool) -> Result<()> {
+    let (log, table, scope, new_scope) = if shared {
+        ("onto_edits", "onto_current_edits", "dataset,tenant,", "NEW.dataset,NEW.tenant,")
+    } else {
+        ("edits", "current_edits", "", "")
+    };
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(r#"
+        DO $$ BEGIN
+            IF to_regclass('{table}') IS NULL THEN
+                CREATE TABLE {table} AS
+                    SELECT DISTINCT ON ({scope}e.object,e.key,f.key)
+                        {scope}e.object,e.key,f.key AS field,f.value,e.id AS edit_id
+                    FROM {log} e CROSS JOIN LATERAL jsonb_each(e.after) f
+                    ORDER BY {scope}e.object,e.key,f.key,e.id DESC;
+                ALTER TABLE {table} ADD PRIMARY KEY ({scope}object,key,field);
+            END IF;
+        END $$;
+        CREATE OR REPLACE FUNCTION update_{table}() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN
+            INSERT INTO {table} ({scope}object,key,field,value,edit_id)
+            SELECT {new_scope}NEW.object,NEW.key,f.key,f.value,NEW.id FROM jsonb_each(NEW.after) f
+            ON CONFLICT ({scope}object,key,field) DO UPDATE
+                SET value=excluded.value, edit_id=excluded.edit_id
+                WHERE excluded.edit_id > {table}.edit_id;
+            RETURN NEW;
+        END $$;
+        CREATE OR REPLACE TRIGGER update_{table} AFTER INSERT ON {log}
+            FOR EACH ROW EXECUTE FUNCTION update_{table}();
+    "#))).execute(conn).await?;
+    Ok(())
+}
+
 pub async fn connect(url: &str) -> Result<Store> {
     let pool = PgPool::connect(url).await?;
     #[cfg(test)]
@@ -54,6 +87,7 @@ pub async fn connect(url: &str) -> Result<Store> {
     }
     let mut tx = pool.begin().await?;
     sqlx::raw_sql(SCHEMA).execute(&mut *tx).await?;
+    project_edits(&mut tx, false).await?;
     sqlx::raw_sql(temporal::SCHEMA).execute(&mut *tx).await?;
     sqlx::raw_sql(
         "CREATE OR REPLACE TRIGGER identities_append_only BEFORE UPDATE OR DELETE OR TRUNCATE ON onto_identity_log
@@ -132,6 +166,23 @@ pub async fn local(path: &Path) -> Result<Store> {
         CREATE TRIGGER IF NOT EXISTS versions_no_update BEFORE UPDATE ON onto_versions BEGIN SELECT RAISE(ABORT, 'versions are append-only'); END;
         CREATE TRIGGER IF NOT EXISTS versions_no_delete BEFORE DELETE ON onto_versions BEGIN SELECT RAISE(ABORT, 'versions are append-only'); END;")
         .execute(&pool).await?;
+    // Keep pointers to whole edits so SQLite never converts large JSON integers to floats.
+    if !sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='current_edits')")
+        .fetch_one(&pool).await? {
+        let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+        sqlx::raw_sql("
+            CREATE TABLE IF NOT EXISTS current_edits(
+                object TEXT NOT NULL, key TEXT NOT NULL, field TEXT NOT NULL, edit_id INTEGER NOT NULL,
+                PRIMARY KEY(object,key,field)
+            ) WITHOUT ROWID;
+            INSERT OR IGNORE INTO current_edits
+                SELECT e.object,e.key,f.key,max(e.id) FROM edits e, json_each(e.after) f GROUP BY e.object,e.key,f.key;
+            CREATE TRIGGER IF NOT EXISTS project_edit AFTER INSERT ON edits BEGIN
+                INSERT INTO current_edits SELECT NEW.object,NEW.key,f.key,NEW.id FROM json_each(NEW.after) f WHERE true
+                ON CONFLICT(object,key,field) DO UPDATE SET edit_id=max(edit_id,excluded.edit_id);
+            END;").execute(&mut *tx).await?;
+        tx.commit().await?;
+    }
     Ok(Store::Local(pool))
 }
 
@@ -216,6 +267,11 @@ impl Store {
         let mut rows = match store {
             Self::Replay(..) => unreachable!(),
             Self::Shared(scope) => scope.latest(name).await?,
+            Self::Postgres(pool) if !matches!(self, Self::Replay(..)) => {
+                sqlx::query_as(r#"SELECT key, field, value #>> '{}' FROM current_edits
+                    WHERE object=$1 AND value <> '{"release":true}'::jsonb ORDER BY key,field"#)
+                    .bind(name).fetch_all(pool).await?
+            }
             Self::Postgres(pool) => {
                 sqlx::query_as(
                     "SELECT key, field, value #>> '{}' FROM (
@@ -231,12 +287,14 @@ impl Store {
             }
             Self::Local(pool) => {
                 // SQLite JSON extraction coerces large integers to floating point.
-                let rows: Vec<(String, Json<Map<String, Value>>)> =
+                let rows: Vec<(String, Json<Map<String, Value>>)> = if matches!(self, Self::Replay(..)) {
                     sqlx::query_as("SELECT key, after FROM edits WHERE object = $1 AND id <= $2 ORDER BY id")
-                        .bind(name)
-                        .bind(cut)
-                        .fetch_all(pool)
-                        .await?;
+                        .bind(name).bind(cut).fetch_all(pool).await?
+                } else {
+                    sqlx::query_as("SELECT key, after FROM edits WHERE id IN
+                        (SELECT edit_id FROM current_edits WHERE object=$1) ORDER BY id")
+                        .bind(name).fetch_all(pool).await?
+                };
                 let mut latest = BTreeMap::new();
                 for (key, Json(fields)) in rows {
                     for (field, value) in fields {
@@ -313,4 +371,29 @@ impl Store {
         temporal::merge_history(self, object, key, &mut history).await?;
         Ok(history)
     }
+}
+
+#[tokio::test]
+async fn projection_backfills_and_replays_partial_edits() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("edits.sqlite");
+    let Store::Local(pool) = local(&path).await? else { unreachable!() };
+    sqlx::raw_sql(r#"
+        DROP TRIGGER project_edit;
+        DROP TABLE current_edits;
+        INSERT INTO edits(actor,purpose,reason,action,object,key,before,after) VALUES
+            ('a','p','r','set','item','1','{}','{"a":1,"b":18446744073709551615}'),
+            ('a','p','r','set','item','1','{}','{"a":2}');
+    "#).execute(&pool).await?;
+    pool.close().await;
+    let store = local(&path).await?;
+    let Store::Local(pool) = &store else { unreachable!() };
+    let row = |field: &str, value: &str| ("1".to_owned(), field.to_owned(), value.to_owned());
+    let b = row("b", "18446744073709551615");
+    assert_eq!(store.latest("item").await?, [row("a", "2"), b.clone()]);
+    sqlx::query(r#"INSERT INTO edits(actor,purpose,reason,action,object,key,before,after)
+        VALUES ('a','p','r','set','item','1','{}','{"a":{"release":true}}')"#).execute(pool).await?;
+    assert_eq!(store.latest("item").await?, std::slice::from_ref(&b));
+    assert_eq!(Store::Replay(Box::new(store), 1).latest("item").await?, [row("a", "1"), b]);
+    Ok(())
 }
