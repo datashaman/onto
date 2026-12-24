@@ -986,7 +986,7 @@ Onto streams the columns each scan needs in batches. Simple integer and text
 comparisons and null checks can run in the database. SQLite also rechecks
 filters in DataFusion to preserve storage-class validation. Other filters run
 locally. A limit reaches the database only when DataFusion can safely apply it
-before local processing. Final query results still accumulate in memory.
+before local processing. MCP still buffers the result. The [CLI](reference.md#query-output) supports streaming exports.
 Reads of separate tables may observe different moments. Projects with these
 sources cannot use shared serving or source snapshots. Edit history remains available.
 
@@ -1045,7 +1045,7 @@ null checks. Values are bound as parameters. DataFusion evaluates unsupported
 filters locally, including floating-point and decimal comparisons. Each scan
 streams matching rows in batches within one read-only transaction. Two scans
 of the same table can see different snapshots. Plain `EXPLAIN` plans the scan
-without fetching rows. Final query results still accumulate in memory. Integers, booleans, floating-point values, dates
+without fetching rows. MCP still buffers the result. The [CLI](reference.md#query-output) supports streaming exports. Integers, booleans, floating-point values, dates
 and fixed decimals up to 38 digits with scale between zero and precision
 retain their types. Other values, including UUIDs and timestamps, use
 PostgreSQL's text representation.

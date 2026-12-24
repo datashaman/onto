@@ -434,10 +434,9 @@ pub async fn cli(o: &Ontology, user: &str, args: &[&str]) -> Result<bool> {
             let out = get(&v.o, &v.store, user, purpose, rest.first().unwrap_or(&""), obj, key).await?;
             println!("{}", serde_json::to_string_pretty(&out)?);
         }
-        ["query", purpose, sql, rest @ .., "--at", cursor] if rest.len() <= 1 => {
+        ["query", purpose, sql, rest @ .., "--at", cursor] => {
             let v = replay(o, &storage::open().await?, cursor).await?;
-            let out = query(&v.o, &v.store, user, purpose, rest.first().unwrap_or(&""), sql).await?;
-            println!("{}", pretty_format_batches(&out)?);
+            output::query(&v.o, &v.store, user, purpose, sql, rest).await?;
         }
         ["get", _, _, _, "--at"] | ["query", _, _, "--at"] => return Err("missing version after --at".into()),
         _ => return Ok(false),

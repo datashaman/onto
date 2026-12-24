@@ -832,7 +832,46 @@ def author(binary, project):
     print("Offline author access, validation and export passed")
 
 
+def query_output(binary, project):
+    import csv
+    import io
+
+    def run(*args, fail=False):
+        p = subprocess.run([binary, *args], cwd=project, env={"PATH": os.environ["PATH"]},
+                           capture_output=True, text=True, timeout=20)
+        assert bool(p.returncode) == fail, p.stderr
+        if fail:
+            assert not p.stdout
+        return p.stdout
+
+    run("init")
+    sql = "SELECT value AS id, 'a,b' AS label FROM generate_series(1, 20000) ORDER BY value"
+    args = ["query", "local", sql]
+    rows = list(csv.reader(io.StringIO(run(*args, "--format", "csv"))))
+    assert rows == [["id", "label"]] + [[str(i), "a,b"] for i in range(1, 20001)]
+    lines = run(*args, "--format", "ndjson").splitlines()
+    assert [json.loads(line) for line in lines] == [{"id": i, "label": "a,b"} for i in range(1, 20001)]
+    table = run(*args)
+    assert table.count("| id") == 1 and "| 1     | a,b   |" in table and "| 20000 | a,b   |" in table
+    bad = "SELECT CAST(CASE WHEN value = 20000 THEN 'bad' ELSE CAST(value AS VARCHAR) END AS INT) FROM generate_series(1,20000)"
+    run("query", "local", bad, fail=True)
+    assert run("query", "local", "SELECT 1 AS id WHERE false", "--format", "csv") == "id\n"
+    run(*args, "--format", "unknown", fail=True)
+    snap = run("snapshot", "create").strip()
+    assert run("query", "local", "SELECT phone FROM agent", "--format", "ndjson", "--at", snap) == '{"phone":null}\n'
+    config = project / "ontology.yaml"
+    config.write_text(config.read_text().replace("Agent.name]", "Agent.name, Agent.phone]"))
+    args = ["query", "local", "SELECT phone FROM agent", "review", "--format", "csv"]
+    (project / "audit.log").mkdir()
+    run(*args, fail=True)
+    (project / "audit.log").rmdir()
+    assert "private-555" in run(*args)
+    assert "Agent.phone" in (project / "audit.log").read_text()
+
+
 if __name__ == "__main__":
+    with tempfile.TemporaryDirectory() as tmp:
+        query_output(Path(sys.argv[1]).resolve(), Path(tmp))
     with tempfile.TemporaryDirectory() as tmp:
         author(Path(sys.argv[1]).resolve(), Path(tmp))
     with tempfile.TemporaryDirectory() as tmp:

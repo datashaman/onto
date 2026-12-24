@@ -98,7 +98,7 @@ const COMMANDS: &[Command] = &[
         group: "Read and change records",
         name: "query",
         summary: "Run read-only SQL.",
-        forms: &["<purpose> <sql> [justification] [--at VERSION]"],
+        forms: &["<purpose> <sql> [justification] [--format table|csv|ndjson] [--at VERSION]"],
         example: "local 'SELECT name FROM Customer LIMIT 10'",
     },
     Command {
