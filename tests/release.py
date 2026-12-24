@@ -234,7 +234,9 @@ def correction(**settings):
     before = hashes()
     for purpose in ("listing-maintenance", "agent-outreach"):
         mcp(purpose, **settings)
-    assert len(json.loads(run("audit", **settings))) == 1
+    # Contract scenarios also run against the previous release, which wrote audit.log.
+    audit = Path("audit.log")
+    assert len(audit.read_text().splitlines() if audit.exists() else json.loads(run("audit", **settings))) == 1
     assert "FAIL" not in run("doctor", "--connect", **settings)
     act = ("act", "listing-maintenance", "CorrectPrice", "1")
     assert "price > 0" in run(*act, '{"price":-1}', "invalid", fail=True, **settings)
