@@ -61,6 +61,9 @@ pub fn validate(o: &Ontology) -> Result<()> {
                         )
                         .into());
                     }
+                    if timezone.parse::<chrono_tz::Tz>().is_err() {
+                        return Err(format!("{name}: expected an IANA metric timezone").into());
+                    }
                     Some(field)
                 }
             };

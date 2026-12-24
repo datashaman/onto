@@ -3525,6 +3525,7 @@ dependencies = [
  "base64 0.22.1",
  "cedar-policy",
  "chrono",
+ "chrono-tz",
  "csv",
  "datafusion",
  "datafusion-functions-json",

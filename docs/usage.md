@@ -1212,7 +1212,8 @@ Use `sum`, `min`, `max` or `none` for combining rows. For example, use
 `none` for a ratio that needs recalculation from its numerator and denominator.
 
 The source or derived SQL implements the calculation. Onto validates references
-and requires nonempty labels. It does not interpret the timezone, period or
+and checks window timezones against the IANA database (for example, UTC or
+Africa/Johannesburg). It does not convert timestamps or interpret period or
 inclusion text. Review changes with `onto diff` and test against independent
 totals. Keep owner and inclusion text suitable for readers of the metric.
 Edit definitions in YAML. See the [dashboard example](../examples/aggregates/ontology.yaml).

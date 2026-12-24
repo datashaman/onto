@@ -109,6 +109,12 @@ with tempfile.TemporaryDirectory() as tmp:
   finance:""")
     config.write_text(defined)
     run("policies")
+    window = defined.replace("grain: []", "grain: [id]").replace(
+        "kind: all_time", "kind: window, field: id, period: day, timezone: Africa/Johannesburg")
+    config.write_text(window)
+    run("policies")
+    config.write_text(window.replace("Africa/Johannesburg", "Mars/Nowhere"))
+    run("policies", ok=False)
     Path("old.yaml").write_text(defined)
     config.write_text(defined.replace("USD cents", "EUR cents"))
     change = run("diff", "--from", "old.yaml", "--check", "--json", ok=False)
