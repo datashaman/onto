@@ -1184,7 +1184,12 @@ fields block the entire purpose. Historical replay cannot use live evidence.
 Keep a separate review purpose for diagnosis. A blocked read reveals that a
 gate did not pass, even when the source itself is hidden.
 
-This checks saved observations, so changes between refreshes can go undetected.
+For local files, gated reads and catalog quality indicators compare file
+metadata for every checked source and linked dependency, including the
+part list for folders. Refresh after upgrading or replacing inputs. Plain
+status still reports the saved observation offline. Remote changes and
+rewrites preserving metadata can go undetected between refreshes. Keep
+inputs stable during queries because these checks do not lock files.
 It does not run metric tests, revoke displayed results, gate edits or restrict
 operator commands. Shared projects do not collect local quality observations.
 

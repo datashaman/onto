@@ -85,7 +85,10 @@ with tempfile.TemporaryDirectory() as tmp:
     assert "12500" in run(*dashboard)
     orders = Path("orders.json")
     original = orders.read_text()
-    orders.write_text(original.replace(":500}", ":-5}"))
+    orders.write_text(original.replace("12500", "-2500"))
+    run(*dashboard, ok=False)
+    run("get", "dashboard", "revenue", "1", ok=False)
+    assert "-2500" in run("query", "review", "SELECT total FROM revenue")
     run("status", "--refresh", "--check", ok=False)
     run(*dashboard, ok=False)
     run("get", "dashboard", "revenue", "1", ok=False)
@@ -97,6 +100,20 @@ with tempfile.TemporaryDirectory() as tmp:
     run(*dashboard, ok=False)
     config.write_text(gated.replace("[orders]", "[finance]"))
     run("policies", ok=False)
+
+    # A new part in a linked source invalidates the parent observation too.
+    Path("parts").mkdir()
+    Path("parts/a").write_text('{"id":1,"total":12500}\n{"id":2,"total":0}\n')
+    linked = gated.replace("source: finance.json", "source: parts/\n    format: json").replace(
+        "    quality:", "    links: {ref: {via: id, to: finance}}\n    quality:").replace(
+        "      rules:", "      rules:\n        linked: {link: ref, exists: true}")
+    config.write_text(linked)
+    run("status", "--refresh", "--check")
+    assert "12500" in run(*dashboard)
+    Path("parts/b").write_text('{"id":3,"total":0}\n')
+    run(*dashboard, ok=False)
+    run("status", "--refresh", "--check")
+    assert "12500" in run(*dashboard)
 
     defined = ontology.replace("  finance:", """    metrics:
       total:
