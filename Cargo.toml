@@ -37,6 +37,7 @@ unicode-width = "0.2"
 zip = { version = "6", default-features = false, features = ["deflate-flate2"] }
 roxmltree = "0.21"
 tempfile = "3"
+percent-encoding = "2"
 datafusion-functions-json = "0.56.0"
 
 # Use keyring's existing backend directly for noninteractive access to unlocked items.

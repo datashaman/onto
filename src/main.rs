@@ -396,10 +396,11 @@ fn allowed(o: &Ontology, store: Option<&Store>, user: &str, action: &str, resour
 }
 
 /// The `key=value` folders in a path relative to a source folder, e.g. `dt=2026-12-20/part0`.
-// shortcut: values are used as written; Hive percent-encodes some characters (`:` as %3A), decode if they show up.
+/// Hive and Spark percent-encode characters such as `:` and `%` in folder names; values are decoded.
 fn partitions(rel: &str) -> Partition {
     let folders = rel.rsplit_once('/').map_or("", |(dirs, _)| dirs);
-    folders.split('/').filter_map(|f| f.split_once('=')).map(|(k, v)| (k.to_string(), v.to_string())).collect()
+    let decode = |s: &str| percent_encoding::percent_decode_str(s).decode_utf8_lossy().into_owned();
+    folders.split('/').filter_map(|f| f.split_once('=')).map(|(k, v)| (decode(k), decode(v))).collect()
 }
 
 /// Every session shares one runtime, so an object store registered while building a source (in a
@@ -416,7 +417,7 @@ fn new_ctx() -> SessionContext {
 
 /// Register an S3 store for an s3:// source's bucket, unless one is already registered (tests use
 /// an in-memory one). Credentials, region and endpoint come from the standard AWS_* variables.
-// shortcut: the check-then-register can race between two first requests; both build the same store, harmless.
+// The check-then-register can race between two first requests; both build the same store, so it is harmless.
 fn ensure_store(ctx: &SessionContext, path: &str) -> Result<()> {
     let Some(rest) = path.strip_prefix("s3://") else { return Ok(()) };
     let bucket = rest.split('/').next().filter(|b| !b.is_empty()).ok_or(format!("{path}: no bucket"))?;
@@ -1453,6 +1454,8 @@ mod tests {
         assert_eq!(partitions("dt=2026-12-20/region=ro/part0"), [("dt".into(), "2026-12-20".into()), ("region".into(), "ro".into())]);
         assert_eq!(partitions("part0.parquet"), []);
         assert_eq!(partitions("batch1/part0"), [], "plain folders are not partitions");
+        assert_eq!(partitions("ts=2026-12-20 10%3A00/part0"), [("ts".into(), "2026-12-20 10:00".into())], "Hive percent-encodes");
+        assert_eq!(partitions("k=100%25/part0"), [("k".into(), "100%".into())]);
     }
 
     #[tokio::test]
@@ -1473,6 +1476,19 @@ mod tests {
         for row in ["| 1          | 2026-12-19 |", "| 2          | 2026-12-19 |", "| 3          | 2026-12-20 |"] {
             assert!(out.contains(row), "{out}");
         }
+    }
+
+    #[tokio::test]
+    async fn percent_encoded_partition_folders_read_decoded() {
+        use datafusion::dataframe::DataFrameWriteOptions;
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = new_ctx();
+        let out = dir.path().join("ts=2026-12-20 10%3A00").join("part.parquet");
+        ctx.sql("SELECT 1 AS id").await.unwrap().write_parquet(out.to_str().unwrap(), DataFrameWriteOptions::new(), None).await.unwrap();
+        register_source(&ctx, "t", &format!("{}/", dir.path().display()), false).await.unwrap();
+        let b = ctx.sql("SELECT ts FROM t WHERE ts = '2026-12-20 10:00'").await.unwrap().collect().await.unwrap();
+        let out = pretty_format_batches(&b).unwrap().to_string();
+        assert!(out.contains("| 2026-12-20 10:00 |"), "{out}");
     }
 
     #[tokio::test]
