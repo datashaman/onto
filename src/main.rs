@@ -488,7 +488,10 @@ async fn register_source(ctx: &SessionContext, name: &str, path: &str, json: boo
         datasource::file_format::{FileFormat, json::JsonFormat, parquet::ParquetFormat},
     };
     if path.ends_with(".csv") {
-        ctx.register_batch(name, discover::csv_batch(path)?)?;
+        let schema = discover::csv_schema(path)?;
+        let url = reqwest::Url::from_file_path(std::fs::canonicalize(path)?).map_err(|_| "invalid CSV path")?;
+        let options = CsvReadOptions::new().schema(&schema).newlines_in_values(true).null_regex(Some("^$".into()));
+        ctx.register_csv(name, url.as_str(), options).await?;
         return Ok(());
     }
     ensure_store(ctx, path)?;
@@ -1458,6 +1461,26 @@ mod tests {
         assert_eq!(partitions("batch1/part0"), [], "plain folders are not partitions");
         assert_eq!(partitions("ts=2026-12-20 10%3A00/part0"), [("ts".into(), "2026-12-20 10:00".into())], "Hive percent-encodes");
         assert_eq!(partitions("k=100%25/part0"), [("k".into(), "100%".into())]);
+    }
+
+    #[tokio::test]
+    async fn csv_preserves_text_and_checks_the_whole_file() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let file = dir.path().join("test #1.csv");
+        let path = file.to_str().unwrap();
+        std::fs::write(&file, "\u{feff}id,note\r\n001,\"line\n\"\"two\"\"\"\r\n002,\r\n003,\"\"\r\n")?;
+        let ctx = new_ctx();
+        register_source(&ctx, "t", path, false).await?;
+        let batches = ctx.sql("select id, note from t order by id").await?.collect().await?;
+        assert_eq!(batches[0].column(0).as_string::<i32>().value(0), "001");
+        let notes = batches[0].column(1).as_string::<i32>();
+        assert_eq!(notes.value(0), "line\n\"two\"");
+        assert_eq!(notes.null_count(), 2);
+        for bad in ["3,\"open", "3,bad\"quote", "3,a,b"] {
+            std::fs::write(&file, format!("id,note\n1,ok\n2,ok\n{bad}"))?;
+            assert!(discover::csv_schema(path).unwrap_err().to_string().contains("row 4"));
+        }
+        Ok(())
     }
 
     #[tokio::test]

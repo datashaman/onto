@@ -3,20 +3,26 @@ use std::{collections::HashSet, path::Path};
 
 const IGNORED: &str = ".onto/\n";
 
-pub fn csv_batch(path: &str) -> Result<RecordBatch> {
-    // csv tolerates unclosed quotes, which can silently merge multiple records.
+pub fn csv_schema(path: &str) -> Result<Schema> {
+    use std::io::{BufRead, BufReader, Seek};
+
+    let mut file = BufReader::new(std::fs::File::open(path)?);
     if serve::limits::active() {
-        serve::limits::reserve(std::fs::metadata(path)?.len() as usize)?;
+        serve::limits::reserve(file.get_ref().metadata()?.len() as usize)?;
     }
-    let bytes = std::fs::read(path)?;
-    let data = bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(&bytes);
+    // Both CSV parsers tolerate unclosed quotes. Validate even rows skipped by LIMIT.
     let mut quoted = false;
     let mut row = 1;
-    let mut i = 0;
-    while i < data.len() {
-        match data[i] {
-            b'"' if quoted && data.get(i + 1) == Some(&b'"') => i += 1,
-            b'"' => {
+    let mut line = Vec::new();
+    while file.read_until(b'\n', &mut line)? != 0 {
+        let data = if row == 1 && !quoted { line.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(&line) } else { &line };
+        let mut i = 0;
+        while i < data.len() {
+            if data[i] == b'"' {
+                if quoted && data.get(i + 1) == Some(&b'"') {
+                    i += 2;
+                    continue;
+                }
                 let separator = |c: &u8| matches!(c, b',' | b'\r' | b'\n');
                 let valid = if quoted { data.get(i + 1).is_none_or(separator) } else { i == 0 || separator(&data[i - 1]) };
                 if !valid {
@@ -24,30 +30,27 @@ pub fn csv_batch(path: &str) -> Result<RecordBatch> {
                 }
                 quoted = !quoted;
             }
-            b'\n' if !quoted => row += 1,
-            _ => {}
+            i += 1;
         }
-        i += 1;
+        if !quoted { row += 1; }
+        line.clear();
     }
     if quoted {
         return Err(format!("{path}: row {row}: unclosed quote").into());
     }
-    let mut reader = csv::Reader::from_reader(data);
+    file.rewind()?;
+    let mut reader = csv::Reader::from_reader(file);
     let headers = reader.headers().map_err(|_| format!("{path}: row 1: invalid UTF-8 header"))?.clone();
     let mut seen = HashSet::new();
     if headers.is_empty() || headers.iter().any(|h| h.trim().is_empty() || !seen.insert(h)) {
         return Err(format!("{path}: row 1: duplicate or empty header").into());
     }
-    // shortcut: CSV is materialised in memory, use a streaming provider for large exports.
-    let mut columns = vec![Vec::new(); headers.len()];
-    for (i, row) in reader.records().enumerate() {
-        let row = row.map_err(|_| format!("{path}: row {}: malformed CSV or invalid UTF-8", i + 2))?;
-        serve::limits::reserve(64 * row.len() + 2 * row.as_slice().len())?;
-        for (column, value) in columns.iter_mut().zip(&row) {
-            column.push((!value.is_empty()).then(|| value.to_owned()));
-        }
+    let mut record = csv::StringRecord::new();
+    let mut row = 2;
+    while reader.read_record(&mut record).map_err(|_| format!("{path}: row {row}: malformed CSV or invalid UTF-8"))? {
+        row += 1;
     }
-    Ok(RecordBatch::try_from_iter(headers.iter().zip(columns.into_iter().map(|v| Arc::new(StringArray::from(v)) as ArrayRef)))?)
+    Ok(Schema::new(headers.iter().map(|h| Field::new(h, DataType::Utf8, true)).collect::<Vec<_>>()))
 }
 
 #[derive(Default)]

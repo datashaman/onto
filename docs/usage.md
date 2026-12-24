@@ -124,7 +124,8 @@ The query preserves the leading zeroes and returns NULL for the phone. The
 single-record result omits the phone. Run `onto mcp local` to use the same grants
 in a stdio client.
 
-Discovery and local CSV reads load the dataset into memory. Discovery treats each file or part folder as one object. It checks integer and
+Local CSV queries validate the entire file before streaming batches, even with a LIMIT.
+Discovery still loads the dataset into memory. Discovery treats each file or part folder as one object. It checks integer and
 text columns across all rows and prefers a unique, nonblank `id` or `*_id`.
 Resolve ambiguous keys with `onto init ./data Customer=id Order=order_id`.
 Unresolved objects are skipped. When retrying a partial import, use a fresh
