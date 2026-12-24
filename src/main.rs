@@ -519,12 +519,13 @@ async fn register_source(ctx: &SessionContext, name: &str, path: &str, json: boo
     let url = ListingTableUrl::parse(path)?;
     let store = ctx.runtime_env().object_store(url.object_store())?;
     let newest = groups.values().flatten().max_by_key(|m| (m.last_modified, m.location.clone())).expect("files is not empty").clone();
-    // Cached by the newest file's identity rather than a timer: while it is the same file (path, size,
-    // modified time) its column types are too; a newer or rewritten file gets a new key and is read.
-    // shortcut: entries are never evicted; one per newest file seen, fine unless a process runs for years.
-    static SCHEMAS: std::sync::OnceLock<std::sync::Mutex<BTreeMap<String, datafusion::arrow::datatypes::SchemaRef>>> = std::sync::OnceLock::new();
-    let key = format!("{}|{json}|{}|{}|{}", url.object_store().as_str(), newest.location, newest.size, newest.last_modified.to_rfc3339());
-    let cached = SCHEMAS.get_or_init(Default::default).lock().expect("schema cache lock").get(&key).cloned();
+    // Cached per source by the newest file's identity rather than a timer: while it is the same file
+    // (path, size, modified time) its column types are too; a newer or rewritten file replaces the entry.
+    type Schemas = BTreeMap<String, (String, datafusion::arrow::datatypes::SchemaRef)>;
+    static SCHEMAS: std::sync::OnceLock<std::sync::Mutex<Schemas>> = std::sync::OnceLock::new();
+    let source = format!("{}|{json}|{path}", url.object_store().as_str());
+    let identity = format!("{}|{}|{}", newest.location, newest.size, newest.last_modified.to_rfc3339());
+    let cached = SCHEMAS.get_or_init(Default::default).lock().expect("schema cache lock").get(&source).filter(|(id, _)| *id == identity).map(|(_, s)| s.clone());
     let schema = match cached {
         Some(s) => s,
         None => {
@@ -534,7 +535,7 @@ async fn register_source(ctx: &SessionContext, name: &str, path: &str, json: boo
                 ParquetFormat::default().infer_schema(&ctx.state(), &store, &[newest]).await
             }
             .map_err(|e| format!("{path}: {e}"))?;
-            SCHEMAS.get_or_init(Default::default).lock().expect("schema cache lock").insert(key, schema.clone());
+            SCHEMAS.get_or_init(Default::default).lock().expect("schema cache lock").insert(source, (identity, schema.clone()));
             schema
         }
     };
