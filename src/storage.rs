@@ -32,6 +32,17 @@ CREATE OR REPLACE FUNCTION edits_append_only() RETURNS trigger LANGUAGE plpgsql 
     $$ BEGIN RAISE EXCEPTION 'edits is append-only'; END $$;
 CREATE OR REPLACE TRIGGER edits_append_only BEFORE UPDATE OR DELETE OR TRUNCATE ON edits
     FOR EACH STATEMENT EXECUTE FUNCTION edits_append_only();
+-- One row per identifier field a successful local read evaluated.
+CREATE TABLE IF NOT EXISTS audit (
+    id            bigserial PRIMARY KEY,
+    ts            timestamptz NOT NULL DEFAULT now(),
+    actor         text NOT NULL,
+    purpose       text NOT NULL,
+    justification text NOT NULL,
+    field         text NOT NULL
+);
+CREATE OR REPLACE TRIGGER audit_append_only BEFORE UPDATE OR DELETE OR TRUNCATE ON audit
+    FOR EACH STATEMENT EXECUTE FUNCTION edits_append_only();
 "#;
 
 pub async fn connect(url: &str) -> Result<Store> {
@@ -63,16 +74,17 @@ pub async fn open() -> Result<Store> {
 }
 
 pub async fn open_with_location(show: bool) -> Result<Store> {
-    match std::env::var(if cfg!(test) { "TEST_DATABASE_URL" } else { "DATABASE_URL" }) {
+    let store = match std::env::var(if cfg!(test) { "TEST_DATABASE_URL" } else { "DATABASE_URL" }) {
         Ok(url) => {
-            if !show { return connect(&url).await; }
-            let opts = url.parse::<sqlx::postgres::PgConnectOptions>()?;
-            eprintln!(
-                "PostgreSQL at {}:{}/{}",
-                opts.get_socket().and_then(|s| s.to_str()).unwrap_or(opts.get_host()),
-                opts.get_port(),
-                opts.get_database().unwrap_or(opts.get_username())
-            );
+            if show {
+                let opts = url.parse::<sqlx::postgres::PgConnectOptions>()?;
+                eprintln!(
+                    "PostgreSQL at {}:{}/{}",
+                    opts.get_socket().and_then(|s| s.to_str()).unwrap_or(opts.get_host()),
+                    opts.get_port(),
+                    opts.get_database().unwrap_or(opts.get_username())
+                );
+            }
             connect(&url).await
         }
         Err(std::env::VarError::NotPresent) => {
@@ -86,7 +98,9 @@ pub async fn open_with_location(show: bool) -> Result<Store> {
             local(&path).await
         }
         Err(e) => Err(e.into()),
-    }
+    }?;
+    store.import_audit_log(Path::new("audit.log")).await?;
+    Ok(store)
 }
 
 pub async fn local(path: &Path) -> Result<Store> {
@@ -100,7 +114,13 @@ pub async fn local(path: &Path) -> Result<Store> {
     );
     CREATE INDEX IF NOT EXISTS edits_object_key ON edits(object, key, id);
     CREATE TRIGGER IF NOT EXISTS no_update BEFORE UPDATE ON edits BEGIN SELECT RAISE(ABORT, 'edits is append-only'); END;
-    CREATE TRIGGER IF NOT EXISTS no_delete BEFORE DELETE ON edits BEGIN SELECT RAISE(ABORT, 'edits is append-only'); END;",
+    CREATE TRIGGER IF NOT EXISTS no_delete BEFORE DELETE ON edits BEGIN SELECT RAISE(ABORT, 'edits is append-only'); END;
+    CREATE TABLE IF NOT EXISTS audit (
+        id INTEGER PRIMARY KEY, ts TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        actor TEXT NOT NULL, purpose TEXT NOT NULL, justification TEXT NOT NULL, field TEXT NOT NULL
+    );
+    CREATE TRIGGER IF NOT EXISTS audit_no_update BEFORE UPDATE ON audit BEGIN SELECT RAISE(ABORT, 'audit is append-only'); END;
+    CREATE TRIGGER IF NOT EXISTS audit_no_delete BEFORE DELETE ON audit BEGIN SELECT RAISE(ABORT, 'audit is append-only'); END;",
     )
     .execute(&pool)
     .await?;
@@ -116,6 +136,68 @@ pub async fn local(path: &Path) -> Result<Store> {
 }
 
 impl Store {
+    /// Record that a successful local read evaluated an identifier field.
+    pub async fn audit(&self, actor: &str, purpose: &str, justification: &str, field: &str) -> Result<()> {
+        const SQL: &str = "INSERT INTO audit(actor, purpose, justification, field) VALUES ($1, $2, $3, $4)";
+        match self {
+            Self::Replay(store, _) => return Box::pin(store.audit(actor, purpose, justification, field)).await,
+            Self::Shared(_) => return Err("shared reads are audited per request".into()),
+            Self::Postgres(p) => sqlx::query(SQL).bind(actor).bind(purpose).bind(justification).bind(field).execute(p).await.map(drop)?,
+            Self::Local(p) => sqlx::query(SQL).bind(actor).bind(purpose).bind(justification).bind(field).execute(p).await.map(drop)?,
+        };
+        Ok(())
+    }
+
+    /// Carry an audit.log written before audits moved into the edit store into the audit table, once.
+    /// The file is kept, renamed, so nothing is deleted; a malformed line stops every command until fixed.
+    pub async fn import_audit_log(&self, file: &Path) -> Result<()> {
+        let text = match std::fs::read_to_string(file) {
+            Ok(text) => text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(format!("{}: {e}", file.display()).into()),
+        };
+        let mut rows = Vec::new();
+        for (n, line) in text.lines().enumerate().filter(|(_, l)| !l.trim().is_empty()) {
+            let bad = || format!("{} line {}: not an audit entry; fix or move the file", file.display(), n + 1);
+            let v: Value = serde_json::from_str(line).map_err(|_| bad())?;
+            let text = |k: &str| v[k].as_str().map(str::to_owned).ok_or_else(bad);
+            rows.push((v["ts"].as_i64().ok_or_else(bad)?, text("user")?, text("purpose")?, text("justification")?, text("field")?));
+        }
+        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs();
+        let kept = file.with_file_name(format!("{}.imported-{stamp}", file.file_name().unwrap_or_default().to_string_lossy()));
+        // Rename inside the transaction: if it fails nothing is inserted, so a retry cannot duplicate rows.
+        macro_rules! import {
+            ($pool:expr, $sql:expr) => {{
+                let mut tx = $pool.begin().await?;
+                for (ts, actor, purpose, justification, field) in &rows {
+                    sqlx::query($sql).bind(ts).bind(actor).bind(purpose).bind(justification).bind(field).execute(&mut *tx).await?;
+                }
+                std::fs::rename(file, &kept)?;
+                tx.commit().await?;
+            }};
+        }
+        match self {
+            Self::Postgres(p) => import!(p, "INSERT INTO audit(ts, actor, purpose, justification, field) VALUES (to_timestamp($1), $2, $3, $4, $5)"),
+            Self::Local(p) => import!(p, "INSERT INTO audit(ts, actor, purpose, justification, field) VALUES (datetime($1, 'unixepoch'), $2, $3, $4, $5)"),
+            Self::Replay(..) | Self::Shared(_) => return Err("expected local edit store".into()),
+        }
+        eprintln!("Imported {} audit entries from {} (kept as {})", rows.len(), file.display(), kept.display());
+        Ok(())
+    }
+
+    /// Every local audit entry, oldest first.
+    pub async fn audit_log(&self) -> Result<Vec<Value>> {
+        const SQL: &str = "SELECT id, CAST(ts AS TEXT), actor, purpose, justification, field FROM audit ORDER BY id";
+        let rows: Vec<(i64, String, String, String, String, String)> = match self {
+            Self::Replay(..) | Self::Shared(_) => return Err("expected local edit store".into()),
+            Self::Postgres(p) => sqlx::query_as(SQL).fetch_all(p).await?,
+            Self::Local(p) => sqlx::query_as(SQL).fetch_all(p).await?,
+        };
+        Ok(rows.into_iter().map(|(id, ts, actor, purpose, justification, field)| {
+            json!({ "id": id, "timestamp": ts, "actor": actor, "purpose": purpose, "justification": justification, "field": field })
+        }).collect())
+    }
+
     pub async fn revision(&self, object: &str, key: &str) -> Result<i64> {
         const SQL: &str = "SELECT COALESCE(MAX(id),0) FROM edits WHERE object=$1 AND key=$2";
         Ok(match self {

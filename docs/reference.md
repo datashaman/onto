@@ -75,6 +75,7 @@ onto conflicts <purpose> [<Object> <key>]              # inspect visible source 
 onto changes <purpose> <Object> <key> --from <version> --to <version> [--impact]
 onto events [--after <cursor>] [--follow]              # private operator feed
 onto history <Object> <key>
+onto audit                                             # local identifier reads as JSON
 onto policies                                          # print the generated Cedar policies
 onto query <purpose> <sql> [justification] [--format table|csv|ndjson] [--at <version>]
 onto get <purpose> <Object> <key> [justification] [--at <version>]
@@ -244,8 +245,10 @@ column types per file, and scans use the listed sizes instead of a request per f
 Set `OPENLINEAGE_URL` to emit [OpenLineage](https://openlineage.io/) events for local
 queries, gets and actions to a service such as [Marquez](https://marquezproject.ai/).
 
-Successful local queries and gets append one entry per identifier field evaluated to `audit.log`
-in the ontology folder, including identifiers used in filters and linked objects.
+Successful local queries and gets append one entry per identifier field evaluated to the `audit`
+table in the edit store (SQLite or PostgreSQL), including identifiers used in filters and linked
+objects. The table is append-only. `onto audit` prints its entries in order. An `audit.log` file
+left by an earlier version is imported on the next command and kept as `audit.log.imported-<time>`.
 
 ## Limits
 

@@ -186,7 +186,7 @@ and run `onto query management "SELECT * FROM streetstats"`.
 | Record | What to check |
 |---|---|
 | `onto history Listing 1` | Who changed the price, when, why, and the previous and new values |
-| Local `audit.log` | Who accessed `Agent.phone` and their justification |
+| `onto audit` | Who accessed `Agent.phone` and their justification |
 | Optional OpenLineage events | Which objects a query, derivation or action read or produced |
 
 ## Connect Claude Code

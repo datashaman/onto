@@ -248,7 +248,7 @@ reconciliation:
             assert all("Ana" in str(r) for r in pool.map(read, [sid, rpc()]))
         assert "Ana" in str(read(sid)) and len(calls) == 2, calls
         assert "ana@example" in str(rpc(sid, "get", object="customers", key="007", justification="contact"))
-        assert "contact" in Path("audit.log").read_text() and len(calls) == 2
+        assert "contact" in run("audit") and len(calls) == 2
         time.sleep(1.1)
         assert "Ana" in str(read(sid)) and len(calls) == 4
         draft = rpc(sid, "preview_Correct", key="001", amount=125, reason="verified")["structuredContent"]

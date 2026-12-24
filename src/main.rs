@@ -70,7 +70,6 @@ mod refunds;
 // Send + Sync so futures can run on the MCP server's multi-threaded runtime.
 type Result<T> = std::result::Result<T, Box<dyn Error + Send + Sync>>;
 
-const AUDIT_LOG: &str = "audit.log";
 
 // Identifier fields are never readable without a stated justification, whatever the purpose says.
 const FORBID_UNJUSTIFIED_IDENTIFIERS: &str = r#"forbid(principal, action, resource) when { resource has tags && resource.tags.contains("identifier") && context.justification == "" };"#;
@@ -787,14 +786,6 @@ async fn build_selected<'a>(
     Ok(built)
 }
 
-// shortcut: local append-only file, not tamper-proof; move into Postgres or an external sink before real use.
-fn audit(user: &str, purpose: &str, justification: &str, field: &str) -> Result<()> {
-    let ts = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs();
-    let line = json!({ "ts": ts, "user": user, "purpose": purpose, "justification": justification, "field": field });
-    writeln!(OpenOptions::new().create(true).append(true).open(AUDIT_LOG)?, "{line}")?;
-    Ok(())
-}
-
 #[cfg(test)]
 async fn query(o: &Ontology, pool: &Store, user: &str, purpose: &str, justification: &str, sql: &str) -> Result<Vec<RecordBatch>> {
     query_for(o, pool, user, purpose, justification, sql, None).await
@@ -833,7 +824,7 @@ async fn report_reads(pool: &Store, s: &Session, user: &str, purpose: &str, just
     }
     for (field, used) in &s.identifiers {
         if used.load(Ordering::Relaxed) {
-            audit(user, purpose, justification, field)?;
+            pool.audit(user, purpose, justification, field).await?;
         }
     }
     if matches!(pool, Store::Replay(..)) { return Ok(()); }
@@ -1145,6 +1136,7 @@ async fn cli(args: Vec<String>) -> Result<()> {
             println!("{}", serde_json::to_string_pretty(&storage::open().await?.history(object, key).await?)?);
         }
         ["policies"] => print!("{}", cedar_policies(&o)),
+        ["audit"] => println!("{}", serde_json::to_string_pretty(&storage::open().await?.audit_log().await?)?),
         ["query", purpose, sql, ref rest @ ..] => {
             output::query(&o, &storage::open().await?, &user, purpose, sql, rest).await?;
         }
@@ -1231,7 +1223,8 @@ mod tests {
 
         let out = run("agent-outreach", "SELECT phone FROM agent", "renewal-call-xyz").await.unwrap();
         assert!(out.contains("+40700000001"), "{out}");
-        assert!(std::fs::read_to_string(AUDIT_LOG).unwrap().contains("renewal-call-xyz"));
+        let (_, pool) = setup().await;
+        assert!(pool.audit_log().await.unwrap().iter().any(|e| e["justification"] == "renewal-call-xyz"));
     }
 
     #[tokio::test]
@@ -1250,8 +1243,7 @@ mod tests {
         let marker = uuid::Uuid::new_v4().to_string();
         let why = format!("  {marker}  ");
         let q = |sql| query(&o, &pool, "test", "owner", &why, sql);
-        let logged = || std::fs::read_to_string(AUDIT_LOG).unwrap_or_default().lines()
-            .filter(|line| line.contains(&format!(r#""justification":"{marker}""#))).count();
+        let logged = async || pool.audit_log().await.unwrap().iter().filter(|e| e["justification"] == marker.as_str()).count();
         let out = run("owner", "SELECT phone FROM agent", " \t ").await.unwrap();
         assert!(!out.contains("+4070"));
         q("SELECT 1").await.unwrap();
@@ -1260,13 +1252,33 @@ mod tests {
         assert!(q("SELECT missing FROM agent").await.is_err());
         get(&o, &pool, "test", "owner", &why, "Street", "10").await.unwrap();
         assert!(get(&o, &pool, "test", "owner", &why, "Agent", "999").await.is_err());
-        assert_eq!(logged(), 0);
+        assert_eq!(logged().await, 0);
         q("SELECT name FROM agent a WHERE a.phone IS NOT NULL").await.unwrap();
-        assert_eq!(logged(), 1);
+        assert_eq!(logged().await, 1);
         q("SELECT * FROM listing WHERE agent_id IN (SELECT agent_id FROM agent WHERE phone LIKE '+4%')").await.unwrap();
-        assert_eq!(logged(), 2);
+        assert_eq!(logged().await, 2);
         get(&o, &pool, "test", "owner", &why, "Listing", "1").await.unwrap();
-        assert_eq!(logged(), 3);
+        assert_eq!(logged().await, 3);
+    }
+
+    #[tokio::test]
+    async fn legacy_audit_log_is_imported_once_and_kept() {
+        let (_, pool) = setup().await;
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("audit.log");
+        let marker = uuid::Uuid::new_v4().to_string();
+        let line = json!({ "ts": 1766000000, "user": "ana", "purpose": "owner", "justification": marker, "field": "Agent.phone" });
+        std::fs::write(&file, format!("{line}\n")).unwrap();
+        let ours = async || pool.audit_log().await.unwrap().into_iter().filter(|e| e["justification"] == marker.as_str()).collect::<Vec<_>>();
+        pool.import_audit_log(&file).await.unwrap();
+        pool.import_audit_log(&file).await.unwrap();
+        let rows = ours().await;
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert!(rows[0]["timestamp"].as_str().unwrap().starts_with("2025-12-17"), "{rows:?}");
+        assert!(!file.exists() && std::fs::read_dir(dir.path()).unwrap().count() == 1, "kept under a new name");
+        std::fs::write(&file, "not json\n").unwrap();
+        assert!(pool.import_audit_log(&file).await.is_err_and(|e| e.to_string().contains("line 1")));
+        assert!(file.exists() && ours().await.len() == 1, "a bad file is left alone");
     }
 
     #[tokio::test]

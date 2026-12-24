@@ -83,7 +83,7 @@ def exercise(source, *args, **settings):
     assert "requires justification" in run("explain", "local", "customers.email")
     assert "email" not in run("get", "local", "customers", "7", **settings)
     assert "ana@example.test" in run("get", "local", "customers", "7", "review", **settings)
-    assert "review" in Path("audit.log").read_text()
+    assert "review" in run("audit", **settings)
     config.write_text(limited)
     code = json.loads(run("get", "local", "codes", "001", **settings))
     assert code["id"] == "001" and code["code"] == 9007199254740993

@@ -34,6 +34,7 @@ fn safe(path: &Path) -> Result<()> {
     for c in path.components() {
         match c {
             Component::CurDir => continue,
+            // audit.log is excluded for projects that still hold one from before audits moved into the edit store.
             Component::Normal(name) if name != ".onto" && name != "audit.log" => current.push(name),
             _ => return Err("unsafe snapshot path".into()),
         }
