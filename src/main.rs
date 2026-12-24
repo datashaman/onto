@@ -47,6 +47,7 @@ mod quality;
 mod relationships;
 mod guide;
 mod help;
+mod identifiers;
 mod lineage;
 mod listed;
 mod mcp;
@@ -650,6 +651,7 @@ async fn session(o: &Ontology, pool: &Store, user: &str, purpose: &str, justific
 
 async fn session_for(o: &Ontology, pool: &Store, user: &str, purpose: &str, justification: &str, fresh: Option<&materialize::Range>) -> Result<Session> {
     let mut s = Session { ctx: new_ctx(), views: Vec::new(), derived: BTreeMap::new(), identifiers: Vec::new() };
+    s.ctx.add_optimizer_rule(Arc::new(identifiers::Untrack));
     let register = |s: &mut Session, obj: &str, df: DataFrame| -> Result<()> {
         let ob = &o.objects[obj];
         let mut exprs = Vec::new();
@@ -664,15 +666,10 @@ async fn session_for(o: &Ontology, pool: &Store, user: &str, purpose: &str, just
             visible = true;
             let mut expr = Expr::Column(Column::from_name(name));
             if ob.properties[name].tags.iter().any(|t| t == "identifier") {
-                // Track evaluation after projection pruning, including filters, joins and subqueries.
-                let used = Arc::new(AtomicBool::new(false));
-                s.identifiers.push((field.clone(), used.clone()));
-                let ty = f.data_type().clone();
-                let track = create_udf(&field, vec![ty.clone()], ty, Volatility::Volatile, Arc::new(move |args| {
-                    used.store(true, Ordering::Relaxed);
-                    Ok(args[0].clone())
-                }));
-                expr = track.call(vec![expr]).alias(name);
+                // Counted when it survives projection pruning, including filters, joins and subqueries.
+                let (tracked, used) = identifiers::track(&field, expr);
+                s.identifiers.push((field.clone(), used));
+                expr = tracked.alias(name);
             }
             exprs.push(expr);
         }
@@ -1289,6 +1286,17 @@ mod tests {
         assert!(q("SELECT count(*) AS n FROM src").await.unwrap().contains("| 2 |"), "no columns, only the row count");
         assert!(q("SELECT b FROM src").await.is_err(), "b is read only when asked for");
         admin.execute("DROP TABLE projected").await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn filters_on_identifiers_reach_the_parquet_scan() {
+        let o = listings(&LISTINGS.replacen("area_m2: {}", "area_m2: { tags: [identifier] }", 1));
+        let (_, pool) = setup().await;
+        let batches = query(&o, &pool, "test", "owner", "pruning-check", "EXPLAIN SELECT listing_id FROM listing WHERE area_m2 > 100").await.unwrap();
+        let plan = pretty_format_batches(&batches).unwrap().to_string();
+        let scans: Vec<_> = plan.lines().filter(|l| l.contains("DataSourceExec")).collect();
+        assert!(!scans.is_empty() && scans.iter().all(|l| l.contains("predicate=area_m2@")), "Parquet can skip row groups: {plan}");
+        assert!(!plan.contains("Listing.area_m2("), "the tracker is gone before execution: {plan}");
     }
 
     #[test]
