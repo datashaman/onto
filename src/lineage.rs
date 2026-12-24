@@ -84,18 +84,23 @@ pub async fn emit(event: Value) {
     }
     let Ok(base) = std::env::var("OPENLINEAGE_URL") else { return };
     let url = format!("{}/api/v1/lineage", base.trim_end_matches('/'));
-    let sent = tokio::task::spawn_blocking(move || {
-        let agent: ureq::Agent = ureq::Agent::config_builder()
-            .timeout_global(Some(std::time::Duration::from_secs(2)))
-            .build()
-            .into();
-        agent.post(&url).header("Content-Type", "application/json").send(event.to_string())
-    })
+    let sent = async {
+        reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(2))
+            .redirect(reqwest::redirect::Policy::none())
+            .retry(reqwest::retry::never())
+            .build()?
+            .post(url)
+            .json(&event)
+            .send()
+            .await?
+            .error_for_status()
+    }
     .await;
     match sent {
-        Ok(Ok(_)) => {}
-        Ok(Err(e)) => eprintln!("openlineage: {e}"),
-        Err(e) => eprintln!("openlineage: {e}"),
+        Ok(response) if !response.status().is_success() => eprintln!("openlineage: {}", response.status()),
+        Ok(_) => {}
+        Err(e) => eprintln!("openlineage: {}", e.without_url()),
     }
 }
 
