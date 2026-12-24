@@ -71,6 +71,41 @@ types and collations. The unique constraint follows tenant, date and
 dimensions in declaration order. Review grants on summary fields separately
 from raw data. Test policies and compare both queries before cutover.
 
+## Check metrics before committing
+
+On a fresh target, apply [metric-reference.sql](metric-reference.sql) after
+setup and add this line under `objects.daily.materialize` before backfill.
+
+```yaml
+metric_reference: reporting.daily_reference
+```
+
+The input ranks runs. The reference checks for an earlier run in the same
+month. Both must produce exactly two starts for the north RSS group on
+November 2 and zero on November 20. Review the reference independently.
+Onto checks that it names a distinct view. It cannot establish that the
+two calculations are independent. Grant SELECT only to the publisher.
+The reader needs schema usage to resolve both view names.
+
+Return one row per tenant, date and dimension combination with matching
+column names, types and deterministic collations. Include every declared
+metric as a non-null finite integer or numeric value. Other measures
+(such as total runs here) are outside the check. Missing, extra, duplicate
+or unequal groups fail. Two empty slices agree.
+
+Run the normal refresh command. Look for `metrics=pass`. The publisher
+checks the complete proposed tenant-month against the reference in the
+same repeatable-read snapshot, even on idle or incremental runs. Budget
+for this full comparison. Failure rolls back rows and outbox consumption.
+Inspect the inputs, fix the discrepancy and retry. Use `query_fresh` for
+dashboards that must reject a recorded failure.
+
+The ledger's revision and coverage timestamp record which definitions
+passed and when. No local test result is reused. Later source changes are
+checked on the next refresh. Adding, changing or removing the gate,
+changing a declared metric or replacing either view definition requires
+the fresh-target migration below.
+
 ## Limit work before ranking
 
 During publication, Onto sets PostgreSQL's transaction-local
