@@ -28,7 +28,7 @@ Platform practitioners own the machinery that delivers intelligence:
 - Maintain CLI, Explorer and MCP interfaces and develop integrations with other consumption tools as requirements emerge.
 - Test, release and maintain the platform.
 
-Ideally, onboarding a business domain or changing a metric should not require changing Onto's implementation. A new technical capability belongs in the platform; a new business definition belongs in the governed project configuration. Today `ontology.yaml` covers objects, links, purposes, actions, rules, freshness, data quality checks and materialized objects. Metrics are not yet a first-class definition: an aggregate's grouping lives in a reviewed PostgreSQL view, and a new source type needs a platform change.
+Ideally, onboarding a business domain or changing a metric should not require changing Onto's implementation. A new technical capability belongs in the platform; a new business definition belongs in the governed project configuration. Today `ontology.yaml` covers objects, links, purposes, actions, rules, freshness, data quality checks and materialized objects. Metric definitions record ownership, units, grain, time windows, inclusion and rollup alongside governed output fields. Reviewed SQL or source views implement the calculation. A new source type still needs a platform change.
 
 ## Two development lifecycles
 

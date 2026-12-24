@@ -109,6 +109,8 @@ struct Object {
     materialize: Option<materialize::Rule>,
     #[serde(default, deserialize_with = "security::required_if_present")]
     quality: Option<quality::Config>,
+    #[serde(default, deserialize_with = "metrics::definitions")]
+    metrics: BTreeMap<String, metrics::Definition>,
     #[serde(skip)]
     remote: Option<Arc<rest::Remote>>,
     #[serde(skip)]
@@ -328,6 +330,7 @@ fn load(yaml: &str) -> Result<Ontology> {
     security::validate(&o)?;
     status::validate(&o)?;
     materialize::validate(&mut o)?;
+    metrics::validate(&o)?;
     cross::validate(&o)?;
     Ok(o)
 }

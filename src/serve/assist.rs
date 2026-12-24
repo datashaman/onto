@@ -411,7 +411,7 @@ fn apply(r: &Value, changes: &Value, bindings: &Value, mut remaining: usize) -> 
         }
     }
     for (group, fields) in [
-        ("objects", &["tenant_key"][..]),
+        ("objects", &["tenant_key", "metrics"][..]),
         ("actions", &["execute"]),
         ("purposes", &["filters"]),
     ] {

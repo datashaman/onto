@@ -83,3 +83,31 @@ with tempfile.TemporaryDirectory() as tmp:
     run(*dashboard, ok=False)
     config.write_text(gated.replace("[orders]", "[finance]"))
     run("policies", ok=False)
+
+    defined = ontology.replace("  finance:", """    metrics:
+      total:
+        owner: Finance
+        unit: USD cents
+        inclusion: Paid orders only
+        rollup: none
+        grain: []
+        time: {kind: all_time}
+  finance:""")
+    config.write_text(defined)
+    run("policies")
+    Path("old.yaml").write_text(defined)
+    config.write_text(defined.replace("USD cents", "EUR cents"))
+    change = run("diff", "--from", "old.yaml", "--check", "--json", ok=False)
+    assert "revenue.total" in change and "EUR cents" not in change
+    for old, new in [
+        ("owner: Finance", "owner: '  '"),
+        ("owner: Finance", "owner: Finance\n        owner: Sales"),
+        ("rollup: none", "rollup: average"),
+        ("grain: []", "grain: [total]"),
+        ("grain: []", "grain: [id, id]"),
+        ("grain: []", "grain: [missing]"),
+        ("kind: all_time", "kind: window, field: id, period: day, timezone: UTC"),
+        ("      total:", "      absent:"),
+    ]:
+        config.write_text(defined.replace(old, new))
+        run("policies", ok=False)

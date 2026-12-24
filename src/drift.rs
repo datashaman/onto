@@ -337,6 +337,11 @@ fn impact(
     if let Some(rule) = &ob.freshness && field.is_none_or(|f| f == rule.field) {
         add(format!("freshness {name}.{}", rule.field), false);
     }
+    for (measure, metric) in &ob.metrics {
+        if field.is_none_or(|f| f == measure || metric.grain.iter().any(|g| g == f)) {
+            add(format!("metric {name}.{measure}"), false);
+        }
+    }
     for (view,v) in &o.reconciliation{
         if v.sources.iter().any(|s|s==name) && (key||field.is_some_and(|f|v.uses(f))){
             add(format!("reconciliation {view}"),false);
@@ -546,6 +551,8 @@ async fn compare(
                 "Review identity matching manually"
             } else if refs.iter().any(|r|r["reference"].as_str().is_some_and(|s|s.starts_with("quality "))) {
                 "Review quality checks manually"
+            } else if refs.iter().any(|r|r["reference"].as_str().is_some_and(|s|s.starts_with("metric "))) {
+                "Review metric definitions manually"
             } else if ob.freshness.as_ref().is_some_and(|r| &r.field == old) {
                 "Review the freshness rule manually"
             } else if old == &ob.key

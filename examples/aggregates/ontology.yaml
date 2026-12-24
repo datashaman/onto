@@ -13,6 +13,14 @@ objects:
     key: id
     tenant_key: scope
     properties: {id: {}, day: {}, venture_id: {}, feed_channel: {}, client_type: {}, starts: {}, total_runs: {}, success_runs: {}}
+    metrics:
+      starts:
+        owner: Feed operations
+        unit: feeds
+        inclusion: First observed run of each feed per calendar month
+        rollup: sum
+        grain: [day, venture_id, feed_channel, client_type]
+        time: {kind: window, field: day, period: day, timezone: UTC}
     materialize:
       input: reporting.daily_input
       date: day

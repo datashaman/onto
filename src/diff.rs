@@ -198,6 +198,11 @@ fn compare(a: &Ontology, b: &Ontology) -> Result<Report> {
                     out.control(kind, "uncertain", "", name)
                 }
             }
+            for field in keys(&x.metrics, &y.metrics) {
+                if x.metrics.get(field) != y.metrics.get(field) {
+                    out.control("metric", "uncertain", "", &format!("{name}.{field}"))
+                }
+            }
             for l in keys(&x.links, &y.links) {
                 if x.links.get(l) != y.links.get(l) {
                     out.control("link", "uncertain", "", &format!("{name}.{l}"))
