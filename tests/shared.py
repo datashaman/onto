@@ -1669,15 +1669,26 @@ if __name__ == "__main__":
             assert "PASS readyz" in doctor(0, listen)
             exercise()
             if not upgrade:
+                def monitor(name, command, expected):
+                    result = subprocess.run([ROOT / "deploy/monitor.sh", ".", name, *command],
+                                            env=env, capture_output=True, timeout=15)
+                    assert (result.returncode == 0) == expected, result
+                    lines = Path(f"onto_{name}.prom").read_text().splitlines()
+                    assert lines[0] == f'onto_check_success{{check="{name}"}} {int(expected)}'
+                    return int(lines[2].split()[-1])
+
                 args = [BIN, "projection"]
                 scope = ["sales-prod", "north"]
-                subprocess.run([*args, "check", *scope], env=env, check=True)
+                check = [*args, "check", *scope]
+                last = monitor("projection_north", check, True)
+                assert last > 0
                 sql("DELETE FROM onto_current_edits WHERE dataset='sales-prod' AND tenant='north'", "log")
                 sql("INSERT INTO onto_current_edits VALUES ('sales-prod','other','Order','42','amount','10',1)", "log")
-                for target in [scope, ["wrong", "north"], []]:
+                assert monitor("projection_north", check, False) == last
+                for target in [["wrong", "north"], []]:
                     assert subprocess.run([*args, "check", *target], env=env, capture_output=True).returncode
                 subprocess.run([*args, "rebuild", *scope], env=env, check=True)
-                subprocess.run([*args, "check", *scope], env=env, check=True)
+                assert monitor("projection_north", check, True) >= last
                 assert sql("SELECT count(*) FROM onto_current_edits WHERE tenant='other'", "log") == "1"
                 sql("DELETE FROM onto_current_edits WHERE tenant='other'", "log")
             reliable_edits()

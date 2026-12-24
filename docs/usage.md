@@ -584,6 +584,7 @@ the original log. Back up and restore the entire store, including triggers.
 
 ### Check and rebuild current edits
 
+For scheduled checks and alerts, see the [monitoring runbook](../deploy/README.md#monitor-readiness-and-current-edits).
 After restoring a store, run `onto projection check` locally or
 `onto projection check DATASET TENANT` for a shared project. This read-only
 check compares current edits with the full history in scope and checks for an

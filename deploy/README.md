@@ -52,6 +52,43 @@ Scrape `docker compose exec -T onto curl -fsS http://127.0.0.1:8080/metrics` fro
 | What is p95 latency by operation in seconds? | `histogram_quantile(0.95, sum by (le, operation) (rate(onto_request_duration_seconds_bucket[5m])))` |
 | How many operations were active at peak? | `max_over_time(onto_requests_in_flight[5m])` |
 
+## Monitor readiness and current edits
+
+For one deployment, use [monitor.sh](monitor.sh) with the node_exporter
+textfile collector. Run it on the Docker host as a trusted operator.
+Use an existing collector directory writable only by trusted operators.
+Each check writes one file atomically and returns the command's exit code.
+It records success, the last completed run and the last successful run in
+Unix seconds (zero until the first success). Only the check alias appears
+in the metrics. Keep the collector private and use a unique, non-sensitive
+alias for each dataset and tenant. Never put credentials in command arguments.
+
+Example Linux crontab for a checkout at /srv/onto, with GNU timeout and flock.
+Adjust the paths, Compose project and scope. Check readiness every minute
+and run one integrity scan per scope every 15 minutes.
+
+```cron
+PATH=/usr/local/bin:/usr/bin:/bin
+COMPOSE_FILE=/srv/onto/deploy/compose.yaml
+COMPOSE_PROJECT_NAME=onto
+OUT=/var/lib/node_exporter/textfile_collector
+* * * * * cd /srv/onto && deploy/monitor.sh "$OUT" ready timeout 15 docker compose exec -T onto curl -fsS --max-time 5 http://127.0.0.1:8080/readyz
+*/15 * * * * cd /srv/onto && flock -n "$OUT/orders_north.lock" deploy/monitor.sh "$OUT" orders_north timeout 600 docker compose exec -T onto sh /start.sh projection check orders north
+```
+
+Load [alerts.yml](alerts.yml) in Prometheus and duplicate the projection
+rule for each scheduled alias. Scope selectors to the expected node instance
+when monitoring multiple hosts. The rules flag failures, missing series and
+stale checks. Test by stopping the disposable database and restoring it.
+A failed readiness probe with `onto_ready 1` points to a database or connectivity
+problem. With `onto_ready 0`, inspect drain and reload events.
+
+For local stores, wrap `onto projection check` without dataset or tenant.
+Integrity checks scan history, so stagger them and adjust timeouts and stale
+thresholds for the store size. A failure may mean the database is unreachable.
+Confirm the cause and follow the [repair procedure](../docs/usage.md#check-and-rebuild-current-edits).
+Never schedule automatic rebuilds.
+
 ## Service limits
 
 Set decimal environment variables before starting Compose. Run `onto doctor` with the same environment and project. Recreate the service after changes. HUP only reloads policy and credentials.

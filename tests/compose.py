@@ -41,6 +41,11 @@ def wait_ready(expected=True):
             text=True,
         )
         if code == ("200" if expected else "503"):
+            result = subprocess.run([ROOT / "deploy/monitor.sh", ".", "ready",
+                                     "docker", "compose", "exec", "-T", "onto", "curl", "-fsS",
+                                     "--max-time", "5", "http://127.0.0.1:8080/readyz"])
+            assert (result.returncode == 0) == expected
+            assert f'onto_check_success{{check="ready"}} {int(expected)}' in Path("onto_ready.prom").read_text()
             return
         time.sleep(1)
     raise AssertionError("unexpected readiness")
