@@ -38,7 +38,7 @@ onto auth login google                                # browser login for read-o
 onto auth status google                               # local readiness only, zero when ready
 onto auth logout google                               # remove the local grant
 onto demo [--interactive [--output <file>]]
-onto doctor [--connect]
+onto doctor [--connect|--preflight]
 onto refresh <object> --tenant <tenant> --month YYYY-MM [--full]
 onto status --promote OBJECT --observation ID [--json] # approve reviewed quality measurements
 onto status [--refresh] [--json] [--check]             # saved or live local source checks

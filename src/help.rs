@@ -48,8 +48,8 @@ const COMMANDS: &[Command] = &[
     Command {
         group: "Get started",
         name: "doctor",
-        summary: "Check configuration offline unless --connect is given.",
-        forms: &["[--connect]"],
+        summary: "Check configuration offline, probe connections or preflight a shared candidate.",
+        forms: &["[--connect|--preflight]"],
         example: "",
     },
     Command {
