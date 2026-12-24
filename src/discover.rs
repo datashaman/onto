@@ -68,7 +68,9 @@ async fn profile(path: &Path, name: &str) -> Result<(Dataset, Vec<String>)> {
     let mut source = path.to_str().ok_or("non-UTF-8 path")?.to_owned();
     let mut json = uncompressed_name(&source).ends_with(".json");
     // Leave the process runtime free for Explorer to install its memory limit after discovery.
-    let ctx = SessionContext::new();
+    let runtime = datafusion::execution::runtime_env::RuntimeEnvBuilder::new()
+        .with_memory_limit(128 * 1024 * 1024, 1.0).build_arc()?;
+    let ctx = SessionContext::new_with_config_rt(SessionConfig::new().with_target_partitions(1), runtime);
     if path.is_dir() {
         source.push('/');
         let files = part_files(&ctx, &source).await?;
@@ -85,34 +87,76 @@ async fn profile(path: &Path, name: &str) -> Result<(Dataset, Vec<String>)> {
     if fields.keys().any(|f| !plain(f)) || !plain(name) {
         return Err("rename invalid object or property names".into());
     }
-    let batches = df.collect().await.map_err(|_| "cannot read all rows")?;
-    let count = batches.iter().map(RecordBatch::num_rows).sum::<usize>();
+    let (count, candidates) = candidate_keys(df, &fields, 16 * 1024 * 1024).await?;
+    println!("{name}: {count} rows, unique nonblank columns {candidates:?}");
+    Ok((Dataset { source, json, fields, ..Default::default() }, candidates))
+}
+
+async fn candidate_keys(df: DataFrame, fields: &BTreeMap<String, DataType>, mut budget: usize) -> Result<(usize, Vec<String>)> {
+    let mut keys = BTreeMap::new();
+    for (field, ty) in fields {
+        if ty.is_integer() || matches!(ty, DataType::Utf8 | DataType::Utf8View | DataType::LargeUtf8) {
+            keys.insert(field.clone(), HashSet::new());
+        }
+    }
+    let mut count = 0;
+    let mut overflow = Vec::new();
+    let mut stream = df.clone().execute_stream().await.map_err(|_| "cannot read all rows")?;
+    while let Some(batch) = stream.try_next().await.map_err(|_| "cannot read all rows")? {
+        count += batch.num_rows();
+        for (field, seen) in &mut keys {
+            let col = batch.column_by_name(field).ok_or("missing column")?;
+            for i in 0..batch.num_rows() {
+                if col.is_null(i) { break; }
+                let value = ScalarValue::try_from_array(col, i)?.to_string();
+                if value.trim().is_empty() { break; }
+                let bytes = value.len() + 64;
+                if bytes > budget {
+                    overflow.push(field.clone());
+                    break;
+                }
+                if !seen.insert(value) { break; }
+                budget -= bytes;
+            }
+        }
+        keys.retain(|_, seen| seen.len() == count);
+    }
     if count == 0 {
         return Err("empty dataset".into());
     }
-    let mut candidates = Vec::new();
-    for (field, ty) in &fields {
-        if !(ty.is_integer() || matches!(ty, DataType::Utf8 | DataType::Utf8View | DataType::LargeUtf8)) {
-            continue;
-        }
-        let mut seen = HashSet::new();
-        for batch in &batches {
-            let col = batch.column_by_name(field).ok_or("missing column")?;
+    let mut candidates: Vec<_> = keys.into_keys().collect();
+    // Recheck high-cardinality columns one at a time with DataFusion's spillable sort.
+    for field in overflow {
+        let column = col(Column::from_name(&field));
+        let sorted = df.clone().select(vec![column.clone()])?.sort(vec![column.sort(true, true)])?;
+        let mut rows = sorted.execute_stream().await.map_err(|_| "cannot read all rows")?;
+        let mut previous = None;
+        let mut unique = 0;
+        'scan: while let Some(batch) = rows.try_next().await.map_err(|_| "cannot read all rows")? {
+            let col = batch.column(0);
             for i in 0..batch.num_rows() {
-                if !col.is_null(i) {
-                    let value = ScalarValue::try_from_array(col, i)?.to_string();
-                    if !value.trim().is_empty() {
-                        seen.insert(value);
-                    }
-                }
+                if col.is_null(i) { break 'scan; }
+                let value = ScalarValue::try_from_array(col, i)?.to_string();
+                if value.trim().is_empty() || previous.as_ref() == Some(&value) { break 'scan; }
+                previous = Some(value);
+                unique += 1;
             }
         }
-        if seen.len() == count {
-            candidates.push(field.clone());
-        }
+        if unique == count { candidates.push(field); }
     }
-    println!("{name}: {count} rows, unique nonblank columns {candidates:?}");
-    Ok((Dataset { source, json, fields, ..Default::default() }, candidates))
+    candidates.sort();
+    Ok((count, candidates))
+}
+
+#[tokio::test]
+async fn sorted_keys_match_in_memory_keys_across_batches() -> Result<()> {
+    let ctx = SessionContext::new_with_config(SessionConfig::new().with_batch_size(2));
+    let df = ctx.sql("SELECT * FROM (VALUES ('01',1,'a',1),('1',2,'b',2),('2',1,' ',NULL)) t(id,dup,blank,missing)").await?;
+    let fields = df.schema().fields().iter().map(|f| (f.name().clone(), f.data_type().clone())).collect();
+    for budget in [0, 100, 4096] {
+        assert_eq!(candidate_keys(df.clone(), &fields, budget).await?, (3, vec!["id".to_owned()]));
+    }
+    Ok(())
 }
 
 async fn inspect(path: &Path, name: &str, selection: Option<&str>) -> Result<Dataset> {
