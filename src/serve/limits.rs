@@ -97,7 +97,9 @@ pub async fn statement_timeout(conn: &mut sqlx::PgConnection) -> Result<()> {
 
 pub async fn statement_timeout_at(conn: &mut sqlx::PgConnection, deadline: Option<tokio::time::Instant>) -> Result<()> {
     if let Some(end) = deadline {
-        let ms = end.saturating_duration_since(tokio::time::Instant::now()).as_millis().max(1);
+        // Rounding down can surface a database error before the request deadline.
+        let remaining = end.saturating_duration_since(tokio::time::Instant::now());
+        let ms = remaining.as_nanos().div_ceil(1_000_000).max(1);
         sqlx::query("SELECT set_config('statement_timeout', $1, true)").bind(ms.to_string()).execute(conn).await?;
     }
     Ok(())
