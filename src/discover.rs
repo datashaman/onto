@@ -397,7 +397,7 @@ pub fn generate(datasets: &BTreeMap<String, Dataset>, reads: Option<&[String]>) 
                 println!("Possible identifier: {name}.{f}");
             }
             let mut prop = if sensitive { json!({"tags":["identifier"]}) } else { json!({}) };
-            if data.http.is_some() || sheet::matches(&data.source) {
+            if Connector::of(&data.source).typed() {
                 prop["type"] = json!(typed::label(&data.fields[f]));
             }
             props.insert(f.clone(), prop);
@@ -416,7 +416,7 @@ pub fn generate(datasets: &BTreeMap<String, Dataset>, reads: Option<&[String]>) 
         if reads.is_none() {
             cases.push(json!({"purpose":"local", "read":format!("{name}.{}",data.key), "expect":"denied"}));
         }
-        if data.http.is_some() || data.source.starts_with("postgres://") || relational::matches(&data.source) || sheet::matches(&data.source) {
+        if !matches!(Connector::of(&data.source), Connector::File | Connector::S3) {
             continue;
         }
         let mut links = false;

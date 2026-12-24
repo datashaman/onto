@@ -76,7 +76,7 @@ pub async fn run(args: &[&str]) -> Result<bool> {
     if !connect {
         println!("SKIP connectivity. Use --connect only for a trusted project")
     }
-    if connect && o.objects.values().any(|ob| ob.source.as_deref().is_some_and(sheet::matches)) {
+    if connect && o.objects.values().any(|ob| ob.source.as_deref().is_some_and(|p| Connector::of(p) == Connector::Sheet)) {
         let objects = o.objects.iter().map(|(n, ob)| (n.as_str(), ob));
         match tokio::time::timeout(LIMIT, sheet::batches(dir, objects)).await {
             Ok(Ok(_)) => check(true, "spreadsheet columns and keys", ""),
@@ -87,16 +87,16 @@ pub async fn run(args: &[&str]) -> Result<bool> {
     if connect && let Err(e) = rest::selected(&o, true,None,false).await {
         check(false, "HTTP sources", &e.to_string());
     }
-    let skip_s3 = !preflight && o.objects.values().any(|ob| ob.source.as_deref().is_some_and(|p| p.starts_with("s3://")));
+    let skip_s3 = !preflight && o.objects.values().any(|ob| ob.source.as_deref().is_some_and(|p| Connector::of(p) == Connector::S3));
     for (name, ob) in &o.objects {
-        if ob.http.is_some() { continue; }
         let Some(path) = &ob.source else { continue };
-        if sheet::matches(path) { continue; }
-        if path.starts_with("s3://") {
+        let connector = Connector::of(path);
+        if connector.typed() { continue; }
+        if connector == Connector::S3 {
             if skip_s3 { println!("SKIP {name} S3 connectivity"); }
             continue;
         }
-        if relational::matches(path) {
+        if connector == Connector::Relational {
             if connect {
                 let result = tokio::time::timeout(LIMIT, relational::table(dir, path, ob)).await;
                 check(matches!(result, Ok(Ok(_))), &format!("{name} schema"),

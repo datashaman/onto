@@ -37,6 +37,8 @@ use temporal::{append_edit,cross};
 #[cfg(test)]
 use storage::connect;
 
+mod connector;
+use connector::Connector;
 mod output;
 mod diff;
 mod doctor;
@@ -160,7 +162,8 @@ impl Object {
 
     async fn register_columns(&self, ctx: &SessionContext, schema_only: bool, predicates: &[(&str, &str)], private: &[String]) -> Result<()> {
         let path = self.source.as_deref().ok_or("derived object has no source")?;
-        if sheet::matches(path) || self.http.is_some() {
+        let connector = Connector::of(path);
+        if connector.typed() {
             if !predicates.is_empty() || !private.is_empty() { return Err("typed source requires a local project".into()); }
             let batch = if schema_only {
                 RecordBatch::new_empty(typed::schema(self)?)
@@ -173,12 +176,12 @@ impl Object {
             ctx.register_batch("src", batch)?;
             return Ok(());
         }
-        if relational::matches(path) {
+        if connector == Connector::Relational {
             if !predicates.is_empty() || !private.is_empty() { return Err("database source requires a local project".into()); }
             ctx.register_table("src", Arc::new(relational::table(std::path::Path::new("."), path, self).await?))?;
             return Ok(());
         }
-        if path.starts_with("postgres://") {
+        if connector == Connector::Postgres {
             ctx.register_table("src", Arc::new(postgres::table(path, self, schema_only, predicates, private, None).await?))?;
             return Ok(());
         }
@@ -271,23 +274,7 @@ fn load(yaml: &str) -> Result<Ontology> {
         }
         check(obj.properties.contains_key(&obj.key), format!("{name}: key {:?} is not a property", obj.key))?;
         check(obj.source.is_some() != obj.sql.is_some(), format!("{name}: needs exactly one of source or sql"))?;
-        if obj.http.is_none() && !obj.source.as_deref().is_some_and(sheet::matches) {
-            check(obj.properties.values().all(|p| p.r#type.is_none()), format!("{name}: type requires a spreadsheet or REST source"))?;
-        }
-        if let Some(src) = &obj.source && (sheet::matches(src) || obj.http.is_some()) {
-            check(o.security.is_none() && obj.format.is_none() && obj.tenant_key.is_none(), format!("{name}: use a local source without format or tenant"))?;
-            if obj.http.is_none() { sheet::source(src)?; }
-            typed::schema(obj)?;
-        } else if let Some(src) = &obj.source && relational::matches(src) {
-            check(o.security.is_none() && obj.format.is_none(), format!("{name}: use a local project without format"))?;
-            relational::source(src)?;
-        } else if let Some(src) = &obj.source && (src.starts_with("postgres://") || src.starts_with("postgresql://")) {
-            postgres::source(src)?;
-        } else if let Some(src) = &obj.source {
-            let base = uncompressed_name(src);
-            let ok = (src.ends_with(".csv") && !src.contains("://")) || src.ends_with(".parquet") || base.ends_with(".json") || src.ends_with('/');
-            check(ok, format!("{name}: source {src:?} must be a .csv, .parquet, .json, .json.gz or .json.zst file, or a folder ending in /"))?;
-        }
+        Connector::validate(name, obj, o.security.is_some())?;
         if let Some(f) = &obj.format {
             check(f == "parquet" || f == "json", format!("{name}: format {f:?} must be parquet or json"))?;
             let src = obj.source.as_deref().ok_or(format!("{name}: format only applies to a source"))?;
@@ -757,7 +744,7 @@ async fn build_selected<'a>(
         batches.extend(rest::selected(o, false, selected, isolate).await?);
     }
     for (obj, ob) in o.objects.iter().filter(|(n, ob)| wanted(n)&&ob.sql.is_none()) {
-        if isolate && (ob.http.is_some()||ob.source.as_deref().is_some_and(sheet::matches)) && !batches.contains_key(obj){continue}
+        if isolate && ob.source.as_deref().is_some_and(|s| Connector::of(s).typed()) && !batches.contains_key(obj){continue}
         let frame = async {match (pool, batches.remove(obj)) {
             (Some(pool), Some(batch)) => {
                 let ctx = new_ctx();
@@ -884,7 +871,7 @@ async fn row(ctx: &SessionContext, table: &str, field: &str, value: &str) -> Res
 fn record(batch: &RecordBatch, ob: &Object) -> Result<Map<String, Value>> {
     let [mut row]: [Map<String, Value>; 1] = serde_json::from_slice(&json_rows(std::slice::from_ref(batch))?)?;
     // Avoid decoding exact database decimals through a JSON floating-point number.
-    if ob.source.as_deref().is_some_and(relational::matches) {
+    if ob.source.as_deref().is_some_and(|p| Connector::of(p) == Connector::Relational) {
         for (i, field) in batch.schema().fields().iter().enumerate() {
             if matches!(field.data_type(), DataType::Decimal128(..)) && !batch.column(i).is_null(0) {
                 let value = ScalarValue::try_from_array(batch.column(i), 0)?.cast_to(&DataType::Utf8)?;
