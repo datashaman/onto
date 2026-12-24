@@ -1123,6 +1123,9 @@ async fn cli(args: Vec<String>) -> Result<()> {
         _ => (),
     }
     let o = load(&std::fs::read_to_string("ontology.yaml")?)?;
+    if let ["projection", args @ ..] = argv.as_slice() {
+        return storage::projection(&o, args).await;
+    }
     if let Some(sec) = &o.security {
         match argv[..] {
             ["history", dataset, tenant, object, key] => return security::history(&o, dataset, tenant, object, key).await,

@@ -75,6 +75,7 @@ onto conflicts <purpose> [<Object> <key>]              # inspect visible source 
 onto changes <purpose> <Object> <key> --from <version> --to <version> [--impact]
 onto events [--after <cursor>] [--follow]              # private operator feed
 onto history <Object> <key>
+onto projection <check|rebuild>                        # local current edits
 onto audit                                             # local identifier reads as JSON
 onto policies                                          # print the generated Cedar policies
 onto query <purpose> <sql> [justification] [--format table|csv|ndjson] [--at <version>]
@@ -86,6 +87,7 @@ onto serve                                             # shared HTTP MCP
 onto approvals <list|unsettled>
 onto approvals <show|approve|reject|reconcile|cancel> <approval-id>
 onto history <dataset> <tenant> <Object> <key>         # shared operator history
+onto projection <check|rebuild> <dataset> <tenant>     # shared current edits
 onto audit <dataset> <tenant> <request-id-or-receipt-or-approval-id>  # shared operator decisions
 ```
 
