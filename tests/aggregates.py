@@ -293,6 +293,55 @@ def test():
         h.stop()
 
 
+def metric_gate():
+    setup()
+    policy = h.config.read_text().replace(
+        "max_age: 2h", "max_age: 2h\n      metric_reference: reporting.expected"
+    )
+    h.sql("""
+        CREATE TABLE reporting.control AS SELECT scope,day,venture_id,feed_channel,client_type,starts
+          FROM reporting.daily_input;
+        CREATE VIEW reporting.expected AS SELECT * FROM reporting.control;
+        GRANT SELECT ON reporting.expected TO publisher;
+        UPDATE reporting.control SET starts=999 WHERE scope='south' OR day<'2026-11-01';
+    """)
+    for bad in ["reporting.daily_input", "reporting.expected;DROP", "reporting.daily"]:
+        h.config.write_text(policy.replace("reporting.expected", bad))
+        refresh(code=1)
+    h.config.write_text(policy)
+    old = h.config.with_name("ungated.yaml")
+    old.write_text(policy.replace("      metric_reference: reporting.expected", ""))
+    diff = cli("diff", "--from", str(old), "--check", "--json", code=1)
+    assert "metric_reference" in diff and "reporting.expected" not in diff
+    assert "metrics=pass" in refresh()
+    ledger = " FROM reporting.daily_publications WHERE tenant='north' AND month='2026-11-01'"
+    stamp = h.sql("SELECT covered_at, published_at, revision" + ledger)
+    for change in [
+        "UPDATE reporting.control SET starts=NULL",
+        "DELETE FROM reporting.control",
+        "INSERT INTO reporting.control SELECT * FROM reporting.control",
+        "UPDATE reporting.control SET starts=starts+1",
+    ]:
+        h.sql(change)
+        refresh(code=1)
+        assert h.sql("SELECT failed" + ledger) == "t"
+        assert h.sql("SELECT covered_at, published_at, revision" + ledger) == stamp
+        h.sql("TRUNCATE reporting.control; INSERT INTO reporting.control SELECT scope,day,venture_id,feed_channel,client_type,starts FROM reporting.daily_input")
+    h.sql("DELETE FROM reporting.runs WHERE scope='north' AND day='2026-11-30'")
+    refresh(code=1)
+    assert h.sql("SELECT count(*) FROM reporting.daily") == "3"
+    h.sql("DELETE FROM reporting.control WHERE scope='north' AND day='2026-11-30'")
+    assert "removed=1" in refresh()
+    assert h.sql("SELECT failed" + ledger) == "f"
+    h.config.write_text(policy.replace("unit: feeds", "unit: accounts"))
+    assert "incompatible" in cli("status", "--check", code=1)
+    refresh(code=1)
+    h.config.write_text(policy)
+    h.sql("CREATE OR REPLACE VIEW reporting.expected AS SELECT * FROM reporting.control WHERE starts>=0")
+    assert "incompatible" in cli("status", "--check", code=1)
+    refresh(code=1)
+
+
 def tracked_setup():
     setup()
     h.sql((EXAMPLE / "incremental.sql").read_text())
@@ -421,6 +470,8 @@ def incremental():
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as tmp, h.fixture(sys.argv[1], tmp):
         test()
+    with tempfile.TemporaryDirectory() as tmp, h.fixture(sys.argv[1], tmp):
+        metric_gate()
     with tempfile.TemporaryDirectory() as tmp, h.fixture(sys.argv[1], tmp):
         incremental()
         print("Aggregate checks passed")

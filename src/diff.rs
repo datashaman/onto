@@ -187,6 +187,8 @@ fn compare(a: &Ontology, b: &Ontology) -> Result<Report> {
             for (kind, changed) in [
                 ("freshness", x.freshness != y.freshness),
                 ("quality", x.quality != y.quality),
+                ("metric_reference", x.materialize.as_ref().and_then(|r| r.metric_reference.as_ref())
+                    != y.materialize.as_ref().and_then(|r| r.metric_reference.as_ref())),
                 ("source", x.source != y.source),
                 ("http", x.http != y.http),
                 ("sql", x.sql != y.sql),
