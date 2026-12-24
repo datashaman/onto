@@ -33,16 +33,25 @@ by HTTPS introspection using HTTP Basic client authentication. The response must
 include `active: true`, matching `iss` and `aud`, a future `exp`, `sub`, `client_id`
 and the `onto:use` scope. Reinitialize after an hour or a policy reload.
 
-Before replacing a running policy, put the candidate `ontology.yaml` and relative
-sources in a trusted staging directory. With the service credentials run
-`ONTO_DIR=/path/to/staging onto doctor --preflight`. It checks the existing edit
+For versioned deployments, start the service with `ONTO_DIR=/srv/onto/current`
+where `current` links to a complete trusted project directory. Keep each
+version intact and immutable. Place the new `ontology.yaml`, relative files
+and folders together at their final location. With the service credentials
+run `ONTO_DIR=/srv/onto/releases/v2 onto doctor --preflight`. It checks the existing edit
 schema, constructs the OAuth client and plans sources, rules and derived SQL
 using the activation planner. It can read source files and contact S3. It skips
 health probes, leaves sessions and approvals intact and makes no database changes.
 A pass does not guarantee migration privileges or that dependencies stay available.
 Resolve failures before sending HUP.
 
-Replace the YAML atomically and send `kill -HUP <pid>`. Onto pauses admissions,
+Atomically replace the `current` symlink with a link to the validated directory
+and send `kill -HUP <pid>`. Serialize promotions. The server stays in the
+old directory until reload, then resolves `ONTO_DIR` again. Other CLI processes
+follow the link immediately. Pause scheduled jobs during the switch. To roll
+back, review the previous grants, preflight the retained version, switch the
+link back and signal again. This does not undo database or external changes.
+For a fixed directory, only replace YAML alone if all dependencies already
+exist at their final paths. Onto pauses admissions,
 drains active requests and invalidates sessions. Wait for `policy activated`
 before treating revocation as complete. A failed reload returns HTTP 503
 until a corrected reload succeeds. Inspect the private `reload_failure` event's
