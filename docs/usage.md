@@ -132,9 +132,21 @@ Discovery streams batches and rechecks large candidate keys using a sort that ca
 spill to temporary disk. Keep sources stable during discovery. It treats each file or part folder as one object. It checks integer and
 text columns across all rows and prefers a unique, nonblank `id` or `*_id`.
 Resolve ambiguous keys with `onto init ./data Customer=id Order=order_id`.
-Unresolved objects are skipped. When retrying a partial import, use a fresh
-directory or move your existing configuration aside. Init never replaces an
-ontology or an existing test suite. Review suggested links and sensitive fields
+Unresolved objects are skipped. If the first pass already saved a project,
+rerun scripted discovery from the same directory with a new draft name.
+
+```sh
+onto init --draft retry ./data Customer=id Order=order_id
+diff -u ontology.yaml ontology.retry.yaml
+```
+
+The draft contains the full discovery result with no grants. Copy only the
+reviewed objects into `ontology.yaml` and adapt cases from `onto.tests.retry.yaml`
+to your existing purposes. Check wildcard grants before adding fields. Run
+`onto test` after merging. Drafts never replace files, activate changes or
+update `.gitignore`. Use a different plain name for another attempt.
+The same prefix works with scripted spreadsheet, REST and database discovery.
+Init never replaces an ontology or an existing test suite. Review suggested links and sensitive fields
 before adding grants. Detection is incomplete. New columns stay unpublished.
 
 ## Monitor source freshness

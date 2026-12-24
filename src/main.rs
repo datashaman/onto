@@ -1129,7 +1129,12 @@ async fn cli(args: Vec<String>) -> Result<()> {
         if dir.starts_with("https://docs.google.com/") && !keys.contains(&"--alias") {
             return guide::run(dir, keys).await;
         }
-        return discover::init(dir, keys).await;
+        if *dir == "--draft" {
+            let [name, source, args @ ..] = keys else { return Err("use onto init --draft NAME SOURCE [options]".into()) };
+            if !plain(name) || source.starts_with("--") { return Err("expected a plain draft name and scripted source".into()); }
+            return discover::init(source, args, Some(name)).await;
+        }
+        return discover::init(dir, keys, None).await;
     }
     match argv[..] {
         ["serve"] => return serve::run(serve::Mode::Shared).await,

@@ -140,15 +140,23 @@ pub fn key(name: &str, keys: &[impl std::fmt::Display], worksheet: bool) -> Resu
     }
 }
 
-fn save(yaml: &str, tests: &str) -> Result<()> {
+pub fn save(yaml: &str, tests: &str, draft: Option<&str>) -> Result<()> {
+    let suffix = draft.map(|name| format!(".{name}")).unwrap_or_default();
     let mut created = vec![];
     let result = (|| {
-        for (path, body) in [("ontology.yaml", yaml), ("onto.tests.yaml", tests)] {
-            let mut f = std::fs::File::create_new(path)?;
+        for (path, body) in [
+            (format!("ontology{suffix}.yaml"), yaml),
+            (format!("onto.tests{suffix}.yaml"), tests),
+        ] {
+            let mut f = std::fs::File::create_new(&path)?;
             created.push(path);
             f.write_all(body.as_bytes())?;
         }
-        discover::ignore_files()
+        if draft.is_some() {
+            Ok(())
+        } else {
+            discover::ignore_files()
+        }
     })();
     if result.is_err() {
         for path in created {
@@ -321,7 +329,7 @@ pub async fn run(input: &str, args: &[&str]) -> Result<()> {
     if std::path::Path::new(".gitignore").is_symlink() {
         return Err("refusing a symlink at .gitignore".into());
     }
-    save(&yaml, &tests)?;
+    save(&yaml, &tests, None)?;
     if let Some((alias, _)) = DOCUMENT.get() {
         println!(
             "For a new shell copy the ID between /d/ and /edit into: export {}_SPREADSHEET_ID='<document-id>'",

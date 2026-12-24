@@ -61,6 +61,7 @@ onto init '<Google Sheets URL>'                        # terminal only
 onto init --guided <directory>                         # select files, keys and grants in a terminal
 onto init --guided <./FILE.xlsx|sheets://alias|database> [--schema NAME]
 onto init <directory> [Object=key ...]
+onto init --draft NAME SOURCE [scripted discovery options]
 onto init <./FILE.xlsx|sheets://alias> [--sheet NAME ...] [Object=key ...]
 onto init https://host/path --alias NAME [--auth bearer|api_key|none] [--items FIELD] [--object NAME]
     [--cursor PARAM FIELD | --offset PARAM LIMIT SIZE | --next FIELD PARAM] [Object=key]
