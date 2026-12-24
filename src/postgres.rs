@@ -2,6 +2,7 @@
 use super::*;
 use crate::discover::Dataset;
 use datafusion::arrow::compute::{CastOptions, cast_with_options};
+use datafusion::arrow::datatypes::SchemaRef;
 use sqlx::{AssertSqlSafe, Connection, PgConnection, Row};
 
 pub fn source(path: &str) -> Result<(&str, &str, &str)> {
@@ -176,21 +177,42 @@ pub async fn discover(alias: &str, args: &[&str]) -> Result<BTreeMap<String, Dat
     Ok(datasets)
 }
 
-pub async fn batch(path: &str, ob: &Object, schema_only: bool, predicates: &[(&str, &str)], private: &[String], fresh: Option<&materialize::Range>) -> Result<RecordBatch> {
+/// A source table as DataFusion sees it. Registration checks the catalog, columns and scope; rows
+/// are read only when a query scans the table, and only the columns that query uses.
+pub struct Table {
+    alias: String,
+    shared: bool,
+    /// `FROM ... WHERE ...` with `$n` placeholders for `binds`.
+    from: String,
+    binds: Vec<String>,
+    /// The tenant's coverage is checked in the same transaction as the read.
+    coverage: Coverage,
+    schema: SchemaRef,
+    /// The connection registration used, kept for the first scan.
+    conn: std::sync::Mutex<Option<PgConnection>>,
+}
+
+impl std::fmt::Debug for Table {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("postgres::Table").field("from", &self.from).finish()
+    }
+}
+
+pub async fn table(path: &str, ob: &Object, schema_only: bool, predicates: &[(&str, &str)], private: &[String], fresh: Option<&materialize::Range>) -> Result<Table> {
     let (alias, schema, table) = source(path)?;
-    let mut conn = connection(alias, !predicates.is_empty()).await?;
+    let shared = !predicates.is_empty();
+    let mut conn = connection(alias, shared).await?;
     let mut tx = read_only(&mut conn).await?;
     let mut tables = catalog(&mut tx, schema, &[table.to_owned()]).await?;
     let data = tables.remove(table).ok_or("missing table")?;
     let mut fields = vec![];
-    let mut select = vec![];
     for name in ob.properties.keys().chain(private) {
         let ty = data.fields.get(name).ok_or(format!("missing or unreadable column {table}.{name}"))?;
         fields.push(Field::new(name, ty.clone(), true));
-        select.push(format!(r#""{name}"::text"#));
     }
     let mut conditions = vec![];
-    for (i, (key, _)) in predicates.iter().enumerate() {
+    let mut binds = vec![];
+    for (i, (key, value)) in predicates.iter().enumerate() {
         let text: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT FROM pg_attribute a JOIN pg_class c ON a.attrelid=c.oid
             JOIN pg_namespace n ON c.relnamespace=n.oid WHERE n.nspname=$1 AND c.relname=$2 AND a.attname=$3
@@ -205,50 +227,107 @@ pub async fn batch(path: &str, ob: &Object, schema_only: bool, predicates: &[(&s
             return Err("scope requires readable text columns".into());
         }
         conditions.push(format!(r#""{key}"::text COLLATE "C" = ${}"#, i + 1));
+        binds.push(value.to_string());
     }
-    let schema_ref = Arc::new(Schema::new(fields));
-    if schema_only {
-        tx.commit().await?;
-        return Ok(RecordBatch::new_empty(schema_ref));
-    }
-    if let Some(rule) = &ob.materialize {
-        let tenant = predicates.first().ok_or("aggregate requires tenant")?.1;
-        if let Some(range) = fresh {
-            rule.check_range(&mut tx, tenant, range).await?;
-            let n = predicates.len();
-            conditions.push(format!(r#""{0}" >= ${1}::text::date AND "{0}" < ${2}::text::date + interval '1 month'"#, rule.date, n+1, n+2));
-        } else {
-            rule.verify(&mut tx, tenant).await.map_err(|_| "aggregate coverage unavailable, check status")?;
+    let coverage = match (&ob.materialize, fresh) {
+        (Some(rule), _) => {
+            let tenant = predicates.first().ok_or("aggregate requires tenant")?.1;
+            if let Some(range) = fresh {
+                let n = binds.len();
+                conditions.push(format!(r#""{0}" >= ${1}::text::date AND "{0}" < ${2}::text::date + interval '1 month'"#, rule.date, n + 1, n + 2));
+                binds.extend([range.start.clone(), range.end.clone()]);
+            }
+            Some((rule.clone(), tenant.to_string(), fresh.cloned()))
         }
-    } else if fresh.is_some() {
-        return Err("summary required".into());
+        (None, Some(_)) => return Err("summary required".into()),
+        (None, None) => None,
+    };
+    // Checked here too, so a stale summary fails every read, even one that never scans it (LIMIT 0).
+    if !schema_only {
+        check_coverage(&coverage, &mut tx).await?;
     }
-    // All identifiers pass plain() before interpolation. No caller SQL reaches PostgreSQL.
-    let mut sql = format!(r#"SELECT {} FROM "{schema}"."{table}""#, select.join(", "));
-    if !conditions.is_empty() {
-        sql.push_str(" WHERE ");
-        sql.push_str(&conditions.join(" AND "));
-    }
-    // shortcut: materialise each configured projection, add streaming and pushdown for large sources.
-    let mut cols = vec![Vec::<Option<String>>::new(); select.len()];
-    let mut query = sqlx::query(AssertSqlSafe(sql));
-    for (_, value) in predicates {
-        query = query.bind(value);
-    }
-    if let Some(range) = fresh {
-        query = query.bind(&range.start).bind(&range.end);
-    }
-    let mut rows = query.fetch(&mut *tx);
-    while let Some(row) = rows.try_next().await? {
-        for (i, col) in cols.iter_mut().enumerate() {
-            let value: Option<&str> = row.try_get(i)?;
-            serve::limits::reserve(64 + 2 * value.map_or(0, str::len))?;
-            col.push(value.map(str::to_owned));
-        }
-    }
-    drop(rows);
     tx.commit().await?;
-    cast(cols, schema_ref)
+    // All identifiers pass plain() before interpolation. No caller SQL reaches PostgreSQL.
+    let mut from = format!(r#" FROM "{schema}"."{table}""#);
+    if !conditions.is_empty() {
+        from.push_str(" WHERE ");
+        from.push_str(&conditions.join(" AND "));
+    }
+    Ok(Table { alias: alias.to_string(), shared, from, binds, coverage, schema: Arc::new(Schema::new(fields)), conn: std::sync::Mutex::new(Some(conn)) })
+}
+
+type Coverage = Option<(materialize::Rule, String, Option<materialize::Range>)>;
+
+async fn check_coverage(coverage: &Coverage, tx: &mut PgConnection) -> Result<()> {
+    if let Some((rule, tenant, fresh)) = coverage {
+        match fresh {
+            Some(range) => rule.check_range(tx, tenant, range).await?,
+            None => rule.verify(tx, tenant).await.map_err(|_| "aggregate coverage unavailable, check status")?,
+        }
+    }
+    Ok(())
+}
+
+impl Table {
+    /// The rows of `schema`'s columns, in one REPEATABLE READ snapshot.
+    // shortcut: each scan materialises its columns; stream batches when sources outgrow the memory budget.
+    async fn read(&self, schema: SchemaRef) -> Result<RecordBatch> {
+        let kept = self.conn.lock().expect("connection lock").take();
+        let mut conn = match kept {
+            Some(c) => c,
+            None => connection(&self.alias, self.shared).await?,
+        };
+        let mut tx = read_only(&mut conn).await?;
+        check_coverage(&self.coverage, &mut tx).await?;
+        let select: Vec<_> = schema.fields().iter().map(|f| format!(r#""{}"::text"#, f.name())).collect();
+        let sql = format!("SELECT {}{}", select.join(", "), self.from);
+        let mut query = sqlx::query(AssertSqlSafe(sql));
+        for value in &self.binds {
+            query = query.bind(value);
+        }
+        let mut cols = vec![Vec::<Option<String>>::new(); select.len()];
+        let mut count = 0;
+        let mut rows = query.fetch(&mut *tx);
+        while let Some(row) = rows.try_next().await? {
+            count += 1;
+            serve::limits::reserve(64)?;
+            for (i, col) in cols.iter_mut().enumerate() {
+                let value: Option<&str> = row.try_get(i)?;
+                serve::limits::reserve(64 + 2 * value.map_or(0, str::len))?;
+                col.push(value.map(str::to_owned));
+            }
+        }
+        drop(rows);
+        tx.commit().await?;
+        if cols.is_empty() {
+            // count(*) and the like read no columns, only how many rows there are.
+            let options = datafusion::arrow::array::RecordBatchOptions::new().with_row_count(Some(count));
+            return Ok(RecordBatch::try_new_with_options(schema, vec![], &options)?);
+        }
+        cast(cols, schema)
+    }
+}
+
+#[async_trait::async_trait]
+impl datafusion::catalog::TableProvider for Table {
+    fn schema(&self) -> SchemaRef {
+        self.schema.clone()
+    }
+
+    fn table_type(&self) -> datafusion::datasource::TableType {
+        datafusion::datasource::TableType::Base
+    }
+
+    async fn scan(
+        &self, _: &dyn datafusion::catalog::Session, projection: Option<&[usize]>, _: &[Expr], _: Option<usize>,
+    ) -> datafusion::error::Result<Arc<dyn datafusion::physical_plan::ExecutionPlan>> {
+        let schema = Arc::new(match projection {
+            Some(p) => self.schema.project(p)?,
+            None => self.schema.as_ref().clone(),
+        });
+        let batch = self.read(schema.clone()).await.map_err(datafusion::error::DataFusionError::External)?;
+        Ok(datafusion::datasource::memory::MemorySourceConfig::try_new_exec(&[vec![batch]], schema, None)?)
+    }
 }
 
 pub fn cast(cols: Vec<Vec<Option<String>>>, schema_ref: Arc<Schema>) -> Result<RecordBatch> {

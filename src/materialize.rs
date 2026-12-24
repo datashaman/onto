@@ -4,7 +4,7 @@ mod tracking;
 use sqlx::{AssertSqlSafe, Connection, PgConnection, Row};
 use std::collections::BTreeSet;
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Clone)]
 #[serde(deny_unknown_fields)]
 pub struct Rule {
     input: String,
@@ -23,7 +23,7 @@ pub struct Rule {
     binding: String,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Clone)]
 #[serde(deny_unknown_fields)]
 struct Tracking {
     dimension: String,
@@ -39,6 +39,7 @@ impl std::fmt::Display for CoverageError {
 }
 impl Error for CoverageError {}
 
+#[derive(Clone)]
 pub struct Range {
     pub object: String,
     pub start: String,
