@@ -45,6 +45,7 @@ mod drift;
 mod status;
 mod materialize;
 mod quality;
+mod metrics;
 mod relationships;
 mod guide;
 mod help;
@@ -1157,6 +1158,7 @@ async fn cli(args: Vec<String>) -> Result<()> {
     if temporal::cli(&o, &user, &argv).await? { return Ok(()); }
     match argv[..] {
         ["explain", purpose, field] => operator::explain(&o, purpose, field)?,
+        ["test", "metrics"] => metrics::run(&o, &user).await?,
         ["test"] => operator::test(&o, &std::fs::read_to_string("onto.tests.yaml")?).await?,
         ["history", object, key] => {
             if !o.objects.contains_key(object) { return Err(format!("unknown object {object}").into()); }

@@ -55,8 +55,8 @@ const COMMANDS: &[Command] = &[
     Command {
         group: "Check access",
         name: "test",
-        summary: "Run the project's policy tests.",
-        forms: &[""],
+        summary: "Run offline policy tests or local metric checks against live data.",
+        forms: &["", "metrics"],
         example: "",
     },
     Command {

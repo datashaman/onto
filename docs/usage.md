@@ -1114,3 +1114,29 @@ sed -e "s/ONTO_ACTION_COMMIT/${ONTO_ACTION_COMMIT:?}/" \
 Review the pins before committing. Change `project` for a nested ontology. The action defaults to the pull request base and head commits. Both must exist locally. To compare other revisions supply full `base` and `candidate` SHAs. The job summary distinguishes review required from comparison unavailable. Completed comparisons export `expand`, `reduce` and `uncertain` counts.
 
 Start with a non-required check. Protect the workflow and decide how your team reviews intentional expansions before requiring it. Keep permissions read-only and never provide secrets or run candidate scripts in this job. The check has no approval override. Keep connected diagnostics out of pull request workflows.
+
+## Check business metrics
+
+Run `onto test metrics` in a trusted local project before publishing a dashboard.
+Unlike offline policy tests, this reads live governed views with edits applied.
+Give the review purpose access to the aggregate and an independently supplied
+finance total for the same period, currency and population. Keep the dashboard
+purpose separate. Save named checks in `onto.metrics.yaml`.
+
+```yaml
+positive:
+  purpose: review
+  assert: SELECT total > 0 FROM revenue
+paid_total:
+  purpose: review
+  reconcile: SELECT r.total, f.total AS expected FROM revenue r CROSS JOIN finance f
+```
+
+Each query must return exactly one row. An assertion requires one true boolean.
+Reconciliation requires two equal, non-null integers or decimals of the same
+type, including precision and scale. Use integer minor units or cast both sides
+explicitly to a common exact type. For grouped results, use a boolean assertion
+that also checks for missing and extra groups. Run against stable inputs because
+checks do not share a transaction. The command prints check names and outcomes
+and exits nonzero on any failure or error. It supplies no identifier justification.
+A passing suite does not automatically publish or block reads.
