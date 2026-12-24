@@ -1471,6 +1471,8 @@ mod tests {
         let ctx = new_ctx();
         register_source(&ctx, "t", path, false).await?;
         let batches = ctx.sql("select id, note from t order by id").await?.collect().await?;
+        assert!(!batches[0].schema().field(0).is_nullable());
+        assert!(batches[0].schema().field(1).is_nullable());
         assert_eq!(batches[0].column(0).as_string::<i32>().value(0), "001");
         let notes = batches[0].column(1).as_string::<i32>();
         assert_eq!(notes.value(0), "line\n\"two\"");
