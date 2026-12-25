@@ -26,6 +26,19 @@ jobs:
           key: release-${{ matrix.platform }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo build --release --locked
+      - name: Test native macOS Keychain
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          keychain="$RUNNER_TEMP/onto-test.keychain-db"
+          password="$(openssl rand -hex 32)"
+          previous="$(security default-keychain -d user | cut -d '"' -f 2)"
+          security create-keychain -p "$password" "$keychain"
+          trap 'security default-keychain -d user -s "$previous"; security delete-keychain "$keychain"' EXIT
+          security default-keychain -d user -s "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          cargo test --locked --release auth::tests::native_round_trip -- --exact | tee "$RUNNER_TEMP/keychain-test.log"
+          grep -F 'test result: ok. 1 passed;' "$RUNNER_TEMP/keychain-test.log"
       - name: Verify packaged CLI
         run: |
           python3 -B tests/policy.py target/release/onto

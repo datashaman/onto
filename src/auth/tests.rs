@@ -201,7 +201,7 @@ async fn refresh_cache_rotation_and_logout() -> Result<()> {
 }
 
 #[test]
-#[ignore = "requires an unlocked desktop keyring"]
+#[cfg_attr(not(target_os = "macos"), ignore = "requires an unlocked desktop keyring")]
 fn native_round_trip() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let service = format!("org.datashaman.onto.test.{}", uuid::Uuid::new_v4());
