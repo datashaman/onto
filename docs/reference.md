@@ -173,6 +173,7 @@ Read the private operator event feed.
 #### onto build
 
 Publish a local derived object and its configured dependencies to Parquet.
+See [Build SQL transforms to Parquet](usage.md#build-sql-transforms-to-parquet).
 
 - `onto build <Object> [--check|--full]`
 
