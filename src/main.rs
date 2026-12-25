@@ -1195,6 +1195,7 @@ async fn cli(args: Vec<String>) -> Result<()> {
         ["build", ref args @ ..] => build::run(&o, args).await?,
         ["explain", purpose, field] => operator::explain(&o, purpose, field)?,
         ["metrics", purpose] => metrics::catalog(&o, purpose)?,
+        ["test", "transforms"] => build::test(&o, &user).await?,
         ["test", "metrics"] => metrics::run(&o, &user).await?,
         ["test"] => operator::test(&o, &std::fs::read_to_string("onto.tests.yaml")?).await?,
         ["history", object, key] => {

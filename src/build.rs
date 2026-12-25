@@ -245,20 +245,36 @@ async fn write_file(
 }
 
 pub async fn run(o: &Ontology, args: &[&str]) -> Result<()> {
-    let (root, check, full) = match args {
-        [name] => (*name, false, false),
-        [name, "--check"] => (*name, true, false),
-        [name, "--full"] => (*name, false, true),
-        _ => return Err("usage: onto build OBJECT [--check|--full]".into()),
+    let (root, mode) = match args {
+        ["--plan"] => ("--all", "--plan"),
+        [name] => (*name, ""),
+        [name, flag @ ("--check" | "--full" | "--plan")] => (*name, *flag),
+        ["--plan", name] => (*name, "--plan"),
+        _ => return Err("usage: onto build OBJECT|--all [--plan|--check|--full]".into()),
     };
-    if !o.objects.get(root).is_some_and(|ob| ob.target.is_some()) {
-        return Err("expected a derived object with materialize.target".into());
-    }
+    let plan = mode == "--plan";
+    let check = plan || mode == "--check";
+    let full = mode == "--full";
+    let roots = o
+        .objects
+        .iter()
+        .filter(|(n, ob)| ob.target.is_some() && (root == "--all" || n.as_str() == root));
     let lock = File::open(".")?;
     lock.try_lock()
         .map_err(|_| "cannot lock project for build")?;
     let ctx = new_ctx();
-    let names = order(o, &ctx, root)?;
+    let mut seen = BTreeSet::new();
+    let mut names = vec![];
+    for (n, _) in roots {
+        names.extend(
+            order(o, &ctx, n)?
+                .into_iter()
+                .filter(|dep| seen.insert(*dep)),
+        );
+    }
+    if names.is_empty() {
+        return Err("expected a derived object with materialize.target".into());
+    }
     let mut inputs = vec![];
     let mut targets = BTreeMap::new();
     let store = storage::open().await?;
@@ -282,6 +298,16 @@ pub async fn run(o: &Ontology, args: &[&str]) -> Result<()> {
     }
     for name in names {
         let ob = &o.objects[name];
+        if plan && ob.target.is_none() {
+            println!(
+                "{name}: {}",
+                if ob.sql.is_none() {
+                    "source"
+                } else {
+                    "virtual"
+                }
+            );
+        }
         let Some(sql) = &ob.sql else { continue };
         let df = project_derived(name, ob, ctx.sql_with_options(sql, read_only()).await?)?;
         if let Some(target) = &ob.target {
@@ -352,8 +378,46 @@ pub async fn run(o: &Ontology, args: &[&str]) -> Result<()> {
             ctx.register_table(name.to_lowercase(), df.into_view())?;
         }
     }
-    if check && !stale.is_empty() {
+    if check && !plan && !stale.is_empty() {
         return Err("build required".into());
+    }
+    Ok(())
+}
+
+pub async fn test(o: &Ontology, user: &str) -> Result<()> {
+    let db = storage::open().await?;
+    let mut failed = false;
+    let mut checked = false;
+    for (name, df) in build_objects(o, Some(&db), &mut BTreeMap::new()).await? {
+        let ob = &o.objects[name];
+        if ob.sql.is_none() {
+            continue;
+        }
+        checked = true;
+        let ctx = new_ctx();
+        ctx.register_table("output", df.into_view())?;
+        let key = format!(r#""{}""#, ob.key);
+        let sql = format!(
+            "SELECT {key} FROM output GROUP BY {key} HAVING {key} IS NULL OR count(*)>1 LIMIT 1"
+        );
+        let valid = ctx
+            .sql(&sql)
+            .await?
+            .collect()
+            .await?
+            .iter()
+            .all(|b| b.num_rows() == 0);
+        println!("{name} key {}", if valid { "pass" } else { "fail" });
+        failed |= !valid;
+    }
+    if !checked {
+        return Err("no SQL transforms".into());
+    }
+    if Path::new("onto.transforms.yaml").try_exists()? {
+        metrics::suite(o, user, "onto.transforms.yaml").await?;
+    }
+    if failed {
+        return Err("transform key checks failed".into());
     }
     Ok(())
 }
