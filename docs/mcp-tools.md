@@ -1,6 +1,6 @@
 # MCP tools
 
-Every Onto MCP session offers **`describe`**, **`query`** and **`get`**.
+Every Onto MCP session offers **`describe`**, **`query`**, **`get`** and the activity tools.
 The other tools depend on the connection, project and permissions.
 Start with [client setup](agents.md#agents-mcp) if you haven't connected yet.
 
@@ -21,8 +21,23 @@ your purpose can use.
 ```
 
 For example, in the [listings project](../examples/listings/README.md),
-`onto mcp listing-maintenance` adds `act_CorrectPrice` to the three standard
-tools. With `onto mcp agent-outreach`, you get just the three standard tools.
+`onto mcp listing-maintenance` adds `act_CorrectPrice`. The `agent-outreach` purpose has no correction tool.
+
+## Activity runs
+
+| Tool | Arguments | What it does |
+|---|---|---|
+| `start_run` | `objective` | Start a journal with a short, non-sensitive objective (1–512 bytes). |
+| `list_runs` | None | Show your latest 100 runs for this purpose. |
+| `get_run` | `run_id` | Return the journal, including ordered events. |
+| `complete_run` | `run_id`, `status`, optional `conclusion` | Close once as `completed`, `failed`, `interrupted` or `abandoned`. The optional caller statement can be up to 2,048 bytes. |
+
+Pass the returned `run_id` on each operation you want to record. Look for
+`x-onto-activity: true` on the input property. An action with an existing
+business field named `run_id` keeps its original meaning and cannot be
+attached this way. The run must belong to the same actor and purpose and,
+in shared mode, the same dataset, tenant and client. Journals survive
+reconnections. See [the worked example](usage.md#trace-an-agent-investigation).
 
 ## Read data
 

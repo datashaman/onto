@@ -8,6 +8,63 @@ For local files start with `onto init --guided ./data`. For scripts use
 [`onto init ./data`](#discover-files) to start with no grants. For APIs,
 see [REST collections](#read-rest-collections).
 
+## Trace an agent investigation
+
+A run groups the MCP calls an agent chooses to record. It gives you a timeline
+of attempts and outcomes alongside the agent's stated objective and conclusion.
+Anyone who can read the journal can see both statements. Keep names, keys,
+identifiers and other sensitive data out of them.
+
+Start `onto mcp listing-maintenance` in the [listings example](../examples/listings/README.md).
+Ask your agent to check how many listings have a price, then record its conclusion.
+The agent makes the following [tool calls](mcp-tools.md#activity-runs), replacing
+`RUN` with the returned `run_id` and filling in the observed count.
+
+```json
+{"name":"start_run","arguments":{"objective":"Check listing price coverage"}}
+{"name":"query","arguments":{"run_id":"RUN","sql":"SELECT COUNT(price) AS priced, COUNT(*) AS total FROM listing","format":"json"}}
+{"name":"complete_run","arguments":{"run_id":"RUN","status":"completed","conclusion":"Found X priced listings out of Y."}}
+```
+
+From the same project and operating system account, inspect the journal.
+
+```sh
+onto runs --purpose listing-maintenance list
+onto runs --purpose listing-maintenance show RUN
+onto runs --purpose listing-maintenance events RUN
+onto runs --purpose listing-maintenance export RUN --format json > investigation.json
+```
+
+Or open **Activity runs** in the local Explorer for that purpose. Choose a
+run and expand an operation for its timestamps and references. Refresh the
+list to see new activity. The query above returns one aggregate row. Its
+event reports one row and the listing object. The counts in the conclusion
+are the caller's claims. To verify them, repeat the query on the same data.
+
+### Interpret a run
+
+- Each admitted call has a `started` event. Pair it with the same `attempt`
+  in a later `returned` or `error` event. A returned response can still report
+  a conflict, rejection or pending review. Use the business status and receipt.
+- For shared approvals, pass the same run ID to `approval_status` to capture
+  the decision. Reviewers' separate actions remain in the shared audit log.
+  Use `onto audit` with the request, approval or receipt ID for investigation.
+- A start without an outcome means the outcome is unknown. A disconnect,
+  timeout or interrupted write can leave this gap. Check history or receipts
+  before retrying. A run can be closed while an admitted operation finishes.
+- A client that disappears leaves an active run. Resume it or close it with
+  `complete_run` and status `interrupted` or `abandoned`. Closing a run
+  neither cancels work nor undoes changes.
+- Calls without a run ID and requests rejected before admission are outside
+  the timeline. A run never grants access or replaces mandatory auditing.
+
+Runs live in the edit database. Setup adds `onto_runs` and `onto_run_events`
+automatically. Back up both with the edit store and protect exported files.
+Events retain operation names, times, statuses and available metadata such as
+object names, result counts and receipt IDs. They omit SQL, record values,
+keys, arguments, justifications and raw error messages. No automatic expiry
+is applied. Start a fresh run when the journal reaches 2,000 events.
+
 ## Guided setup
 
 ### Local files

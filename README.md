@@ -14,6 +14,8 @@ Use the same rules from the CLI, the browser explorer or an MCP client.
   Onto checks permissions with [Cedar](https://www.cedarpolicy.com/). SQL returns
   NULL for hidden fields and zero rows for objects with no readable fields.
   Reading an identifier also requires a justification.
+- **Trace an investigation.** [Inspect activity runs](docs/usage.md#trace-an-agent-investigation)
+  to see which objects an agent queried and follow corrections through approval.
 - **Keep source data intact.** Actions specify which fields can change and which
   rules must pass. Onto records edits in SQLite or PostgreSQL and applies them
   when reading the source. You can inspect who changed a record and why.

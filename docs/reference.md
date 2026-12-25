@@ -253,6 +253,19 @@ Verify or rebuild current corrections from edit history.
 - `onto projection check --all-tenants` — configured shared dataset
 - `onto projection <check|rebuild> <dataset> <tenant>` — shared current edits
 
+#### onto runs
+
+Inspect [activity runs](usage.md#trace-an-agent-investigation) as JSON.
+
+- `onto runs --purpose PURPOSE list`
+- `onto runs --purpose PURPOSE show ID`
+- `onto runs --purpose PURPOSE events ID`
+- `onto runs --purpose PURPOSE export ID --format json`
+
+For a shared operator, replace `--purpose PURPOSE` with
+`DATASET TENANT ACTOR CLIENT PURPOSE`. Use the subject and client ID from
+the assignment. Local commands inspect the current user's MCP runs.
+
 #### onto audit
 
 Inspect local identifier reads, or a shared decision or receipt.
