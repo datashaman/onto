@@ -120,7 +120,7 @@ before relying on a particular workflow.
 | Look up commands, YAML, environment variables and limits | [Reference](docs/reference.md) |
 | Look up available tools, arguments and permissions | [MCP tools](docs/mcp-tools.md) |
 | Connect an MCP client or use the browser | [Agents and explorer](docs/agents.md) · [Tested clients](docs/compatibility.md) |
-| Set up OAuth, tenant access and approvals | [Shared service](docs/shared-service.md) · [Deployment](deploy/README.md) |
+| Set up OAuth, tenant access, source permissions and approvals | [Shared service](docs/shared-service.md) · [Deployment](deploy/README.md) |
 | Build, test or publish Onto | [Development](docs/development.md) · [Validation](docs/validation.md) |
 | Understand design decisions and release criteria | [Specifications](docs/specs/readme.md) |
 

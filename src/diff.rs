@@ -205,6 +205,13 @@ fn compare(a: &Ontology, b: &Ontology) -> Result<Report> {
                     out.control(kind, "uncertain", "", name)
                 }
             }
+            if x.source_acl != y.source_acl {
+                let change = match (&x.source_acl, &y.source_acl) {
+                    (Some(_), Some(_)) => "uncertain",
+                    _ => direction(y.source_acl.is_none()),
+                };
+                out.control("source_acl", change, "", name)
+            }
             match (&x.materialize, &y.materialize) {
                 (Some(a), Some(b)) => {
                     for (kind, changed) in [

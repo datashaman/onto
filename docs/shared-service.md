@@ -14,7 +14,8 @@ silent overwrites and retry keys to prevent duplicate corrections.
 2. Give every source a private text `tenant_key`. Keys must be unique within
    a tenant. Map composite PostgreSQL keys manually. To restrict orders to
    their owner, add `filters: { Order: { owner_id: subject } }` under the purpose.
-   Keep both scope columns out of `properties`. Filters apply independently
+   For multiple readers per row, see [source permissions](#inherit-source-permissions).
+   Keep all scope columns out of `properties`. Filters apply independently
    to each source before links, SQL and edits. Review derived output grants
    and tag sensitive columns on each derived object.
 3. Supply read-only source credentials and a separate PostgreSQL edit database
@@ -67,6 +68,37 @@ with `onto history sales-prod north Order 42`. Shared history uses `onto_edits`
 and ignores legacy edits. Never reuse dataset IDs or record keys for unrelated
 data. Decisions and identifier access go to `onto_audit`. Edits and their audit
 entries commit together. Shared requests skip local audit files and OpenLineage.
+
+## Inherit source permissions
+
+When the source knows who can read each row, export those subject IDs with
+the data. For example, a private text column named `readers` can contain
+`["alice","priya"]`. Add one line to the source object in the sales example.
+
+```yaml
+Order:
+  source: postgres://crm/public/orders
+  tenant_key: tenant_id
+  source_acl: readers
+  key: id
+  properties: {id: {}, customer_id: {}, amount: {}}
+```
+
+Keep `readers` out of `properties`. Use a JSON array encoded as text on
+PostgreSQL and file sources, including S3. In a JSON file the field would
+look like `"readers":"[\"alice\",\"priya\"]"`. Match verified subject IDs
+exactly. An empty list or SQL NULL denies access. Invalid lists grant
+nothing and malformed PostgreSQL data can fail the query.
+
+Every purpose still needs its normal grants. The tenant and any owner filter
+must also match. Onto applies the list before SQL totals, links and edits.
+Reviewers need access too. Changing the list can invalidate pending approvals.
+A tenant-wide materialized summary cannot carry a per-row list.
+
+Onto reads the list when it scans the source. Your export must keep it current.
+For a file snapshot, publish updated rows and permissions together. Check a
+known allowed and denied subject after publishing. `onto diff` compares the
+column configuration only. It cannot detect changes to the list in a row.
 
 ## Correct a record over HTTP MCP
 

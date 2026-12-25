@@ -69,7 +69,14 @@ actions:
 
 Every base object requires a text tenant column and a non-null tenant value for admission. Compare it exactly to the assigned tenant, without case folding or coercion. The tenant column is internal, excluded from properties, wildcard grants, links and action parameters. Reject a missing or incompatible column. Null and unknown tenants never match. Reject unscoped sources, including lookup tables. An object key is unique within its tenant. Fail ambiguous lookups and edits. A PostgreSQL key of `(tenant_id, id)` is valid here even though v0.2.0 discovery skips composite keys. Require manual mapping until discovery supports that shape.
 
-For additional row permissions, a purpose may declare `filters: { Order: { owner_id: subject } }`. This means exact equality between a private, immutable text column and the verified subject. Combine it with the mandatory tenant predicate using AND. Reject unknown bindings and attempts to edit scope columns. Omission means all rows in the assigned tenant for that object, subject to the existing grants. Scope each object independently. A filter on orders does not restrict directly readable customers.
+For additional row permissions, a purpose may declare `filters: { Order: { owner_id: subject } }`. This means exact equality between a private, immutable text column and the verified subject. Combine it with the mandatory tenant predicate using AND. Reject unknown bindings and attempts to edit scope columns. Omitting the purpose filter leaves tenant scope, any source ACL and existing grants in force. Scope each object independently. A filter on orders does not restrict directly readable customers.
+
+An optional `source_acl` names a separate private text column on a shared source.
+Require a JSON array of strings containing the authenticated subject, with exact
+case and no wildcard expansion. Combine this condition with every purpose’s
+predicates. Reject missing or non-text columns and reject ACLs on derived objects
+and tenant-wide materializations. Bind the raw ACL to approval fingerprints and
+recheck both requester and reviewer access. See [source permissions](../shared-service.md#inherit-source-permissions).
 
 ## Enforcement order
 
