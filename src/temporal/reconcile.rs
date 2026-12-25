@@ -70,7 +70,7 @@ impl Reader<'_> {
             db,
             "SELECT e.id,e.object,e.key,e.after,
             (SELECT cursor FROM onto_versions WHERE kind='snapshot' AND seq<=v.seq ORDER BY seq DESC LIMIT 1)
-            FROM edits e LEFT JOIN onto_versions v ON e.id=v.edit AND v.covered
+            FROM edits e LEFT JOIN onto_batch_edits b ON b.edit=e.id LEFT JOIN onto_versions v ON (e.id=v.edit OR b.batch_id=v.cursor) AND v.covered
             WHERE e.id<=$1 AND ($2='' OR (e.object=$2 AND e.key=$3)) ORDER BY e.id",
             cut,
             self.obj,

@@ -161,7 +161,9 @@ impl Reader<'_> {
                 FROM onto_versions v LEFT JOIN onto_decisions d ON d.version=v.cursor
                 LEFT JOIN edits e ON e.id=COALESCE(v.edit,d.original)
                 WHERE v.project=$1 AND v.covered AND v.seq<$2
-                AND (v.kind='snapshot' OR (e.object=$3 AND e.key=$4) OR $5)
+                AND (v.kind='snapshot' OR (e.object=$3 AND e.key=$4) OR $5
+                OR EXISTS(SELECT 1 FROM onto_batch_edits b JOIN edits m ON m.id=b.edit
+                    WHERE b.batch_id=v.cursor AND m.object=$3 AND m.key=$4))
                 ORDER BY v.seq DESC LIMIT 16";
             let derived = self.o.objects.get(self.obj).ok_or("unavailable")?.sql.is_some();
             let page: Vec<(i64, String, String, String, Option<String>)> =

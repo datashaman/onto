@@ -91,7 +91,9 @@ pub async fn connect(url: &str) -> Result<Store> {
     sqlx::raw_sql(activity::SCHEMA).execute(&mut *tx).await?;
     sqlx::raw_sql(temporal::SCHEMA).execute(&mut *tx).await?;
     sqlx::raw_sql(
-        "CREATE OR REPLACE TRIGGER identities_append_only BEFORE UPDATE OR DELETE OR TRUNCATE ON onto_identity_log
+        "CREATE OR REPLACE TRIGGER batch_append_only BEFORE UPDATE OR DELETE OR TRUNCATE ON onto_batch_edits
+        FOR EACH STATEMENT EXECUTE FUNCTION edits_append_only();
+        CREATE OR REPLACE TRIGGER identities_append_only BEFORE UPDATE OR DELETE OR TRUNCATE ON onto_identity_log
         FOR EACH STATEMENT EXECUTE FUNCTION edits_append_only();
         CREATE OR REPLACE TRIGGER versions_append_only BEFORE UPDATE OR DELETE OR TRUNCATE ON onto_versions
         FOR EACH STATEMENT EXECUTE FUNCTION edits_append_only();
@@ -180,7 +182,9 @@ pub async fn local(path: &Path) -> Result<Store> {
     .await?;
     sqlx::raw_sql(activity::SCHEMA).execute(&pool).await?;
     sqlx::raw_sql(temporal::SCHEMA).execute(&pool).await?;
-    sqlx::raw_sql("CREATE TRIGGER IF NOT EXISTS decisions_no_update BEFORE UPDATE ON onto_decisions BEGIN SELECT RAISE(ABORT, 'decisions are append-only'); END;
+    sqlx::raw_sql("CREATE TRIGGER IF NOT EXISTS batch_no_update BEFORE UPDATE ON onto_batch_edits BEGIN SELECT RAISE(ABORT, 'batch members are append-only'); END;
+        CREATE TRIGGER IF NOT EXISTS batch_no_delete BEFORE DELETE ON onto_batch_edits BEGIN SELECT RAISE(ABORT, 'batch members are append-only'); END;
+        CREATE TRIGGER IF NOT EXISTS decisions_no_update BEFORE UPDATE ON onto_decisions BEGIN SELECT RAISE(ABORT, 'decisions are append-only'); END;
         CREATE TRIGGER IF NOT EXISTS decisions_no_delete BEFORE DELETE ON onto_decisions BEGIN SELECT RAISE(ABORT, 'decisions are append-only'); END;
         CREATE TRIGGER IF NOT EXISTS identity_no_update BEFORE UPDATE ON onto_identity_log BEGIN SELECT RAISE(ABORT, 'append only'); END;
         CREATE TRIGGER IF NOT EXISTS identity_no_delete BEFORE DELETE ON onto_identity_log BEGIN SELECT RAISE(ABORT, 'append only'); END;
@@ -428,8 +432,8 @@ impl Store {
 
     pub async fn history(&self, object: &str, key: &str) -> Result<Vec<Value>> {
         const SQL: &str = "SELECT e.id, CAST(e.ts AS TEXT), e.actor, e.purpose, e.action, e.reason, e.before, e.after,
-                           v.undo, v.cursor, (SELECT cursor FROM onto_versions WHERE kind='snapshot' AND seq<=v.seq ORDER BY seq DESC LIMIT 1)
-                           FROM edits e LEFT JOIN onto_versions v ON v.edit=e.id AND v.covered
+                           b.batch_id, v.undo, v.cursor, (SELECT cursor FROM onto_versions WHERE kind='snapshot' AND seq<=v.seq ORDER BY seq DESC LIMIT 1)
+                           FROM edits e LEFT JOIN onto_batch_edits b ON b.edit=e.id LEFT JOIN onto_versions v ON (v.edit=e.id OR b.batch_id=v.cursor) AND v.covered
                            WHERE e.object = $1 AND e.key = $2 ORDER BY e.id";
         type Edit = (
             i64,
@@ -443,6 +447,7 @@ impl Store {
             Option<String>,
             Option<String>,
             Option<String>,
+            Option<String>,
         );
         let rows: Vec<Edit> = match self {
             Self::Replay(..) | Self::Shared(_) => return Err("explicit history scope required".into()),
@@ -452,9 +457,10 @@ impl Store {
         let mut active = BTreeMap::new();
         let mut history: Vec<_> = rows
             .into_iter()
-            .map(|(id, ts, actor, purpose, action, reason, before, after, undo, version, snapshot)| {
+            .map(|(id, ts, actor, purpose, action, reason, before, after, batch, undo, version, snapshot)| {
                 let mut row = json!({ "id":id, "timestamp":ts, "actor":actor, "purpose":purpose, "action":action,
                     "reason":reason, "before":before, "after":after });
+                if let Some(b) = batch {row["batch_id"]=json!(b);}
                 if let Some(v) = version {
                     row["version"] = json!(v);
                     row["snapshot"] = json!(snapshot);
