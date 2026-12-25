@@ -129,6 +129,7 @@ struct Object {
     /// default to Parquet and single files go by their extension.
     format: Option<String>,
     sql: Option<String>,
+    sql_file: Option<String>,
     key: String,
     properties: BTreeMap<String, Property>,
     #[serde(default)]
@@ -271,7 +272,29 @@ fn plain(s: &str) -> bool {
 /// Parse and validate. Names must be plain identifiers (they are spliced into Cedar and SQL),
 /// and every reference must point at a real object, property or purpose.
 fn load(yaml: &str) -> Result<Ontology> {
+    load_with(yaml, |path| read_sql(std::path::Path::new("."), path))
+}
+
+fn read_sql(dir: &std::path::Path, file: &str) -> Result<String> {
+    let root = dir.canonicalize()?;
+    let path = root.join(file);
+    if path.canonicalize()? != path || !path.is_file() { return Err("expected a regular project SQL file".into()); }
+    Ok(std::fs::read_to_string(path)?)
+}
+
+fn load_with(yaml: &str, read: impl Fn(&str) -> Result<String>) -> Result<Ontology> {
     let mut o: Ontology = serde_norway::from_str(yaml)?;
+    for (name, ob) in &mut o.objects {
+        if let Some(file) = &ob.sql_file {
+            if o.security.is_some() || ob.sql.is_some() || ob.source.is_some()
+                || !file.strip_suffix(".sql").is_some_and(|s| s.split('/').all(plain)) {
+                return Err(format!("{name}: use a project-relative sql_file alone in a local project").into());
+            }
+            let sql = read(file).map_err(|_|format!("{name}: cannot read SQL file {file}"))?;
+            if sql.trim().is_empty(){return Err(format!("{name}: empty SQL file").into())}
+            ob.sql = Some(sql);
+        }
+    }
     let check = |ok: bool, msg: String| if ok { Ok(()) } else { Err(msg) };
     build::validate(&mut o)?;
     rest::validate(&mut o)?;

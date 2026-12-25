@@ -102,6 +102,14 @@ fn order<'a>(o: &'a Ontology, ctx: &SessionContext, root: &'a str) -> Result<Vec
         if let Some(sql) = &o.objects[name].sql {
             let stmt = state.sql_to_statement(sql, &state.config().options().sql_parser.dialect)?;
             for table in state.resolve_table_references(&stmt)? {
+                if state.table_functions().contains_key(table.table())
+                    && !o
+                        .objects
+                        .keys()
+                        .any(|n| n.eq_ignore_ascii_case(table.table()))
+                {
+                    continue;
+                }
                 let (dep, _) = o
                     .objects
                     .iter()
@@ -192,6 +200,7 @@ async fn signature(o: &Ontology, store: &Store, deps: &[&str]) -> Result<Option<
         parts.push(serde_json::to_string(&(
             name,
             &ob.sql,
+            &ob.sql_file,
             &ob.source,
             &ob.format,
             &ob.key,
@@ -300,6 +309,14 @@ pub async fn run(o: &Ontology, args: &[&str]) -> Result<()> {
                     None
                 };
                 let tmp = write_file(name, target, df, stamp).await?;
+                for dep in &deps {
+                    let input = &o.objects[*dep];
+                    if let Some(file) = &input.sql_file
+                        && Some(&read_sql(Path::new("."), file)?) != input.sql.as_ref()
+                    {
+                        return Err(format!("{dep}: SQL changed during build").into());
+                    }
+                }
                 if signature(o, &store, &deps).await? != before
                     || temporal::hash(&fs::read("ontology.yaml")?) != o.revision
                 {

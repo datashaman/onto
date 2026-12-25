@@ -15,11 +15,11 @@ fn git(dir: &Path, args: &[&str]) -> Result<String> {
     Ok(String::from_utf8(out.stdout)?)
 }
 
-fn base(dir: &Path, revision: &str) -> Result<String> {
+fn base(dir: &Path, revision: &str, file:&str) -> Result<String> {
     let commit = git(dir, &["rev-parse", "--verify", "--end-of-options", &format!("{revision}^{{commit}}")])?;
     let prefix = git(dir, &["rev-parse", "--show-prefix"])?;
-    let path = format!("{}ontology.yaml", prefix.strip_suffix('\n').ok_or("missing prefix")?);
-    let entry = git(dir, &["ls-tree", commit.trim(), "--", "ontology.yaml"])?;
+    let path = format!("{}{file}", prefix.strip_suffix('\n').ok_or("missing prefix")?);
+    let entry = git(dir, &["ls-tree", commit.trim(), "--", file])?;
     if !entry.starts_with("100644 blob ") && !entry.starts_with("100755 blob ") {
         return Err("not a regular file".into());
     }
@@ -33,8 +33,8 @@ fn read(path: &Path) -> Result<String> {
     Ok(std::fs::read_to_string(path)?)
 }
 
-fn parse(text: &str, side: &str) -> Result<Ontology> {
-    load(text).map_err(|err| {
+fn parse(text: &str, side: &str, read: impl Fn(&str)->Result<String>) -> Result<Ontology> {
+    load_with(text,read).map_err(|err| {
         let loc = err
             .downcast_ref::<serde_norway::Error>()
             .and_then(|e| e.location())
@@ -63,17 +63,21 @@ pub fn run(args: &[&str]) -> Result<bool> {
             read(Path::new(path)).map_err(|_| "base: cannot read regular policy file")?
         }
         [rev] if *rev != "--from" => {
-            base(&dir, rev).map_err(|_| "base: check Git revision, checkout depth and ontology.yaml")?
+            base(&dir, rev,"ontology.yaml").map_err(|_| "base: check Git revision, checkout depth and ontology.yaml")?
         }
         _ => return Err(usage.into()),
     };
     let new = read(&dir.join("ontology.yaml")).map_err(|_| "candidate: cannot read regular ontology.yaml")?;
-    let a = parse(&old, "base")?;
+    let a = parse(&old, "base", |p|match inputs.as_slice(){
+        ["--from",file]=>read_sql(Path::new(file).parent().filter(|d|!d.as_os_str().is_empty()).unwrap_or(Path::new(".")),p),
+        [rev]=>base(&dir,rev,p),
+        _=>unreachable!()
+    })?;
 
-    if old == new {
+    if old == new && a.objects.values().all(|ob|ob.sql_file.is_none()) {
         return Ok(Report::default().print(json) && check);
     }
-    let b = parse(&new, "candidate")?;
+    let b = parse(&new, "candidate",|p|read_sql(&dir,p))?;
     let mut report = compare(&a, &b).map_err(|_| "policy evaluation failed")?;
     if a.security.is_some() || b.security.is_some() {
         report.notices.insert("pending_reviews_invalidated_on_activation".into());
@@ -447,7 +451,7 @@ pub fn purposes(args: &[&str]) -> Result<bool> {
     let dir = std::path::PathBuf::from(std::env::var_os("ONTO_DIR").unwrap_or_else(|| ".".into()));
     let o = parse(
         &read(&dir.join("ontology.yaml")).map_err(|_| "cannot read ontology.yaml")?,
-        "local",
+        "local", |p|read_sql(&dir,p),
     )?;
     if o.security.is_some() || ![left, right].iter().all(|p| o.purposes.contains_key(*p)) {
         return Err("compare requires two declared purposes in a local project".into());

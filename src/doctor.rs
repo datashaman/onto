@@ -95,7 +95,7 @@ pub async fn run(args: &[&str]) -> Result<bool> {
     if !dir.join("onto.tests.yaml").is_file() {
         println!("WARN policy tests missing. Add onto.tests.yaml")
     }
-    let Ok(o) = std::fs::read_to_string(dir.join("ontology.yaml")).map_err(Into::into).and_then(|s| load(&s)) else {
+    let Ok(o) = std::fs::read_to_string(dir.join("ontology.yaml")).map_err(Into::into).and_then(|s| load_with(&s, |p| read_sql(dir,p))) else {
         println!("FAIL ontology.yaml. Check ONTO_DIR, YAML and policy references.\nSKIP dependent checks");
         return Ok(true);
     };
