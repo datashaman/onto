@@ -151,3 +151,9 @@ td button {padding:5px 12px;white-space:pre-wrap}
 .author .impactReview strong {font-size:14px}
 .author .impactReview dt {font-weight:650;margin-top:10px}
 .author .impactReview dd {margin-left:0}
+
+.author #exchange {border-block:1px solid #d7dfd8;padding-bottom:18px;margin-block:20px;overflow-wrap:anywhere}
+.author #exchange label {min-width:0}
+.author #exchange .bar {align-items:end}
+.author #incomingDraft pre {white-space:pre-wrap;overflow-wrap:anywhere}
+.author #incomingDraft {overflow-x:auto}

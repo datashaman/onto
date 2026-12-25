@@ -125,6 +125,21 @@ async function check(browser,width) {
   const download = page.waitForEvent("download");
   await enter("Download ontology.yaml");
   await (await download).saveAs(out);
+  if (!scenario) {
+    await input("Reason for the change").fill("Review <Visit>");
+    const proposal = page.waitForEvent("download");
+    await enter("Download proposal");
+    const file = await (await proposal).path();
+    page.once("dialog",dialog => dialog.accept());
+    await enter("Discard changes");
+    await enter("Review & export");
+    await page.locator("#proposalFile").setInputFiles(file);
+    await page.locator("#incomingDraft").getByText("Review <Visit>",{exact:true}).waitFor();
+    assert.equal(await page.locator("#sidebar").getByText("Visit",{exact:true}).count(),0);
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    await enter("Use as draft");
+    await page.getByText("Configuration valid",{exact:false}).waitFor();
+  }
   // Hold a successful validation until a later invalid edit has been rejected.
   await enter(scenario ? "orders" : "Visit");
   const held = new Promise(resolve => page.route("**/author",async route => {
