@@ -174,7 +174,7 @@ Read the private operator event feed.
 
 Publish a local derived object and its configured dependencies to Parquet.
 
-- `onto build <Object>`
+- `onto build <Object> [--check|--full]`
 
 #### onto refresh
 

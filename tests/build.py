@@ -40,9 +40,23 @@ with tempfile.TemporaryDirectory() as tmp:
     orders = root / "orders.json"
     orders.write_text('{"id":1,"cents":123}\n{"id":2,"cents":-1}\n')
     config.write_text(policy)
+    assert run("build", "Totals", "--check", ok=False).count(": stale") == 2
+    assert not (root / "output").exists()
     result = run("build", "Totals")
     assert result.index("Paid: built") < result.index("Totals: built")
     output = root / "output/totals.parquet"
+    inode = output.stat().st_ino
+    assert run("build", "Totals", "--check").count(": fresh") == 2
+    assert run("build", "Totals").count(": fresh") == 2
+    assert output.stat().st_ino == inode
+    assert run("build", "Totals", "--full").count(": built") == 2
+    config.write_text(policy.replace("sum(cents)", "sum(cents) + 1"))
+    result = run("build", "Totals")
+    assert "Paid: fresh" in result and "Totals: built" in result
+    config.write_text(policy)
+    orders.write_text('{"id":1,"cents":123}\n')
+    assert run("build", "Totals", "--check", ok=False).count(": stale") == 2
+    assert run("build", "Totals").count(": built") == 2
     original = output.read_bytes()
     assert original.startswith(b"PAR1") and output.stat().st_mode & 0o077 == 0
     config.write_text("""objects:
@@ -64,6 +78,21 @@ purposes:
         config.write_text(invalid)
         run("build", "Totals", ok=False)
         assert output.read_bytes() == original
+    config.write_text(policy.replace("[Totals.*]", "[Totals.*, Orders.*]") + """
+actions:
+  Correct:
+    on: Orders
+    set: [cents]
+    rules: ["cents > 0"]
+    purposes: [review]
+""")
+    run("act", "review", "Correct", "1", '{"cents":456}', "invoice")
+    assert run("build", "Totals", "--check", ok=False).count(": stale") == 2
+    assert run("build", "Totals").count(": built") == 2
+    assert run("build", "Totals", "--check").count(": fresh") == 2
+    config.write_text(policy.replace("sum(cents)", "random()").replace("output/totals", "volatile"))
+    assert "Totals: built" in run("build", "Totals")
+    assert "Totals: stale" in run("build", "Totals", "--check", ok=False)
     config.write_text(policy)
     output.write_bytes(b"unrelated")
     run("build", "Totals", ok=False)
