@@ -846,15 +846,15 @@ async fn build_selected<'a>(
 
 #[cfg(test)]
 async fn query(o: &Ontology, pool: &Store, user: &str, purpose: &str, justification: &str, sql: &str) -> Result<Vec<RecordBatch>> {
-    query_for(o, pool, user, purpose, justification, sql, None).await
+    query_for(o, pool, user, purpose, justification, sql, None).await.map(|(rows,_)| rows)
 }
 
-async fn query_for(o: &Ontology, pool: &Store, user: &str, purpose: &str, justification: &str, sql: &str, fresh: Option<&materialize::Range>) -> Result<Vec<RecordBatch>> {
+async fn query_for(o: &Ontology, pool: &Store, user: &str, purpose: &str, justification: &str, sql: &str, fresh: Option<&materialize::Range>) -> Result<(Vec<RecordBatch>,Vec<String>)> {
     let justification = justification.trim();
     let (s, df, inputs) = plan_query(o, pool, user, purpose, justification, sql, fresh).await?;
     let out = serve::limits::collect(df, true).await?;
     report_reads(pool, &s, user, purpose, justification, "query", &inputs).await?;
-    Ok(out)
+    Ok((out,inputs))
 }
 
 async fn plan_query(o: &Ontology, pool: &Store, user: &str, purpose: &str, justification: &str, sql: &str, fresh: Option<&materialize::Range>) -> Result<(Session, DataFrame, Vec<String>)> {

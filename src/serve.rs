@@ -522,110 +522,123 @@ impl Service {
                         {
                             return Err(Status::BAD_REQUEST);
                         }
-                        if shared.is_none() && (generation != Uuid::nil() || name == "reconcile_confirm" || name.starts_with("confirm_")) {
-                            let session = sid.as_deref().ok_or(Status::FORBIDDEN)?;
-                            let data = if generation != Uuid::nil() {
-                                let (data, proposal) = if let Some(action) = name.strip_prefix("preview_") {
-                                    server.propose(action, args, generation, None).await
-                                } else if name == "reconcile_preview" {
-                                    server.reconcile(args, generation, None).await
-                                } else if name == "cancel_preview" {
-                                    Ok((json!({"status":"cancelled"}),None))
-                                } else {
-                                    server.undo(args, generation, &tools).await
-                                }.unwrap_or_else(|_| (json!({"status":"unavailable"}),None));
-                                let mut sessions = self.sessions.lock().unwrap();
-                                let state = sessions.get_mut(session).filter(|s| s.generation == generation).ok_or(Status::CONFLICT)?;
-                                if !state.active() { return Err(Status::FORBIDDEN); }
-                                state.proposal = proposal;
-                                data
-                            } else {
-                                let proposal = {
+                        let mut inputs=args.clone();
+                        let attempt=server.observe(tool,&mut inputs).await.map_err(|_|Status::FORBIDDEN)?;
+                        let args=&inputs;
+                        let mut details=json!({});
+                        let response=async {
+                            if shared.is_none() && (generation != Uuid::nil() || name == "reconcile_confirm" || name.starts_with("confirm_")) {
+                                let session = sid.as_deref().ok_or(Status::FORBIDDEN)?;
+                                let data = if generation != Uuid::nil() {
+                                    let (data, proposal) = if let Some(action) = name.strip_prefix("preview_") {
+                                        server.propose(action, args, generation, None).await
+                                    } else if name == "reconcile_preview" {
+                                        server.reconcile(args, generation, None).await
+                                    } else if name == "cancel_preview" {
+                                        Ok((json!({"status":"cancelled"}),None))
+                                    } else {
+                                        server.undo(args, generation, &tools).await
+                                    }.unwrap_or_else(|_| (json!({"status":"unavailable"}),None));
                                     let mut sessions = self.sessions.lock().unwrap();
-                                    let state = sessions.get_mut(session).ok_or(Status::FORBIDDEN)?;
+                                    let state = sessions.get_mut(session).filter(|s| s.generation == generation).ok_or(Status::CONFLICT)?;
                                     if !state.active() { return Err(Status::FORBIDDEN); }
-                                    if state.proposal.as_ref().is_some_and(|p| p.accepts(name)
-                                        && args["preview_id"] == p.id.to_string() && p.valid()) {
-                                        state.proposal.take()
-                                    } else { None }
-                                };
-                                match proposal {
-                                    Some(p) => server.confirm(p).await.map_err(|_| Status::SERVICE_UNAVAILABLE)?,
-                                    None => json!({"status":"unavailable"}),
-                                }
-                            };
-                            return Ok(success(json!({"structuredContent":data,"content":[{"type":"text","text":data.to_string()}]})));
-                        }
-                        let mut version = None;
-                        let snapshot;
-                        let mut reader = server;
-                        let object = args.get("object").and_then(Value::as_str).unwrap_or("");
-                        let key = args.get("key").and_then(Value::as_str).unwrap_or("");
-                        let mut editable = None;
-                        if let Some((s, scope)) = shared.zip(scope) {
-                            let mut structured = |data: Value| {
-                                trace.business(&data);
-                                let error = matches!(data["status"].as_str(), Some("unavailable" | "conflict" | "idempotency_mismatch"));
-                                success(json!({"isError":error,"structuredContent":data,"content":[{"type":"text","text":data.to_string()}]}))
-                            };
-                            if name == "approval_status" {
-                                let approval_id = args["approval_id"].as_str().ok_or(Status::BAD_REQUEST)?;
-                                let data = scope.review(&s.ontology, name, approval_id).await.map_err(|_| Status::SERVICE_UNAVAILABLE)?;
-                                recorded = true;
-                                return Ok(structured(data.unwrap_or_else(|| json!({"status":"unavailable"}))));
-                            }
-                            let preview = name.starts_with("preview_");
-                            if let Some(action) = name.strip_prefix("act_").or_else(|| name.strip_prefix("preview_")) {
-                                for field in ["expected_version", "idempotency_key"] {
-                                    if preview && field == "idempotency_key" {
-                                        continue;
+                                    state.proposal = proposal;
+                                    data
+                                } else {
+                                    let proposal = {
+                                        let mut sessions = self.sessions.lock().unwrap();
+                                        let state = sessions.get_mut(session).ok_or(Status::FORBIDDEN)?;
+                                        if !state.active() { return Err(Status::FORBIDDEN); }
+                                        if state.proposal.as_ref().is_some_and(|p| p.accepts(name)
+                                            && args["preview_id"] == p.id.to_string() && p.valid()) {
+                                            state.proposal.take()
+                                        } else { None }
+                                    };
+                                    match proposal {
+                                        Some(p) => server.confirm(p).await.map_err(|_| Status::SERVICE_UNAVAILABLE)?,
+                                        None => json!({"status":"unavailable"}),
                                     }
-                                    let value = args[field].as_str().ok_or(Status::BAD_REQUEST)?;
-                                    let uuid = Uuid::parse_str(value).map_err(|_| Status::BAD_REQUEST)?;
-                                    if uuid.to_string() != value {
+                                };
+                                details=activity::evidence(&data);
+                                return Ok(success(json!({"structuredContent":data,"content":[{"type":"text","text":data.to_string()}]})));
+                            }
+                            let mut version = None;
+                            let snapshot;
+                            let mut reader = server;
+                            let object = args.get("object").and_then(Value::as_str).unwrap_or("");
+                            let key = args.get("key").and_then(Value::as_str).unwrap_or("");
+                            let mut editable = None;
+                            if let Some((s, scope)) = shared.zip(scope) {
+                                let mut structured = |data: Value| {
+                                    details=activity::evidence(&data);
+                                    trace.business(&data);
+                                    let error = matches!(data["status"].as_str(), Some("unavailable" | "conflict" | "idempotency_mismatch"));
+                                    success(json!({"isError":error,"structuredContent":data,"content":[{"type":"text","text":data.to_string()}]}))
+                                };
+                                if name == "approval_status" {
+                                    let approval_id = args["approval_id"].as_str().ok_or(Status::BAD_REQUEST)?;
+                                    let data = scope.review(&s.ontology, name, approval_id).await.map_err(|_| Status::SERVICE_UNAVAILABLE)?;
+                                    recorded = true;
+                                    return Ok(structured(data.unwrap_or_else(|| json!({"status":"unavailable"}))));
+                                }
+                                let preview = name.starts_with("preview_");
+                                if let Some(action) = name.strip_prefix("act_").or_else(|| name.strip_prefix("preview_")) {
+                                    for field in ["expected_version", "idempotency_key"] {
+                                        if preview && field == "idempotency_key" {
+                                            continue;
+                                        }
+                                        let value = args[field].as_str().ok_or(Status::BAD_REQUEST)?;
+                                        let uuid = Uuid::parse_str(value).map_err(|_| Status::BAD_REQUEST)?;
+                                        if uuid.to_string() != value {
+                                            return Err(Status::BAD_REQUEST);
+                                        }
+                                    }
+                                    if args["reason"].as_str().is_none_or(|s| s.trim().is_empty()) {
                                         return Err(Status::BAD_REQUEST);
                                     }
+                                    let data = scope.change(&s.ontology, action, args, preview).await.map_err(|_| Status::SERVICE_UNAVAILABLE)?;
+                                    recorded = true;
+                                    return Ok(structured(data));
                                 }
-                                if args["reason"].as_str().is_none_or(|s| s.trim().is_empty()) {
-                                    return Err(Status::BAD_REQUEST);
+                                if name == "get" && s.ontology.actions.values()
+                                    .any(|a| a.on == object && a.purposes.contains(&scope.identity.purpose))
+                                {
+                                    let mut read = (*scope).clone();
+                                    version = read.snapshot(&s.ontology, object, key).await.map_err(|_| Status::SERVICE_UNAVAILABLE)?;
+                                    snapshot = mcp::OntoMcp::shared(s.ontology.clone(), Arc::new(read));
+                                    reader = &snapshot;
+                                    editable = Some(scope);
                                 }
-                                let data = scope.change(&s.ontology, action, args, preview).await.map_err(|_| Status::SERVICE_UNAVAILABLE)?;
-                                recorded = true;
-                                return Ok(structured(data));
                             }
-                            if name == "get" && s.ontology.actions.values()
-                                .any(|a| a.on == object && a.purposes.contains(&scope.identity.purpose))
-                            {
-                                let mut read = (*scope).clone();
-                                version = read.snapshot(&s.ontology, object, key).await.map_err(|_| Status::SERVICE_UNAVAILABLE)?;
-                                snapshot = mcp::OntoMcp::shared(s.ontology.clone(), Arc::new(read));
-                                reader = &snapshot;
-                                editable = Some(scope);
+                            let result = reader.execute(name,args,&mut details).await;
+                            if let Err(e) = &result && let Some(df) = e.downcast_ref::<datafusion::error::DataFusionError>()
+                                && matches!(df.find_root(), datafusion::error::DataFusionError::ResourcesExhausted(_)) {
+                                limits::mark("memory");
                             }
+                            if result.as_ref().is_err_and(|e| e.is::<sqlx::Error>()) {
+                                return Err(Status::SERVICE_UNAVAILABLE);
+                            }
+                            recorded = result.is_ok() && !matches!(name,"describe"|"start_run"|"complete_run"|"list_runs"|"get_run");
+                            tool_error = result.is_err();
+                            let text = result.unwrap_or_else(|e| match e.downcast_ref::<materialize::CoverageError>() {
+                                Some(problem) => problem.to_string(),
+                                None => "operation unavailable".to_owned(),
+                            });
+                            let mut data = json!({"isError":tool_error,"content":[{"type":"text","text":text}]});
+                            if let Some(scope) = editable && !tool_error {
+                                let version = match version {
+                                    Some(v) => v,
+                                    None => scope.initial(object, key).await.map_err(|_| Status::SERVICE_UNAVAILABLE)?,
+                                };
+                                data["_meta"] = json!({"onto/recordVersion":version});
+                            }
+                            Ok(success(data))
+                        }.await;
+                        if let Some(attempt)=attempt {
+                            details["request_id"]=json!(trace.id);
+                            server.runs().finish(attempt,response.is_ok() && !tool_error,details).await.map_err(|_| Status::SERVICE_UNAVAILABLE)?;
                         }
-                        let result = reader.call(name, args).await;
-                        if let Err(e) = &result && let Some(df) = e.downcast_ref::<datafusion::error::DataFusionError>()
-                            && matches!(df.find_root(), datafusion::error::DataFusionError::ResourcesExhausted(_)) {
-                            limits::mark("memory");
-                        }
-                        if result.as_ref().is_err_and(|e| e.is::<sqlx::Error>()) {
-                            return Err(Status::SERVICE_UNAVAILABLE);
-                        }
-                        recorded = result.is_ok() && !matches!(name,"describe"|"start_run"|"complete_run"|"list_runs"|"get_run");
-                        tool_error = result.is_err();
-                        let text = result.unwrap_or_else(|e| match e.downcast_ref::<materialize::CoverageError>() {
-                            Some(problem) => problem.to_string(),
-                            None => "operation unavailable".to_owned(),
-                        });
-                        let mut data = json!({"isError":tool_error,"content":[{"type":"text","text":text}]});
-                        if let Some(scope) = editable && !tool_error {
-                            let version = match version {
-                                Some(v) => v,
-                                None => scope.initial(object, key).await.map_err(|_| Status::SERVICE_UNAVAILABLE)?,
-                            };
-                            data["_meta"] = json!({"onto/recordVersion":version});
-                        }
-                        Ok(success(data))
+                        response
                     }
                     _ => {
                         operation = "unknown".into();

@@ -174,6 +174,69 @@ pub async fn operator(sec: &security::Security, args: &[&str]) -> Result<()> {
     .await
 }
 
+/// Only server-generated metadata is included. Never serialize arguments, rows,
+/// previews, SQL, justifications or errors into an event.
+pub struct Attempt {
+    id: String,
+    operation: String,
+    token: String,
+}
+
+impl Runs<'_> {
+    async fn append(&self, id: &str, event: Value, starting: bool) -> Result<()> {
+        database!(self, db, {
+            let mut tx = db.begin().await?;
+            // Serialize with close. Operations admitted before close can still
+            // report their outcome; a new operation cannot start afterwards.
+            let seq=sqlx::query_scalar::<_,i64>("UPDATE onto_runs SET seq=seq+1 WHERE id=$1 AND workspace=$2 AND owner=$3 AND (NOT $4 OR (status='active' AND seq<2000)) RETURNING seq")
+                .bind(id).bind(&self.workspace).bind(&self.owner).bind(starting).fetch_optional(&mut *tx).await?.ok_or("active run unavailable or full")?;
+            sqlx::query("INSERT INTO onto_run_events(run_id,seq,event) VALUES($1,$2,$3)")
+                .bind(id)
+                .bind(seq)
+                .bind(event.to_string())
+                .execute(&mut *tx)
+                .await?;
+            tx.commit().await?;
+            Ok(())
+        })
+    }
+
+    pub async fn begin(&self, id: &str, operation: &str) -> Result<Attempt> {
+        let token = Uuid::new_v4().to_string();
+        self.append(
+            id,
+            json!({"time":now(),"operation":operation,"attempt":token,"outcome":"started"}),
+            true,
+        )
+        .await?;
+        Ok(Attempt {
+            id: id.into(),
+            operation: operation.into(),
+            token,
+        })
+    }
+
+    pub async fn finish(&self, attempt: Attempt, ok: bool, details: Value) -> Result<()> {
+        self.append(
+            &attempt.id,
+            json!({"time":now(),"operation":attempt.operation,"attempt":attempt.token,
+            "outcome":if ok {"returned"} else {"error"},"details":details}),
+            false,
+        )
+        .await
+    }
+}
+
+pub fn evidence(data: &Value) -> Value {
+    let mut safe = json!({});
+    for key in ["status", "approval_id", "receipt", "edit_id"] {
+        if let Some(v) = data[key].as_str() {
+            safe[key] = json!(v);
+        }
+    }
+    safe
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -192,7 +255,13 @@ mod tests {
             assert!(other.close(id, "completed", None).await.is_err());
             assert_eq!(other.list().await.unwrap(), json!([]));
         }
+        let call = runs.begin(id, "query").await.unwrap();
         runs.close(id, "interrupted", None).await.unwrap();
+        assert!(runs.begin(id, "get").await.is_err());
+        runs.finish(call, false, json!({})).await.unwrap();
+        let events = &runs.get(id).await.unwrap()["events"];
+        assert_eq!(events[0]["attempt"], events[1]["attempt"]);
+        assert_eq!(events[1]["outcome"], "error");
         assert!(runs.close(id, "completed", None).await.is_err());
         assert_eq!(runs.get(id).await.unwrap()["status"], "interrupted");
     }
