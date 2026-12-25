@@ -241,7 +241,11 @@ def server(image):
         query("GRANT UPDATE ON sales.orders TO 'reader'@'%'")
         run("doctor", "--connect", SHOP_DATABASE_URL=url, fail=True)
         run("get", "local", "orders", "10", SHOP_DATABASE_URL=url, fail=True)
-        print(engine, "sources passed", flush=True)
+        from build_database import exercise as publish
+        query("CREATE USER 'writer'@'%' IDENTIFIED BY 'secret17'; GRANT SELECT,INSERT,CREATE,DROP,ALTER ON sales.* TO 'writer'@'%'")
+        publish(binary, engine + "://shop/sales/report", "sales.report", query,
+                SHOP_BUILD_DATABASE_URL=url.replace("reader:", "writer:"))
+        print(engine, "sources and builds passed", flush=True)
     finally:
         docker("rm", "-f", container)
 
