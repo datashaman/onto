@@ -136,3 +136,12 @@ td button {padding:5px 12px;white-space:pre-wrap}
 .identityCards dl {display:block}
 .identityCards dd {margin:0 0 8px}
 .identityCards input[type=radio] {width:auto}
+#activity {margin-top:20px;background:white;border:1px solid #d7dfd8;border-radius:16px;padding:20px;overflow-wrap:anywhere}
+#activity summary {cursor:pointer;font-weight:650}
+#activity .bar {margin-top:12px}
+#activity .bar p {margin:0}
+#journal button {text-align:left;white-space:normal;overflow-wrap:anywhere}
+#journal ol {list-style:none;padding:0 0 0 12px;border-left:2px solid #bdd4ca}
+#journal li {padding:8px 0}
+#journal dt {font-weight:600}
+#journal dd {margin:0 0 8px;font-variant-numeric:tabular-nums}

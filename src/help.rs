@@ -233,6 +233,18 @@ const COMMANDS: &[Command] = &[
     },
     Command {
         group: "Connect and operate",
+        name: "runs",
+        summary: "Inspect activity journals for a local purpose or shared operator scope.",
+        forms: &[
+            "--purpose PURPOSE list",
+            "--purpose PURPOSE show|events ID",
+            "--purpose PURPOSE export ID --format json",
+            "DATASET TENANT ACTOR CLIENT PURPOSE list|show ID|events ID|export ID --format json",
+        ],
+        example: "--purpose listing-maintenance list",
+    },
+    Command {
+        group: "Connect and operate",
         name: "audit",
         summary: "Inspect local identifier reads, or a shared decision or receipt.",
         forms: &["", "<dataset> <tenant> <request-id-or-receipt-or-approval-id>"],
