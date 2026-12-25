@@ -147,6 +147,7 @@ enum Sink {
     File,
     S3(s3::Upload),
     Database(Box<database::Writer>),
+    Staged,
     Missing,
 }
 
@@ -156,9 +157,10 @@ async fn prepare(
     target: &str,
     check: bool,
     df: &DataFrame,
+    writers: &mut BTreeMap<String, Box<database::Writer>>,
 ) -> Result<(Sink, Option<String>)> {
     if Connector::of(target).database() {
-        let (writer, saved) = database::prepare(target, name, &o.objects[name], df, check).await?;
+        let (writer, saved) = database::prepare(target, name, &o.objects[name], df, check, writers.remove(database::group(target))).await?;
         return Ok((
             writer.map_or(Sink::Missing, |w| Sink::Database(Box::new(w))),
             saved,
@@ -364,7 +366,7 @@ async fn execute(o: &mut Ontology, args: &[&str], user: &str, writers: &mut BTre
         if let Some(target) = &ob.target {
             let (deps, before) = targets.remove(name).unwrap();
             let downstream = targets.values().any(|(deps, _)| deps.contains(&name));
-            let (mut sink, saved) = prepare(o, name, target, check, &df).await?;
+            let (mut sink, saved) = prepare(o, name, target, check, &df, writers).await?;
             let deterministic = temporal::deterministic(df.logical_plan()).is_ok();
             let reusable =
                 deterministic && before.is_some() && !deps.iter().any(|d| stale.contains(d));
@@ -431,11 +433,11 @@ async fn execute(o: &mut Ontology, args: &[&str], user: &str, writers: &mut BTre
                 }
                 if verify {
                     if let Sink::Database(writer) = sink {
-                        let writer = writers.entry(name.to_owned()).or_insert(writer);
+                        let writer = writers.entry(database::group(target).to_owned()).or_insert(writer);
                         writer.stage(tmp.path(), stamp, ob.replace_on.as_deref()).await?;
                         tmp = tempfile::NamedTempFile::new()?;
                         writer.export(tmp.as_file_mut(), schema).await?;
-                        sink = Sink::Missing;
+                        sink = Sink::Staged;
                     }
                     let candidate = read_staged(tmp.path()).await?;
                     ctx.register_table(name.to_lowercase(), candidate.clone().into_view())?;
@@ -456,7 +458,7 @@ async fn execute(o: &mut Ontology, args: &[&str], user: &str, writers: &mut BTre
                         }
                     }
                     Sink::S3(upload) => upload.publish(name, tmp.path(), stamp).await?,
-                    Sink::Missing => return Err("missing build writer".into()),
+                    Sink::Missing | Sink::Staged => return Err("missing build writer".into()),
                 }
                 if local {
                     tmp.persist(target)?;
@@ -489,13 +491,19 @@ async fn execute(o: &mut Ontology, args: &[&str], user: &str, writers: &mut BTre
         for (name, _, _, _, deps, before) in &pending {
             ensure_unchanged(o, &store, name, deps, before).await?;
         }
+        let mut committed = BTreeSet::new();
         for (name, sink, tmp, stamp, _, _) in pending {
             let target = o.objects[name].target.as_deref().unwrap();
             match sink {
                 Sink::File => { tmp.persist(target)?; }
                 Sink::S3(upload) => upload.publish(name, tmp.path(), stamp.as_deref()).await?,
-                Sink::Missing => writers.get_mut(name).ok_or("missing staged database writer")?.commit().await?,
-                Sink::Database(_) => unreachable!(),
+                Sink::Staged => {
+                    let group = database::group(target);
+                    if committed.insert(group) {
+                        writers.get_mut(group).ok_or("missing staged database writer")?.commit().await?;
+                    }
+                }
+                Sink::Missing | Sink::Database(_) => unreachable!(),
             }
             println!("{name}: verified and built {target}");
         }

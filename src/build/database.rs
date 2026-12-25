@@ -290,12 +290,18 @@ pub(super) struct Writer {
     stage: Option<String>,
 }
 
+// SQLite holds one write lock per file. Other engines stage each target separately.
+pub(super) fn group(target: &str) -> &str {
+    target.split_once('#').map_or(target, |(file, _)| file)
+}
+
 pub(super) async fn prepare(
     target: &str,
     name: &str,
     ob: &Object,
     df: &DataFrame,
     check: bool,
+    previous: Option<Box<Writer>>,
 ) -> Result<(Option<Writer>, Option<String>)> {
     let t = Table::parse(target)?;
     let mut columns = vec![];
@@ -335,8 +341,14 @@ pub(super) async fn prepare(
         "onto:{}:",
         temporal::hash(format!("{name}:{}", ob.key).as_bytes())
     );
-    let Some(mut db) = t.open(check).await.map_err(safe_error)? else {
-        return Ok((None, None));
+    let mut db = if let Some(writer) = previous {
+        // The previous table has already been exported for downstream checks.
+        writer.db
+    } else {
+        let Some(db) = t.open(check).await.map_err(safe_error)? else {
+            return Ok((None, None));
+        };
+        db
     };
     let saved = t
         .inspect(&mut db, &columns, &owner)
@@ -482,7 +494,7 @@ impl Writer {
             Engine::Sqlite => {
                 if field.is_some() {
                     sqlx::query(AssertSqlSafe(format!(
-                        "CREATE TEMP TABLE onto_previous AS SELECT * FROM {table}"
+                        "CREATE TEMP TABLE __onto_previous AS SELECT * FROM {table}"
                     )))
                     .execute(&mut *db)
                     .await?;
@@ -499,7 +511,8 @@ impl Writer {
                 .await?;
                 load_rows(db, path, table, false).await?;
                 if let Some(f) = field {
-                    sqlx::query(AssertSqlSafe(format!(r#"INSERT INTO {table} SELECT p.* FROM onto_previous p LEFT JOIN {table} n ON p."{f}"=n."{f}" WHERE n."{f}" IS NULL"#))).execute(&mut *db).await?;
+                    sqlx::query(AssertSqlSafe(format!(r#"INSERT INTO {table} SELECT p.* FROM __onto_previous p LEFT JOIN {table} n ON p."{f}"=n."{f}" WHERE n."{f}" IS NULL"#))).execute(&mut *db).await?;
+                    sqlx::query("DROP TABLE temp.__onto_previous").execute(&mut *db).await?;
                 }
             }
             _ => {

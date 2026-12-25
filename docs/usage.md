@@ -1306,8 +1306,10 @@ targets published. Verification checks the combined result for both key
 merges and partition replacement. PostgreSQL and SQLite hold transactions
 open during checks. MySQL and MariaDB keep the new table separate until
 the final rename. Allow time and disk space to export the combined table.
-Use one SQLite target per database file in a verified build, since each
-writer needs its own write lock.
+All selected SQLite tables in the same file share one transaction and
+commit together. For example, `sqlite://./warehouse.db#orders` and
+`sqlite://./warehouse.db#totals` change together with `onto build --all --verify`.
+Separate files and other destinations commit independently.
 
 ## Merge keys or replace partitions
 
