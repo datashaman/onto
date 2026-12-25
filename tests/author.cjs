@@ -118,6 +118,7 @@ async function check(browser,width) {
   }
   await enter("Review & export");
   await page.getByText("Configuration valid",{exact:false}).waitFor();
+  if (!scenario) await page.locator(".impactReview").getByText("Visit.listing → Listing",{exact:false}).waitFor();
   const row = page.locator("#access details").filter({hasText:scenario ? "local" : "listing-maintenance"}).locator("tr").filter({hasText:scenario ? "field customers.email" : "field Visit.contact"});
   assert.equal(await row.locator("td").last().innerText(),"denied");
   assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));

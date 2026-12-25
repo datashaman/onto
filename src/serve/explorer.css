@@ -145,3 +145,9 @@ td button {padding:5px 12px;white-space:pre-wrap}
 #journal li {padding:8px 0}
 #journal dt {font-weight:600}
 #journal dd {margin:0 0 8px;font-variant-numeric:tabular-nums}
+
+.author .impactReview {padding:18px;background:#eff7f2;border:1px solid #c4ddd1;border-radius:12px;overflow-wrap:anywhere}
+.author .impactReview h2 {margin-top:0}
+.author .impactReview strong {font-size:14px}
+.author .impactReview dt {font-weight:650;margin-top:10px}
+.author .impactReview dd {margin-left:0}
