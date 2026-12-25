@@ -1094,6 +1094,111 @@ and fixed decimals up to 38 digits with scale between zero and precision
 retain their types. Other values, including UUIDs and timestamps, use
 PostgreSQL's text representation.
 
+## Plan and test SQL transforms
+
+In a local project, keep each transform in a regular project-relative
+`.sql` file or use inline `sql`. Choose one definition per object. For
+example, add this object under `objects` in the listings project.
+
+```yaml
+  StreetLeader:
+    sql_file: transforms/street_leader.sql
+    key: listing_id
+    properties: {listing_id: {}, street_id: {}, rate: {}}
+    materialize: {target: output/leaders.parquet}
+```
+
+Save the following query in `transforms/street_leader.sql`. It picks one
+listing per street and breaks ties using the listing ID.
+
+```sql
+WITH priced AS (
+  SELECT listing_id, street_id, CAST(price AS DOUBLE) / area_m2 AS rate
+  FROM Listing WHERE area_m2 > 0 AND price IS NOT NULL
+), ranked AS (
+  SELECT *, row_number() OVER (
+    PARTITION BY street_id ORDER BY rate DESC, listing_id
+  ) AS position_in_street
+  FROM priced
+)
+SELECT listing_id, street_id, rate FROM ranked WHERE position_in_street = 1
+```
+
+Use letters, digits, underscores and hyphens for directory and file names.
+Avoid symlinks. Include SQL files in version control. Onto checks changes
+to SQL content for build freshness, policy diffs and snapshot compatibility.
+Restart long-running processes after changing a definition. The same
+read-only DataFusion rules apply to inline and external SQL. Registered
+table functions such as `range(1, 4)` can supply rows in a build.
+
+```sh
+onto build --plan
+onto test transforms
+onto build --all
+onto build --all --check
+```
+
+The plan lists sources, virtual steps and fresh or stale targets in
+dependency order. It can open sources, the edit store and publication
+connections but publishes nothing. Use `onto build StreetLeader --plan`
+to inspect one chain. A plan can succeed with stale targets. A freshness
+check exits nonzero for stale targets. Building all targets visits shared
+dependencies once.
+
+`onto test transforms` checks live derived outputs for duplicate or null
+keys and null partition values. It runs as a trusted local operator and
+publishes nothing. To check business rules too, add `onto.transforms.yaml`
+using the same purpose-scoped checks as `onto.metrics.yaml`. For example,
+the listings project's owner can check that every street occurs once.
+
+```yaml
+one_leader_per_street:
+  purpose: owner
+  assert: SELECT count(*) > 0 AND count(*) = count(DISTINCT street_id) FROM StreetLeader
+```
+
+## Merge keys or replace partitions
+
+By default, a stale target gets the full query result. To keep previously
+published rows across batches, choose **one** of the following strategies
+in the object's `materialize` block.
+
+```yaml
+materialize:
+  target: output/orders.parquet
+  merge: true
+```
+
+A merge replaces matching object keys, inserts new keys and preserves keys
+absent from the batch. To remove obsolete rows within a group, deliver the
+complete group and use its column as the partition instead.
+
+```yaml
+materialize:
+  target: postgres://warehouse/reporting/orders
+  replace_partitions: order_day
+```
+
+Each incoming day replaces all previously published rows for that day.
+Missing days survive. An empty batch clears nothing. Use a declared,
+non-null partition column and a unique non-null object key. A key that
+moves between days must have its old day replaced too. With either strategy,
+the first build publishes just the incoming batch.
+
+**Use `--full` only with complete input.** It discards previously retained
+rows throughout the requested chain. Use it after a definition change that
+should also affect history. Onto runs the SQL you supply on each stale build.
+Supply the batch through the source or a SQL filter. Onto does not track a
+source watermark or infer deletions.
+
+All six destinations support both strategies. PostgreSQL changes matching
+rows in a transaction. SQLite, MySQL and MariaDB preserve other rows during
+table replacement. Local and S3 Parquet combine previous and incoming rows
+into a new file, so allow temporary disk space and grant the S3 writer
+permission to read the previous object. Partitions here are logical groups
+within a target. A downstream build consumes the accumulated result, while
+ordinary queries and transform tests evaluate the current SQL.
+
 ## Build SQL transforms to Parquet
 
 Choose a local file, [S3 object](#publish-to-s3) or [database table](#publish-to-a-database).
@@ -1235,7 +1340,7 @@ finite floating-point values use double precision and strings use text
 explicitly in SQL, for example `CAST(amount AS VARCHAR)` for exact decimal text.
 
 For all destinations, `--check` inspects freshness without publishing and
-`--full` rebuilds the chain. Each changed target is replaced in full.
+`--full` rebuilds the chain. See [incremental builds](#merge-keys-or-replace-partitions) before using it on batch inputs.
 A changed remote or database intermediate feeds downstream steps from its
 local staging file. A fresh one can be evaluated from its SQL if a downstream
 step needs rebuilding. Keep inputs stable and allow local temporary space.
