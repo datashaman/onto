@@ -395,6 +395,10 @@ footer .brand {
   }
 }
 @media (max-width: 520px) {
+  nav {
+    gap: 10px;
+    justify-content: space-between;
+  }
   .wrap {
     width: 90%;
   }
