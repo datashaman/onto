@@ -1096,6 +1096,7 @@ PostgreSQL's text representation.
 
 ## Build SQL transforms to Parquet
 
+Choose a local file, [S3 object](#publish-to-s3) or [database table](#publish-to-a-database).
 A derived object runs its SQL when you query it. To save the result for
 another project or a downstream job, add `materialize.target`. For example,
 add this object under `objects` in the [listings project](../examples/listings/ontology.yaml).
@@ -1147,6 +1148,91 @@ successful write. If a later step fails, earlier files may already be new.
 - Database, URL and spreadsheet inputs and volatile expressions such as
   `random()` require a rebuild on every run. Schedule the build itself for
   these sources.
+
+## Publish to S3
+
+In the [StreetCounts example](#build-sql-transforms-to-parquet), change the target line to
+
+```yaml
+    materialize: {target: s3://analytics/derived/street_counts.parquet}
+```
+
+Give the operator a dedicated writer for the destination prefix. Set
+`ONTO_BUILD_AWS_ACCESS_KEY_ID`, `ONTO_BUILD_AWS_SECRET_ACCESS_KEY` and
+`ONTO_BUILD_AWS_REGION`. For temporary credentials also set
+`ONTO_BUILD_AWS_SESSION_TOKEN`. Use `ONTO_BUILD_AWS_ENDPOINT` for compatible
+services. Reserve `ONTO_BUILD_AWS_ALLOW_HTTP=true` for isolated test endpoints.
+Ordinary S3 reads continue to use `AWS_*`.
+
+Run `onto build StreetCounts`. The writer needs permission to inspect the
+object, distinguish a missing key from denied access and put the object.
+Use a private bucket. Output contains **unmasked data**. The endpoint must
+support conditional PUT and preserve user metadata. Onto checks ownership,
+then sends the new object and freshness metadata in one request. A conflicting
+write fails even with `--full`. Inspect the destination before retrying.
+
+Each build stages one Parquet file locally and buffers the upload in memory.
+The limit is 512 MiB per object. Use a unique key outside source prefixes
+with the same path component rules as local Parquet.
+
+## Publish to a database
+
+Replace the `materialize` line in the [StreetCounts example](#build-sql-transforms-to-parquet)
+with one of these targets. Quote SQLite URLs to keep the table name in the value.
+
+| Engine | Target | Writer configuration |
+|---|---|---|
+| SQLite | `'sqlite://./warehouse.db#street_counts'` | Private project file |
+| PostgreSQL | `postgres://warehouse/reporting/street_counts` | `WAREHOUSE_BUILD_DATABASE_URL` |
+| MySQL | `mysql://warehouse/reporting/street_counts` | `WAREHOUSE_BUILD_DATABASE_URL` |
+| MariaDB | `mariadb://warehouse/reporting/street_counts` | `WAREHOUSE_BUILD_DATABASE_URL` |
+
+Try SQLite locally with this line under `StreetCounts`.
+
+```yaml
+    materialize: {target: 'sqlite://./warehouse.db#street_counts'}
+```
+
+```sh
+onto build StreetCounts
+onto build StreetCounts --check
+sqlite3 warehouse.db 'SELECT * FROM street_counts'
+```
+
+Onto creates the table on the first build. Use a dedicated output database
+or schema. Keep the tables independent, with no foreign keys, custom indexes
+or triggers. Protect access to **all published values**. Onto checks the
+ownership marker and physical columns before rebuilding. A different key
+or incompatible schema requires a new target. Leave table comments and
+SQLite table definitions intact. Freshness tracks inputs, so use `--full`
+to repair changed rows.
+
+- **SQLite** creates an owner-only file in an existing directory. Use a
+  separate `.db`, `.sqlite` or `.sqlite3` file with mode 0600 and no links.
+  Table replacement runs in one transaction.
+- **PostgreSQL** uses a temporary staging table and replaces rows in one
+  transaction. Give the writer TEMP on the database and USAGE and CREATE
+  on the schema. Use `sslmode=verify-full` for TCP.
+- **MySQL and MariaDB** use a `mysql://` writer URL selecting the named
+  database. Use verified TLS with `ssl-ca` or a local socket. Grant SELECT,
+  INSERT, CREATE, DROP and ALTER within the output database. Onto loads
+  an InnoDB staging table, then renames both tables atomically. An interrupted
+  job can leave `__onto_new_` or `__onto_old_` tables. Check for active
+  builds before removing leftovers.
+
+Only the operator needs `<ALIAS>_BUILD_DATABASE_URL`. Keep it separate from
+the reader and edit-store credentials. The declared key becomes a non-null
+primary key. Integers must fit signed 64 bits. Booleans become 0 or 1,
+finite floating-point values use double precision and strings use text
+(MySQL and MariaDB text keys allow 512 characters). Cast other types
+explicitly in SQL, for example `CAST(amount AS VARCHAR)` for exact decimal text.
+
+For all destinations, `--check` inspects freshness without publishing and
+`--full` rebuilds the chain. Each changed target is replaced in full.
+A changed remote or database intermediate feeds downstream steps from its
+local staging file. A fresh one can be evaluated from its SQL if a downstream
+step needs rebuilding. Keep inputs stable and allow local temporary space.
+Publication is atomic per target. A later failure leaves earlier successes in place.
 
 ## Review policy changes
 

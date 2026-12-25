@@ -172,8 +172,9 @@ Read the private operator event feed.
 
 #### onto build
 
-Publish a local derived object and its configured dependencies to Parquet.
-See [Build SQL transforms to Parquet](usage.md#build-sql-transforms-to-parquet).
+Publish a derived object and its configured dependencies from a local project.
+Choose [local Parquet](usage.md#build-sql-transforms-to-parquet),
+[S3](usage.md#publish-to-s3) or a [database table](usage.md#publish-to-a-database).
 
 - `onto build <Object> [--check|--full]`
 
@@ -402,6 +403,8 @@ column types per file, and scans use the listed sizes instead of a request per f
 |---|---|
 | `<ALIAS>_SPREADSHEET_ID` | Google document ID for the alias |
 | `<ALIAS>_ACCESS_TOKEN` | optional external Sheets OAuth token, overrides [browser login](usage.md#sign-in-to-google-sheets) |
+| `<ALIAS>_BUILD_DATABASE_URL` | Dedicated PostgreSQL, MySQL or MariaDB writer for `onto build` |
+| `ONTO_BUILD_AWS_*` | [S3 build credentials and region](usage.md#publish-to-s3) |
 | `<ALIAS>_DATABASE_URL` | PostgreSQL, MySQL or MariaDB source connection, for example `CRM_DATABASE_URL` |
 | `<ALIAS>_HTTP_URL` | Exact public HTTPS collection endpoint for the uppercase alias |
 | `<ALIAS>_ACCESS_TOKEN`, `<ALIAS>_API_KEY` | REST bearer token or X-API-Key, selected by `http.auth` |
