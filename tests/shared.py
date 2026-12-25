@@ -1695,6 +1695,12 @@ if __name__ == "__main__":
             sql("GRANT CREATE ON SCHEMA public TO reader", "log")
             assert "table owner" in doctor(1, 0, "--preflight", DATABASE_URL=reader)
             sql("REVOKE CREATE ON SCHEMA public FROM reader", "log")
+            sql("ALTER TABLE onto_versions RENAME COLUMN initial TO broken", "log")
+            assert "onto_versions.initial" in doctor(1, 0, "--preflight")
+            sql("ALTER TABLE onto_versions RENAME COLUMN broken TO initial", "log")
+            sql("ALTER TABLE onto_audit ALTER COLUMN outcome TYPE varchar", "log")
+            assert "onto_audit.outcome" in doctor(1, 0, "--preflight")
+            sql("ALTER TABLE onto_audit ALTER COLUMN outcome TYPE text", "log")
             project_reload(doctor)
         budgets()
         try:

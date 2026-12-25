@@ -45,7 +45,8 @@ The edit check distinguishes a connection failure, a missing or incomplete
 schema, missing CREATE permission and missing table ownership. Confirm the
 database and search path first. On a new store, one authorized `onto serve`
 startup creates the tables. Investigate a partial migration before restarting.
-The check does not exercise DDL or guarantee that dependencies stay available.
+It checks required column names and PostgreSQL types on all six shared tables.
+It does not exercise DDL or guarantee that dependencies stay available.
 Resolve failures before sending HUP.
 
 Atomically replace the `current` symlink with a link to the validated directory
