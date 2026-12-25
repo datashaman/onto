@@ -1,12 +1,19 @@
-//! A single conditional PUT publishes data and its freshness token together.
+//! Publish data and freshness metadata together with a conditional PUT or multipart completion.
 use super::*;
 use object_store::{
     Attribute, GetOptions, ObjectStore, PutMode, PutOptions, UpdateVersion, aws::AmazonS3Builder,
     path::Path as Key,
 };
+use object_store::{
+    ClientOptions, HeaderMap, PutMultipartOptions, aws::AmazonS3, multipart::MultipartStore,
+};
+use std::io::Read;
 
-pub(super) struct Upload {
-    store: Arc<dyn ObjectStore>,
+const PART: u64 = 8 * 1024 * 1024;
+
+pub(super) struct Upload<S = AmazonS3> {
+    store: Arc<S>,
+    builder: Box<AmazonS3Builder>,
     key: Key,
     mode: PutMode,
 }
@@ -56,17 +63,19 @@ pub(super) async fn prepare(name: &str, target: &str) -> Result<(Upload, Option<
     }
     let store = Arc::new(
         builder
+            .clone()
             .build()
             .map_err(|_| "invalid S3 writer configuration")?,
     );
-    inspect(store, key.into(), name).await
+    inspect(store, key.into(), name, builder).await
 }
 
-async fn inspect(
-    store: Arc<dyn ObjectStore>,
+async fn inspect<S: ObjectStore>(
+    store: Arc<S>,
     key: Key,
     name: &str,
-) -> Result<(Upload, Option<String>)> {
+    builder: AmazonS3Builder,
+) -> Result<(Upload<S>, Option<String>)> {
     let (mode, saved) = match store
         .get_opts(
             &key,
@@ -99,15 +108,20 @@ async fn inspect(
             )
         }
     };
-    Ok((Upload { store, key, mode }, saved))
+    Ok((
+        Upload {
+            store,
+            key,
+            mode,
+            builder: Box::new(builder),
+        },
+        saved,
+    ))
 }
 
-impl Upload {
+impl<S: ObjectStore + MultipartStore> Upload<S> {
     pub(super) async fn publish(self, name: &str, file: &Path, stamp: Option<&str>) -> Result<()> {
-        // Bound memory for the conditional single-request upload.
-        if file.metadata()?.len() > 512 * 1024 * 1024 {
-            return Err("S3 build exceeds 512 MiB".into());
-        }
+        let len = file.metadata()?.len();
         let mut opts = PutOptions {
             mode: self.mode,
             ..Default::default()
@@ -122,30 +136,116 @@ impl Upload {
                 sig.to_owned().into(),
             );
         }
-        self.store
-            .put_opts(&self.key, fs::read(file)?.into(), opts)
+        if len <= PART {
+            self.store
+                .put_opts(&self.key, fs::read(file)?.into(), opts)
+                .await
+                .map_err(|_| "S3 publication failed or target changed")?;
+            return Ok(());
+        }
+        // Only CompleteMultipartUpload may replace the object. Sign the condition
+        // on that request alone, never on part uploads or aborts.
+        let mut headers = HeaderMap::new();
+        match opts.mode {
+            PutMode::Create => headers.insert("if-none-match", "*".parse()?),
+            PutMode::Update(version) => {
+                headers.insert("if-match", version.e_tag.ok_or("missing S3 ETag")?.parse()?)
+            }
+            _ => return Err("missing S3 write condition".into()),
+        };
+        let allow_http = self
+            .builder
+            .get_config_value(&"aws_allow_http".parse()?)
+            .is_some_and(|s| s == "true");
+        let finish = self
+            .builder
+            .with_client_options(
+                ClientOptions::default()
+                    .with_allow_http(allow_http)
+                    .with_default_headers(headers),
+            )
+            .build()
+            .map_err(|_| "invalid S3 writer configuration")?;
+        let size = part_size(len)?;
+        let mut input = File::open(file)?;
+        let id = self
+            .store
+            .create_multipart_opts(
+                &self.key,
+                PutMultipartOptions {
+                    attributes: opts.attributes,
+                    ..Default::default()
+                },
+            )
             .await
-            .map_err(|_| "S3 publication failed or target changed")?;
+            .map_err(|_| "cannot initiate S3 upload")?;
+        let result: Result<()> = async {
+            let mut remaining = len;
+            let mut parts = vec![];
+            while remaining > 0 {
+                let n = remaining.min(size);
+                let mut buf = vec![0; n as usize];
+                input.read_exact(&mut buf)?;
+                parts.push(
+                    self.store
+                        .put_part(&self.key, &id, parts.len(), buf.into())
+                        .await?,
+                );
+                remaining -= n;
+            }
+            finish.complete_multipart(&self.key, &id, parts).await?;
+            Ok(())
+        }
+        .await;
+        if result.is_err() {
+            if self.store.abort_multipart(&self.key, &id).await.is_err() {
+                return Err(
+                    "S3 upload failed and cleanup could not be confirmed, check incomplete uploads"
+                        .into(),
+                );
+            }
+            return Err("S3 multipart publication failed or target changed".into());
+        }
         Ok(())
     }
+}
+
+fn part_size(len: u64) -> Result<u64> {
+    // S3 accepts at most 10,000 parts, each at most 5 GiB.
+    let size = PART.max(len.div_ceil(10_000));
+    if size > 5 * 1024 * 1024 * 1024 {
+        return Err("object exceeds S3 multipart capacity".into());
+    }
+    Ok(size)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use object_store::{ObjectStoreExt, memory::InMemory};
+    #[test]
+    fn scale_only_for_the_part_count_limit() {
+        assert_eq!(part_size(513 * 1024 * 1024).unwrap(), PART);
+        assert_eq!(part_size(PART * 10_000 + 1).unwrap(), PART + 1);
+        assert!(part_size(5 * 1024 * 1024 * 1024 * 10_000 + 1).is_err());
+    }
+
     #[tokio::test]
     async fn conditional_publication() -> Result<()> {
         let store = Arc::new(InMemory::new());
         let key = Key::from("output.parquet");
-        let prepare = || inspect(store.clone(), key.clone(), "Result");
+        let prepare = || inspect(store.clone(), key.clone(), "Result", AmazonS3Builder::new());
         let mut tmp = tempfile::NamedTempFile::new()?;
         tmp.write_all(b"first")?;
         let (a, _) = prepare().await?;
         let (b, _) = prepare().await?;
         a.publish("Result", tmp.path(), Some("original")).await?;
         assert!(b.publish("Result", tmp.path(), None).await.is_err());
-        assert!(inspect(store.clone(), key.clone(), "Other").await.is_err());
+        assert!(
+            inspect(store.clone(), key.clone(), "Other", AmazonS3Builder::new())
+                .await
+                .is_err()
+        );
         let (c, saved) = prepare().await?;
         assert_eq!(saved.as_deref(), Some("original"));
         let (d, _) = prepare().await?;
