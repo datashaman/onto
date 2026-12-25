@@ -74,6 +74,65 @@ impl Editor {
             })
     }
 
+    // Scope a portable draft to the exact YAML and SQL inputs seen at open.
+    // The digest identifies the base, not the author or their authority.
+    fn proposal_base(&self) -> Result<String> {
+        if std::fs::read("ontology.yaml").ok().as_deref() != Some(self.yaml.as_bytes()) {
+            return Err("Project changed or missing. Reopen and reconcile before exporting.".into());
+        }
+        let mut files = BTreeMap::new();
+        for object in self.original.objects.values() {
+            if let Some(path) = &object.sql_file {
+                let sql = read_sql(std::path::Path::new("."), path)?;
+                if Some(&sql) != object.sql.as_ref() {
+                    return Err("Project SQL changed. Reopen Author.".into());
+                }
+                files.insert(path, temporal::hash(sql.as_bytes()));
+            }
+        }
+        Ok(temporal::hash(&serde_json::to_vec(&(&self.yaml, files))?))
+    }
+
+    fn transfer(&self, request: &Value, rows: usize) -> Result<Value> {
+        if self.provider.is_some() || self.scan.is_some() || self.original.security.is_some() {
+            return Err("Open a local project with onto author to exchange proposals.".into());
+        }
+        let base = self.proposal_base()?;
+        if request["operation"] == "proposal" {
+            let note = request["note"].as_str().ok_or("Expected proposal note")?;
+            if note.trim().is_empty() || note.len() > 2048 {
+                return Err("Describe the change in 1–2048 bytes.".into());
+            }
+            let model = &request["model"];
+            if model == &self.model {
+                return Err("Make a change before saving a proposal.".into());
+            }
+            self.evaluate(json!({"operation":"validate","model":model}), rows)?;
+            let file = json!({"format":"onto-proposal-v1","base":base,"model":model,"note":note});
+            if file.to_string().len() > 400_000 {
+                return Err("Proposal too large for import.".into());
+            }
+            return Ok(file);
+        }
+        let Unique(file) = serde_json::from_str(request["document"].as_str().ok_or("Missing document")?)
+            .map_err(|_| "Invalid proposal JSON or duplicate key.")?;
+        if file["format"] != "onto-proposal-v1"
+            || file.as_object().is_none_or(|m| m.len() != 4)
+            || file["note"]
+                .as_str()
+                .is_none_or(|n| n.trim().is_empty() || n.len() > 2048)
+        {
+            return Err("Invalid proposal format.".into());
+        }
+        if file["base"] != base {
+            return Err("Different project revision. Ask for a fresh proposal.".into());
+        }
+        let model = &file["model"];
+        // Never trust a submitted impact report or an approval from another tab.
+        let review = self.evaluate(json!({"operation":"validate","model":model}), rows)?;
+        Ok(json!({"model":model,"note":file["note"],"review":review}))
+    }
+
     fn evaluate(&self, request: Value, rows: usize) -> Result<Value> {
         // Bound the purpose × capability matrix before evaluating or allocating it.
         let check_size = |o: &Ontology| -> Result<()> {
@@ -94,13 +153,19 @@ impl Editor {
                 if let Some(p) = &self.provider { data["assist"] = p.open(); }
                 return Ok(data);
             }
+            Some("proposal" | "inspect_proposal") => return self.transfer(&request, rows),
             Some("validate") => false,
             Some("export") => true,
             _ => return Err("unknown author operation".into()),
         };
         let model = &request["model"];
         let yaml = if model == &self.model { self.yaml.clone() } else { serde_norway::to_string(model)? };
-        let proposed = load(&yaml)?;
+        let proposed = if self.provider.is_none() {
+            // A local draft may only refer to SQL files in the opening model.
+            load_with(&yaml, |path| self.original.objects.values()
+                .find(|o| o.sql_file.as_deref()==Some(path))
+                .and_then(|o|o.sql.clone()).ok_or_else(||"unavailable SQL file".into()))?
+        } else { load(&yaml)? };
         if proposed.reconciliation!=self.original.reconciliation{return Err("Edit reconciliation in ontology.yaml and reopen Author".into())}
         if let Some(p) = &self.provider {
             check_size(&proposed)?;
@@ -144,9 +209,7 @@ impl Editor {
             return Err("cannot round-trip this local configuration".into());
         }
         if export {
-            if std::fs::read("ontology.yaml").ok().as_deref() != Some(self.yaml.as_bytes()) {
-                return Err("Project changed or missing. Reopen and reconcile before exporting.".into());
-            }
+            self.proposal_base()?;
             return Ok(json!({"yaml":yaml}));
         }
         let mut report = diff::review(&self.original, &proposed)?;

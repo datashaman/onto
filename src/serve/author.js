@@ -22,7 +22,68 @@ function message(value,error=false) {
   el("message").classList.toggle("error",error);
   el("retry").hidden = !error;
 }
+let importSequence = 0;
+function clearIncoming() {
+  ++importSequence;
+  el("incomingDraft").replaceChildren();
+  el("proposalFile").value = "";
+  el("proposalMessage").textContent = "";
+}
+function transferMessage(value) { el("proposalMessage").textContent = value; }
+el("saveProposal").onclick = async () => {
+  const current = revision;
+  const note = el("proposalNote").value.trim();
+  if (!preview || !note) return transferMessage("Check the draft and describe your change first.");
+  try {
+    const file = await request("proposal",{note});
+    if (current !== revision) return;
+    const a = document.createElement("a");
+    a.download = "ontology.proposal.json";
+    a.href = URL.createObjectURL(new Blob([JSON.stringify(file)],{type:"application/json"}));
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href),1000);
+    transferMessage("Proposal downloaded. Your project is unchanged.");
+  } catch (error) {
+    if (current === revision) transferMessage(error.message);
+  }
+};
+el("proposalFile").onchange = async event => {
+  const file = event.target.files[0];
+  clearIncoming();
+  if (!file) return;
+  if (file.size > 1024*1024) return transferMessage("Choose a proposal under 1 MiB.");
+  const ticket = importSequence;
+  transferMessage("Checking proposal against the opening version…");
+  try {
+    const document = await file.text();
+    if (ticket !== importSequence) return;
+    const incoming = await request("inspect_proposal",{document,model:undefined});
+    if (ticket !== importSequence) return;
+    transferMessage("Compared with the opening version. Your own draft is unchanged.");
+    const panel = el("incomingDraft");
+    add(panel,"h2","Incoming proposal");
+    add(panel,"p",incoming.note);
+    const report = add(panel,"div","");
+    const access = add(panel,"div","");
+    renderReview(incoming.review,incoming.model,report,access);
+    const controls = add(panel,"div","");
+    controls.className = "bar";
+    button(controls,"Use as draft",() => {
+      if (ticket !== importSequence || (dirty && !confirm("Replace your current draft with this proposal?"))) return;
+      model = structuredClone(incoming.model);
+      el("proposalNote").value = incoming.note;
+      changed();
+      show("review");
+    });
+    button(controls,"Dismiss proposal",clearIncoming);
+  } catch (error) {
+    if (ticket === importSequence) transferMessage(error.message);
+  }
+};
+
 function invalidate() {
+  clearIncoming();
+  el("saveProposal").disabled = true;
   clearTimeout(timer);
   revision++;
   preview = undefined;
@@ -44,6 +105,7 @@ async function validate(id) {
     const result = await request("validate");
     if (id !== revision) return;
     preview = result;
+    el("saveProposal").disabled = !dirty;
     renderReview();
     message(drift ? "Configuration valid · Sources rechecked at download" : "Configuration valid · Offline checks only");
     el("download").disabled = !!opening.assist && (!preview.review || !!pending);
@@ -71,6 +133,7 @@ el("login").onsubmit = async e => {
 };
 const dismissed = new Set();
 function reset() {
+  el("proposalNote").value = "";
   dismissed.clear();
   approvals = [];
   drift = opening.scan?.basis === "baseline";
@@ -78,6 +141,7 @@ function reset() {
   el("preview").querySelector("p").hidden = drift;
   el("suggest").hidden = !opening.scan;
   model = structuredClone(opening.model);
+  el("exchange").hidden = el("currentDraft").hidden = !!(opening.scan || opening.assist);
   setupAssist();
   changed();
   show(opening.scan ? "suggestions" : "objects",keys(model.objects)[0]);
@@ -90,6 +154,7 @@ el("disconnect").onclick = () => {
   invalidate();
   if (opening.assist) { request("close").catch(()=>{}); clearAssist(); }
   token = model = opening = name = selected = undefined;
+  el("proposalNote").value = "";
   dismissed.clear();
   dirty = false;
   for (const id of ["form","result","sidebar","state","status","message"]) el(id).replaceChildren();

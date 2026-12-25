@@ -27,6 +27,18 @@
 <section id="preview" hidden>
 <h1 tabindex="-1">Review draft</h1>
 <p>Offline checks only. Source availability, columns, unique keys, join coverage and SQL execution remain unchecked. Run <code>onto doctor --connect</code> and project tests in a trusted copy.</p>
+<section id="exchange" hidden>
+<h2>Exchange proposals</h2>
+<p>Share only with trusted reviewers. The file includes the full draft configuration. Opening a proposal keeps your current draft until you choose to replace it.</p>
+<label>Reason for the change<textarea id="proposalNote" rows="2" maxlength="2048"></textarea></label>
+<div class="bar">
+<button type="button" id="saveProposal" disabled>Download proposal</button>
+<label>Open proposal<input id="proposalFile" type="file" accept=".json,application/json"></label>
+</div>
+<p id="proposalMessage" role="status"></p>
+<div id="incomingDraft"></div>
+</section>
+<h2 id="currentDraft" hidden>Current draft</h2>
 <div id="changes"></div>
 <p>Changed files are reformatted and comments may be lost. The download contains the full operator configuration. Review it in Git before replacing your file.</p>
 <button class="primary" id="download" disabled>Download ontology.yaml</button>

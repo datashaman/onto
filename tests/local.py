@@ -824,12 +824,37 @@ def author(binary, project):
         assert decisions("listing-maintenance")["incoming", "listing"]
         assert not decisions("agent-outreach")["forward", "listing"]
         assert post(export)["yaml"] == review["yaml"] == post(export)["yaml"]
+        proposal = post(dict(operation="proposal", model=model, note="Review Visit"))
+        def inspect(file):
+            return post(dict(operation="inspect_proposal", document=json.dumps(file)))
+        assert inspect(proposal)["review"] == review
+        assert "error" in inspect(proposal | dict(base="stale"))
+        assert "error" in inspect(proposal | dict(review={"expand":0}))
+        assert "error" in inspect(proposal | dict(model=model | dict(actions={})))
+        assert "error" in post(dict(operation="inspect_proposal", document='{"base":"one","base":"two"}'))
         assert post(start)["yaml"].encode() == original
         assert path.read_bytes() == original and list(project.iterdir()) == [path]
         path.write_bytes(original + b"\n")
+        assert "error" in inspect(proposal)
         assert "error" in post(export)
         path.unlink()
         assert "error" in post(export)
+    sql = project / "total.sql"
+    sql.write_text("SELECT 1 AS id")
+    path.write_text("""objects:
+  Total: {sql_file: total.sql, key: id, properties: {id: {}}}
+purposes:
+  local: {reads: []}
+""")
+    with serve(binary, project, author=True) as (url, token, _, _):
+        model = post(start)["model"]
+        model["purposes"]["local"]["reads"] = ["Total.id"]
+        file = post(dict(operation="proposal", model=model, note="Review grant"))
+        assert inspect(file)["model"] == model
+        sql.write_text("SELECT 2 AS id")
+        assert "error" in inspect(file)
+        assert "error" in post(dict(operation="export", model=model))
+    sql.unlink()
     path.write_bytes(original.replace(b"key: listing_id", b"key: listing_id\n    key: listing_id"))
     assert subprocess.run([binary, "author"], cwd=project, env={"PATH": os.environ["PATH"]}, timeout=4).returncode == 2
     old_token = token
