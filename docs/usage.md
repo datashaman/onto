@@ -1094,6 +1094,60 @@ and fixed decimals up to 38 digits with scale between zero and precision
 retain their types. Other values, including UUIDs and timestamps, use
 PostgreSQL's text representation.
 
+## Build SQL transforms to Parquet
+
+A derived object runs its SQL when you query it. To save the result for
+another project or a downstream job, add `materialize.target`. For example,
+add this object under `objects` in the [listings project](../examples/listings/ontology.yaml).
+
+```yaml
+  StreetCounts:
+    sql: SELECT street_id, listings FROM StreetStats
+    key: street_id
+    properties: {street_id: {}, listings: {}}
+    materialize: {target: output/street_counts.parquet}
+```
+
+From the project directory, run
+
+```sh
+onto build StreetCounts
+onto build StreetCounts --check
+onto build StreetCounts --full
+```
+
+Onto computes `StreetStats` from the listings and streets, applies current
+source edits and writes just the two declared columns. To save the
+intermediate result too, add `materialize: {target: output/stats.parquet}`
+under `StreetStats`. The same command builds it first and reads that file
+for the next step. Ordinary CLI and MCP queries still run the live SQL.
+A separate project can declare `source: output/street_counts.parquet`
+relative to its own directory to read the saved result.
+
+**Run builds as a trusted local operator.** The file contains unmasked
+values and has owner-only permissions. Anyone who can read a copy can see
+those values without a purpose or justification. Protect the output
+directory and exclude it from version control. Shared projects use
+[PostgreSQL publication](../examples/aggregates/README.md) instead.
+
+Use a unique project-relative path outside source folders. Use letters,
+digits, underscores and hyphens in each path component, followed by
+`.parquet` on the filename. Onto creates missing directories and refuses
+symlinks and unrelated files. It replaces each file atomically after a
+successful write. If a later step fails, earlier files may already be new.
+
+- The default build skips fresh files and rewrites each stale file in full.
+  It tracks local file metadata, current edits, SQL, declared columns and
+  Onto version in a fingerprint stored in the Parquet footer.
+- `--check` reports fresh or stale for each target and exits nonzero if a
+  build is needed or a check fails. It can open sources and the edit store
+  but leaves output files alone.
+- `--full` rebuilds every target in the dependency chain. Use it after
+  restoring files with preserved metadata. Keep inputs stable during builds.
+- Database, URL and spreadsheet inputs and volatile expressions such as
+  `random()` require a rebuild on every run. Schedule the build itself for
+  these sources.
+
 ## Review policy changes
 
 From a project directory compare the working ontology, including uncommitted edits, against the same path at a local Git revision. Explicit base files work outside Git. `ONTO_DIR` selects the project while the explicit file is relative to the invocation directory.
