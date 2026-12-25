@@ -252,7 +252,7 @@ async fn probe(ob: &mut Object, table: Option<&typed::Table>, latest: &mut Lates
 
 type Entries = BTreeMap<String, Observation>;
 // Keep file identity separate from the rule binding so refresh retains anomaly baselines.
-async fn local_input(path: &str) -> Result<String> {
+pub async fn local_input(path: &str) -> Result<String> {
     if !path.ends_with('/') {
         let m = fs::metadata(path)?;
         if !m.is_file() {

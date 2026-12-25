@@ -84,11 +84,14 @@ fn order<'a>(o: &'a Ontology, ctx: &SessionContext, root: &'a str) -> Result<Vec
     Ok(result)
 }
 
-fn destination(o: &Ontology, name: &str, target: &str) -> Result<()> {
+fn destination(o: &Ontology, name: &str, target: &str, check: bool) -> Result<Option<String>> {
     let mut dir = std::path::PathBuf::from(".");
     for part in Path::new(target).parent().unwrap().iter() {
         dir.push(part);
         if !dir.try_exists()? {
+            if check {
+                return Ok(None);
+            }
             fs::create_dir(&dir)?;
         }
         if !dir.symlink_metadata()?.is_dir() {
@@ -97,55 +100,86 @@ fn destination(o: &Ontology, name: &str, target: &str) -> Result<()> {
     }
     let path = std::env::current_dir()?.join(target);
     for src in o.objects.values().filter_map(|ob| ob.source.as_deref()) {
-        if Connector::of(src) == Connector::File
-            && let Ok(input) = fs::canonicalize(src.strip_prefix("file://").unwrap_or(src))
-            && path.starts_with(input)
+        if Connector::of(src) != Connector::File {
+            continue;
+        }
+        let src = src.strip_prefix("file://").unwrap_or(src);
+        if Path::new(target) == Path::new(src)
+            || fs::canonicalize(src).is_ok_and(|input| path.starts_with(input))
         {
             return Err("build target overlaps a source".into());
         }
     }
     match path.symlink_metadata() {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e.into()),
         Ok(m) if !m.is_file() => return Err("unsafe build target".into()),
         _ => (),
     }
     let reader = ParquetRecordBatchReaderBuilder::try_new(File::open(path)?)?;
-    if !reader
-        .metadata()
-        .file_metadata()
-        .key_value_metadata()
-        .is_some_and(|items| {
-            items
-                .iter()
-                .any(|k| k.key == "onto.object" && k.value.as_deref() == Some(name))
-        })
-    {
+    let metadata = reader.metadata().file_metadata().key_value_metadata();
+    let value = |key: &str| metadata?.iter().find(|k| k.key == key)?.value.as_deref();
+    if value("onto.object") != Some(name) {
         return Err(format!("{name}: refusing to overwrite unrelated Parquet file").into());
     }
-    Ok(())
+    Ok(value("onto.inputs").map(str::to_owned))
 }
 
-async fn publish(name: &str, target: &str, df: DataFrame) -> Result<()> {
+// A remote scan has no reliable local change token. Never assume it is unchanged.
+async fn signature(o: &Ontology, store: &Store, deps: &[&str]) -> Result<Option<String>> {
+    let mut parts = vec![env!("CARGO_PKG_VERSION").to_owned()];
+    for &name in deps {
+        let ob = &o.objects[name];
+        parts.push(serde_json::to_string(&(
+            name,
+            &ob.sql,
+            &ob.source,
+            &ob.format,
+            &ob.key,
+            ob.properties.keys().collect::<Vec<_>>(),
+        ))?);
+        if let Some(src) = &ob.source {
+            if Connector::of(src) != Connector::File || src.contains("://") {
+                return Ok(None);
+            }
+            parts.push(status::local_input(src).await?);
+            parts.push(temporal::hash(&serde_json::to_vec(
+                &store.latest(name).await?,
+            )?));
+        }
+    }
+    Ok(Some(temporal::hash(&serde_json::to_vec(&parts)?)))
+}
+
+async fn write_file(
+    name: &str,
+    target: &str,
+    df: DataFrame,
+    signature: Option<&str>,
+) -> Result<tempfile::NamedTempFile> {
     let mut tmp = tempfile::NamedTempFile::new_in(Path::new(target).parent().unwrap())?;
     let mut stream = df.execute_stream().await?;
     let mut writer = ArrowWriter::try_new(tmp.as_file_mut(), stream.schema(), None)?;
     writer.append_key_value_metadata(KeyValue::new("onto.object".into(), name.to_owned()));
+    if let Some(sig) = signature {
+        writer.append_key_value_metadata(KeyValue::new("onto.inputs".into(), sig.to_owned()));
+    }
     while let Some(batch) = stream.try_next().await? {
         writer.write(&batch)?;
     }
     writer.close()?;
     tmp.as_file().sync_all()?;
-    tmp.persist(target)?;
-    println!("{name}: built {target}");
-    Ok(())
+    Ok(tmp)
 }
 
 pub async fn run(o: &Ontology, args: &[&str]) -> Result<()> {
-    let [root] = args else {
-        return Err("usage: onto build OBJECT".into());
+    let (root, check, full) = match args {
+        [name] => (*name, false, false),
+        [name, "--check"] => (*name, true, false),
+        [name, "--full"] => (*name, false, true),
+        _ => return Err("usage: onto build OBJECT [--check|--full]".into()),
     };
-    if !o.objects.get(*root).is_some_and(|ob| ob.target.is_some()) {
+    if !o.objects.get(root).is_some_and(|ob| ob.target.is_some()) {
         return Err("expected a derived object with materialize.target".into());
     }
     let lock = File::open(".")?;
@@ -154,16 +188,21 @@ pub async fn run(o: &Ontology, args: &[&str]) -> Result<()> {
     let ctx = new_ctx();
     let names = order(o, &ctx, root)?;
     let mut inputs = vec![];
+    let mut targets = BTreeMap::new();
+    let store = storage::open().await?;
     for &name in &names {
         let ob = &o.objects[name];
         if let Some(target) = &ob.target {
-            destination(o, name, target)?;
+            let saved = destination(o, name, target, check)?;
+            let deps = order(o, &ctx, name)?;
+            let before = signature(o, &store, &deps).await?;
+            targets.insert(name, (deps, before, saved));
         }
         if ob.source.is_some() {
             inputs.push(name.to_string());
         }
     }
-    let store = storage::open().await?;
+    let mut stale = BTreeSet::new();
     for (name, df) in
         build_selected(o, Some(&store), &mut BTreeMap::new(), Some(&inputs), false).await?
     {
@@ -174,12 +213,41 @@ pub async fn run(o: &Ontology, args: &[&str]) -> Result<()> {
         let Some(sql) = &ob.sql else { continue };
         let df = project_derived(name, ob, ctx.sql_with_options(sql, read_only()).await?)?;
         if let Some(target) = &ob.target {
-            publish(name, target, df).await?;
+            let (deps, before, saved) = targets.remove(name).unwrap();
+            let deterministic = temporal::deterministic(df.logical_plan()).is_ok();
+            let reusable =
+                deterministic && before.is_some() && !deps.iter().any(|d| stale.contains(d));
+            if !full && reusable && saved == before {
+                println!("{name}: fresh {target}");
+            } else {
+                stale.insert(name);
+                if check {
+                    println!("{name}: stale {target}");
+                    ctx.register_table(name.to_lowercase(), df.into_view())?;
+                    continue;
+                }
+                let stamp = if deterministic {
+                    before.as_deref()
+                } else {
+                    None
+                };
+                let tmp = write_file(name, target, df, stamp).await?;
+                if signature(o, &store, &deps).await? != before
+                    || temporal::hash(&fs::read("ontology.yaml")?) != o.revision
+                {
+                    return Err(format!("{name}: inputs changed during build").into());
+                }
+                tmp.persist(target)?;
+                println!("{name}: built {target}");
+            }
             ctx.register_parquet(name.to_lowercase(), target, ParquetReadOptions::default())
                 .await?;
         } else {
             ctx.register_table(name.to_lowercase(), df.into_view())?;
         }
+    }
+    if check && !stale.is_empty() {
+        return Err("build required".into());
     }
     Ok(())
 }
