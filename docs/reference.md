@@ -181,7 +181,7 @@ See [planning and testing](usage.md#plan-and-test-sql-transforms) and [increment
 Choose [local Parquet](usage.md#build-sql-transforms-to-parquet),
 [S3](usage.md#publish-to-s3) or a [database table](usage.md#publish-to-a-database).
 
-- `onto build <Object>|--all [--plan|--check|--full]`
+- `onto build <Object>|--all [--plan|--check|--full|--verify]`
 - `onto build --plan` — preview all targets in dependency order
 
 #### onto refresh

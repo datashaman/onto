@@ -85,6 +85,8 @@ const FORBID_UNJUSTIFIED_IDENTIFIERS: &str = r#"forbid(principal, action, resour
 struct Ontology {
     #[serde(skip)]
     revision: String,
+    #[serde(skip)]
+    candidates: BTreeMap<String, DataFrame>,
     #[serde(default, deserialize_with = "security::required_if_present")]
     security: Option<security::Security>,
     #[serde(default,deserialize_with="cross::definitions")]
@@ -833,6 +835,7 @@ async fn build_selected<'a>(
                     if matches!(pool,Some(Store::Replay(..))){ temporal::deterministic(df.logical_plan())?; }
                     let df = project_derived(obj, &o.objects[obj], df)?;
                     derived.insert(obj.to_lowercase(), lineage::tables(df.logical_plan(), &plans));
+                    let df = o.candidates.get(obj).cloned().unwrap_or(df);
                     plans.push((obj.to_lowercase(), df.logical_plan().clone()));
                     private.register_table(obj.to_lowercase(), df.clone().into_view())?;
                     built.push((obj, df));
@@ -1208,7 +1211,7 @@ async fn cli(args: Vec<String>) -> Result<()> {
     let user = std::env::var("USER").unwrap_or_else(|_| "unknown".into());
     if temporal::cli(&o, &user, &argv).await? { return Ok(()); }
     match argv[..] {
-        ["build", ref args @ ..] => build::run(&o, args).await?,
+        ["build", ref args @ ..] => build::run(o, args, &user).await?,
         ["explain", purpose, field] => operator::explain(&o, purpose, field)?,
         ["metrics", purpose] => metrics::catalog(&o, purpose)?,
         ["test", "transforms"] => build::test(&o, &user).await?,
