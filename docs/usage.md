@@ -602,6 +602,11 @@ check compares current edits with the full history in scope and checks for an
 active update trigger. It exits nonzero on failure. It does not verify the
 authenticity of the log or inspect the trigger body.
 
+For scheduled monitoring, `onto projection check --all-tenants` compares all
+stored tenants in the configured shared dataset in one snapshot, including
+tenants without active assignments. It prints no tenant names. Investigate
+failures with scoped checks. Shared rebuilds always require a dataset and tenant.
+
 If the projection is inconsistent and the log is intact, back up the store,
 pause writers and run `onto projection rebuild` with the same scope. This
 reinstalls the trigger and replaces the selected rows in one transaction.

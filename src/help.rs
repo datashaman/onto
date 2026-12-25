@@ -221,7 +221,7 @@ const COMMANDS: &[Command] = &[
         group: "Connect and operate",
         name: "projection",
         summary: "Verify or rebuild current corrections from edit history.",
-        forms: &["<check|rebuild>", "<check|rebuild> <dataset> <tenant>"],
+        forms: &["<check|rebuild>", "check --all-tenants", "<check|rebuild> <dataset> <tenant>"],
         example: "check",
     },
     Command {

@@ -11,8 +11,8 @@ groups:
           summary: Onto readiness failed or the scheduled probe stopped
       - alert: OntoProjectionUnverified
         expr: |
-          onto_check_success{check="orders_north"} == 0
-          or time() - onto_check_last_success_seconds{check="orders_north"} > 1800
-          or absent(onto_check_success{check="orders_north"})
+          onto_check_success{check="orders_projection"} == 0
+          or time() - onto_check_last_success_seconds{check="orders_projection"} > 1800
+          or absent(onto_check_success{check="orders_projection"})
         annotations:
-          summary: Check the orders north projection and edit store before attempting repair
+          summary: Check the orders projections and edit store before attempting repair

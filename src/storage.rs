@@ -198,13 +198,17 @@ pub async fn local(path: &Path) -> Result<Store> {
 
 pub async fn projection(o: &Ontology, args: &[&str]) -> Result<()> {
     let [op @ ("check" | "rebuild"), scope @ ..] = args else {
-        return Err("usage: onto projection <check|rebuild> [dataset tenant]".into());
+        return Err("usage: onto projection <check|rebuild> [dataset tenant] or onto projection check --all-tenants".into());
     };
     let rebuild = *op == "rebuild";
     let valid = match (&o.security, scope) {
+        (Some(sec), ["--all-tenants"]) if !rebuild => {
+            let pool = PgPool::connect_with(security::edit_options()?).await?;
+            pg_projection(&pool, Some((&sec.dataset, None)), false).await?
+        }
         (Some(sec), [dataset, tenant]) => {
             let pool = security::operator_db(sec, dataset, tenant).await?;
-            pg_projection(&pool, Some((dataset, tenant)), rebuild).await?
+            pg_projection(&pool, Some((dataset, Some(tenant))), rebuild).await?
         }
         (None, []) => match std::env::var("DATABASE_URL") {
             Ok(url) => pg_projection(&PgPool::connect(&url).await?, None, rebuild).await?,
@@ -239,17 +243,20 @@ async fn sqlite_projection(rebuild: bool) -> Result<bool> {
     Ok(valid)
 }
 
-async fn pg_projection(pool: &PgPool, scope: Option<(&str, &str)>, rebuild: bool) -> Result<bool> {
+async fn pg_projection(pool: &PgPool, scope: Option<(&str, Option<&str>)>, rebuild: bool) -> Result<bool> {
+    if rebuild && matches!(scope, Some((_, None))) {
+        return Err("shared rebuild requires a tenant".into());
+    }
     let (log, table, columns, filter) = if scope.is_some() {
-        ("onto_edits", "onto_current_edits", "dataset,tenant,", "WHERE dataset=$1 AND tenant=$2")
+        ("onto_edits", "onto_current_edits", "dataset,tenant,", "WHERE dataset=$1 AND ($2::text IS NULL OR tenant=$2)")
     } else {
         ("edits", "current_edits", "", "")
     };
     let mut tx = pool.begin().await?;
-    let expected = format!("SELECT DISTINCT ON (e.object,e.key,f.key)
+    let expected = format!("SELECT DISTINCT ON ({columns}e.object,e.key,f.key)
         {columns}e.object,e.key,f.key AS field,f.value,e.id AS edit_id
         FROM {log} e CROSS JOIN LATERAL jsonb_each(e.after) f {filter}
-        ORDER BY e.object,e.key,f.key,e.id DESC");
+        ORDER BY {columns}e.object,e.key,f.key,e.id DESC");
     if rebuild {
         // Prevent new log entries between reconstruction and verification.
         sqlx::raw_sql(sqlx::AssertSqlSafe(format!("LOCK TABLE {log} IN SHARE ROW EXCLUSIVE MODE")))
