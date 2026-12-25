@@ -1167,13 +1167,20 @@ Ordinary S3 reads continue to use `AWS_*`.
 Run `onto build StreetCounts`. The writer needs permission to inspect the
 object, distinguish a missing key from denied access and put the object.
 Use a private bucket. Output contains **unmasked data**. The endpoint must
-support conditional PUT and preserve user metadata. Onto checks ownership,
-then sends the new object and freshness metadata in one request. A conflicting
-write fails even with `--full`. Inspect the destination before retrying.
+support conditional PUT, conditional multipart completion and user metadata.
+Onto checks ownership and applies the write condition when publishing the
+object. A conflict fails even with `--full`. Inspect the destination before
+retrying.
 
-Each build stages one Parquet file locally and buffers the upload in memory.
-The limit is 512 MiB per object. Use a unique key outside source prefixes
-with the same path component rules as local Parquet.
+Allow local disk space for the staged Parquet file. Files up to 8 MiB use
+one PUT. Larger files upload one part at a time. Parts start at 8 MiB and
+grow only when needed to stay within 10,000 parts. Grant the writer
+`s3:AbortMultipartUpload` so Onto can discard incomplete uploads after a
+failure. Configure a bucket lifecycle rule to clean up abandoned parts if
+the process is interrupted or the endpoint becomes unreachable.
+
+Use a unique key outside source prefixes with the same path component
+rules as local Parquet.
 
 ## Publish to a database
 

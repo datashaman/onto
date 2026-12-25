@@ -114,9 +114,9 @@ actions:
             if not uploads:
                 self.send_error(404)
                 return
-            data, headers = uploads[-1]
+            size, headers = uploads[-1]
             self.send_response(200)
-            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Content-Length", str(size))
             self.send_header("Last-Modified", self.date_time_string())
             self.send_header("ETag", '"v1"')
             for key in ("x-amz-meta-onto-object", "x-amz-meta-onto-inputs"):
@@ -132,7 +132,7 @@ actions:
             if len(uploads) == 2:
                 self.send_error(412)
                 return
-            uploads.append((data, self.headers))
+            uploads.append((len(data), self.headers))
             self.send_response(200)
             self.send_header("ETag", '"v1"')
             self.end_headers()
@@ -149,4 +149,77 @@ actions:
         run("build", "Totals", "--full")
         run("build", "Totals", "--full", ok=False)
         assert len(uploads) == 2
+        server.shutdown()
+    # The completion request alone must carry the signed write condition.
+    from urllib.parse import urlsplit, parse_qs
+    from xml.etree import ElementTree
+
+    class Multipart(Bucket):
+        def do_POST(self):
+            if self.path.endswith("?uploads="):
+                assert not self.headers.get("If-Match") and not self.headers.get("If-None-Match")
+                assert self.headers["x-amz-meta-onto-object"] == "Paid"
+                assert self.headers["x-amz-meta-onto-inputs"]
+                self.server.headers = self.headers
+                self.server.parts = []
+                body = b"<InitiateMultipartUploadResult><UploadId>abc</UploadId></InitiateMultipartUploadResult>"
+            else:
+                assert self.path.endswith("?uploadId=abc")
+                condition = "If-Match" if uploads else "If-None-Match"
+                assert self.headers[condition] == ('"v1"' if uploads else "*")
+                assert condition.lower() in self.headers["Authorization"]
+                xml = ElementTree.fromstring(self.rfile.read(int(self.headers["Content-Length"])))
+                assert [p.text for p in xml.iter("ETag")] == [f'"part{i+1}"' for i in range(len(self.server.parts))]
+                assert len(self.server.parts) >= 2
+                if self.server.failure == "conflict":
+                    self.send_error(412)
+                    return
+                uploads.append((sum(self.server.parts), self.server.headers))
+                body = b'<CompleteMultipartUploadResult><ETag>"v1"</ETag></CompleteMultipartUploadResult>'
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_PUT(self):
+            query = parse_qs(urlsplit(self.path).query)
+            assert query["uploadId"] == ["abc"]
+            assert not self.headers.get("If-Match") and not self.headers.get("If-None-Match")
+            number = int(query["partNumber"][0])
+            assert number == len(self.server.parts) + 1
+            n = int(self.headers["Content-Length"])
+            assert 0 < n <= 8 * 1024 * 1024
+            data = self.rfile.read(n)
+            if number == 1:
+                assert data.startswith(b"PAR1")
+            if number == 2 and self.server.failure == "part":
+                self.send_error(403)
+                return
+            self.server.parts.append(n)
+            self.send_response(200)
+            self.send_header("ETag", f'"part{number}"')
+            self.end_headers()
+
+        def do_DELETE(self):
+            assert self.path.endswith("?uploadId=abc")
+            self.server.aborts += 1
+            self.send_response(204)
+            self.end_headers()
+
+    orders.write_text("".join(f'{{"id":{i},"cents":1}}\n' for i in range(1, 3200)))
+    uploads.clear()
+    with HTTPServer(("127.0.0.1", 0), Multipart) as server:
+        server.failure = None
+        server.aborts = 0
+        Thread(target=server.serve_forever, daemon=True).start()
+        os.environ["ONTO_BUILD_AWS_ENDPOINT"] = f"http://127.0.0.1:{server.server_port}"
+        config.write_text(policy.replace("output/paid", "s3://example-bucket/paid").replace(
+            "SELECT id, cents, 42 AS private FROM Orders WHERE cents > 0",
+            "SELECT id, repeat(CAST(id AS VARCHAR), 1024) AS cents FROM Orders"))
+        run("build", "Paid")
+        assert "fresh" in run("build", "Paid", "--check")
+        run("build", "Paid", "--full")
+        for server.failure in ("conflict", "part"):
+            run("build", "Paid", "--full", ok=False)
+        assert len(uploads) == 2 and server.aborts == 2
         server.shutdown()
