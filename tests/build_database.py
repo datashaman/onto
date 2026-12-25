@@ -40,6 +40,24 @@ purposes:
     assert "fresh" in build("--check", **settings)
     assert "fresh" in build(**settings)
     assert "built" in build("--full", **settings)
+    merge = policy.replace("target:", "merge: true, target:").replace("SELECT 2, NULL, NULL", "SELECT 3, 'new', 1.5")
+    config.write_text(merge)
+    build(**settings)
+    assert query(f"SELECT count(*) FROM {table}") == "3"
+    config.write_text(merge.replace("merge: true", "replace_partitions: id").replace("O''Brien","updated"))
+    build(**settings)
+    assert read() == "updated" and query(f"SELECT count(*) FROM {table}") == "3"
+    downstream = merge.replace("purposes:", """  Summary:
+    sql: SELECT count(*) AS id FROM Report
+    key: id
+    properties: {id: {}}
+    materialize: {target: summary.parquet}
+purposes:""")
+    config.write_text(downstream)
+    for _ in range(2):
+        r = subprocess.run([binary, "build", "--all"], capture_output=True, env=env | settings, timeout=30)
+        assert not r.returncode, r.stderr
+        Path("summary.parquet").unlink()
     changed = policy.replace("O''Brien", "changed")
     config.write_text(changed)
     assert "built" in build(**settings)

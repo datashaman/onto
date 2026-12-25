@@ -115,6 +115,8 @@ struct Object {
     materialize: Option<materialize::Rule>,
     #[serde(skip)]
     target: Option<String>,
+    #[serde(skip)]
+    replace_on: Option<String>,
     #[serde(default, deserialize_with = "security::required_if_present")]
     quality: Option<quality::Config>,
     #[serde(default, deserialize_with = "metrics::definitions")]

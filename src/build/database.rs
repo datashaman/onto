@@ -363,11 +363,70 @@ fn safe_error(e: Box<dyn Error + Send + Sync>) -> Box<dyn Error + Send + Sync> {
 }
 
 impl Writer {
-    pub(super) async fn publish(mut self, path: &Path, stamp: Option<&str>) -> Result<()> {
-        self.write(path, stamp).await.map_err(safe_error)
+    pub(super) async fn export(&mut self, file: &mut File, schema: Arc<Schema>) -> Result<bool> {
+        use sqlx::Row;
+        if !self.exists {
+            return Ok(false);
+        }
+        // Stored rows can contain nulls even when this batch has only literals.
+        let schema = Arc::new(Schema::new(
+            schema
+                .fields()
+                .iter()
+                .map(|f| f.as_ref().clone().with_nullable(true))
+                .collect::<Vec<_>>(),
+        ));
+        let mut out = ArrowWriter::try_new(file, schema.clone(), None)?;
+        let mut chunks = sqlx::query(AssertSqlSafe(format!("SELECT * FROM {}", self.table)))
+            .fetch(&mut self.db)
+            .try_chunks(4096);
+        while let Some(rows) = chunks
+            .try_next()
+            .await
+            .map_err(|_| "cannot read previous database build")?
+        {
+            let mut cols = vec![];
+            for (i, field) in schema.fields().iter().enumerate() {
+                let values = rows
+                    .iter()
+                    .map(|r| {
+                        Ok(match field.data_type() {
+                            t if t.is_string() => ScalarValue::Utf8(r.try_get(i)?),
+                            t if t.is_floating() => ScalarValue::Float64(r.try_get(i)?),
+                            _ => ScalarValue::Int64(r.try_get(i)?),
+                        })
+                    })
+                    .collect::<Result<Vec<_>>>()?;
+                let array = ScalarValue::iter_to_array(values)?;
+                cols.push(datafusion::arrow::compute::cast_with_options(
+                    &array,
+                    field.data_type(),
+                    &datafusion::arrow::compute::CastOptions {
+                        safe: false,
+                        ..Default::default()
+                    },
+                )?);
+            }
+            out.write(&RecordBatch::try_new(schema.clone(), cols)?)?;
+        }
+        out.close()?;
+        Ok(true)
     }
 
-    async fn write(&mut self, path: &Path, stamp: Option<&str>) -> Result<()> {
+    pub(super) async fn publish(
+        &mut self,
+        path: &Path,
+        stamp: Option<&str>,
+        field: Option<&str>,
+    ) -> Result<()> {
+        self.write(path, stamp, field.filter(|_| self.exists))
+            .await
+            .map_err(safe_error)?;
+        self.exists = true;
+        Ok(())
+    }
+
+    async fn write(&mut self, path: &Path, stamp: Option<&str>, field: Option<&str>) -> Result<()> {
         let marker = format!("{}{}", self.owner, stamp.unwrap_or(""));
         let table = &self.table;
         let ddl = &self.ddl;
@@ -391,7 +450,10 @@ impl Writer {
                 .execute(&mut *db)
                 .await?;
                 load_rows(db, path, "onto_stage", true).await?;
-                sqlx::query(AssertSqlSafe(format!("DELETE FROM {table}")))
+                let predicate = field
+                    .map(|f| format!(r#" WHERE "{f}" IN (SELECT "{f}" FROM onto_stage)"#))
+                    .unwrap_or_default();
+                sqlx::query(AssertSqlSafe(format!("DELETE FROM {table}{predicate}")))
                     .execute(&mut *db)
                     .await?;
                 sqlx::query(AssertSqlSafe(format!(
@@ -406,6 +468,13 @@ impl Writer {
                 .await?;
             }
             Engine::Sqlite => {
+                if field.is_some() {
+                    sqlx::query(AssertSqlSafe(format!(
+                        "CREATE TEMP TABLE onto_previous AS SELECT * FROM {table}"
+                    )))
+                    .execute(&mut *db)
+                    .await?;
+                }
                 if self.exists {
                     sqlx::query(AssertSqlSafe(format!("DROP TABLE {table}")))
                         .execute(&mut *db)
@@ -417,6 +486,9 @@ impl Writer {
                 .execute(&mut *db)
                 .await?;
                 load_rows(db, path, table, false).await?;
+                if let Some(f) = field {
+                    sqlx::query(AssertSqlSafe(format!(r#"INSERT INTO {table} SELECT p.* FROM onto_previous p LEFT JOIN {table} n ON p."{f}"=n."{f}" WHERE n."{f}" IS NULL"#))).execute(&mut *db).await?;
+                }
             }
             _ => {
                 let id = uuid::Uuid::new_v4().simple();
@@ -430,6 +502,9 @@ impl Writer {
                 };
                 let result: Result<()> = async {
                     load_rows(db, path, &stage, false).await?;
+                    if let Some(f)=field {
+                        sqlx::query(AssertSqlSafe(format!("INSERT INTO {stage} SELECT p.* FROM {table} p LEFT JOIN {stage} n ON p.`{f}`=n.`{f}` WHERE n.`{f}` IS NULL"))).execute(&mut *db).await?;
+                    }
                     sqlx::query(AssertSqlSafe(swap)).execute(&mut *db).await?;
                     Ok(())
                 }

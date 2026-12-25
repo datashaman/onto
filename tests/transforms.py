@@ -61,3 +61,28 @@ with tempfile.TemporaryDirectory() as tmp:
     checks.unlink()
     sql.write_text("SELECT 1 AS id, value AS amount FROM range(1,4)")
     assert "Numbers key fail" in run("test", "transforms", ok=False)
+
+    def saved():
+        config.write_text("""objects:
+  Result:
+    source: numbers.parquet
+    key: id
+    properties: {id: {}, amount: {}}
+purposes:
+  review: {reads: [Result.*]}
+""")
+        return run("query", "review", "SELECT id, amount FROM Result ORDER BY id", "--format", "csv").splitlines()[1:]
+
+    merge = policy.replace("target: numbers", "merge: true, target: numbers")
+    config.write_text(merge)
+    run("build", "Numbers", ok=False)
+    sql.write_text("SELECT 2 AS id, 30 AS amount UNION ALL SELECT 4, 30")
+    run("build", "--all")
+    assert saved() == ["1,3", "2,30", "3,9", "4,30"]
+    config.write_text(merge.replace("merge: true", "replace_partitions: amount"))
+    sql.write_text("SELECT 5 AS id, 30 AS amount")
+    run("build", "Numbers")
+    assert saved() == ["1,3", "3,9", "5,30"]
+    config.write_text(merge)
+    run("build", "Numbers", "--full")
+    assert saved() == ["5,30"]
