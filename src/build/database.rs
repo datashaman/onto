@@ -287,6 +287,7 @@ pub(super) struct Writer {
     exists: bool,
     ddl: String,
     owner: String,
+    stage: Option<String>,
 }
 
 pub(super) async fn prepare(
@@ -349,6 +350,7 @@ pub(super) async fn prepare(
             exists: saved.is_some(),
             ddl: ddl.join(","),
             owner,
+            stage: None,
         }),
         saved,
     ))
@@ -365,7 +367,7 @@ fn safe_error(e: Box<dyn Error + Send + Sync>) -> Box<dyn Error + Send + Sync> {
 impl Writer {
     pub(super) async fn export(&mut self, file: &mut File, schema: Arc<Schema>) -> Result<bool> {
         use sqlx::Row;
-        if !self.exists {
+        if !self.exists && self.stage.is_none() {
             return Ok(false);
         }
         // Stored rows can contain nulls even when this batch has only literals.
@@ -377,7 +379,7 @@ impl Writer {
                 .collect::<Vec<_>>(),
         ));
         let mut out = ArrowWriter::try_new(file, schema.clone(), None)?;
-        let mut chunks = sqlx::query(AssertSqlSafe(format!("SELECT * FROM {}", self.table)))
+        let mut chunks = sqlx::query(AssertSqlSafe(format!("SELECT * FROM {}", self.stage.as_ref().unwrap_or(&self.table))))
             .fetch(&mut self.db)
             .try_chunks(4096);
         while let Some(rows) = chunks
@@ -419,10 +421,20 @@ impl Writer {
         stamp: Option<&str>,
         field: Option<&str>,
     ) -> Result<()> {
-        self.write(path, stamp, field.filter(|_| self.exists))
-            .await
-            .map_err(safe_error)?;
-        self.exists = true;
+        let result = match self.stage(path, stamp, field).await {
+            Ok(()) => self.commit().await,
+            Err(e) => Err(e),
+        };
+        self.discard().await;
+        result
+    }
+
+    pub(super) async fn stage(&mut self, path: &Path, stamp: Option<&str>, field: Option<&str>) -> Result<()> {
+        self.write(path, stamp, field.filter(|_| self.exists)).await.map_err(safe_error)?;
+        // A new transactional table is readable here before its first commit.
+        if self.stage.is_none() {
+            self.exists = true;
+        }
         Ok(())
     }
 
@@ -493,42 +505,46 @@ impl Writer {
             _ => {
                 let id = uuid::Uuid::new_v4().simple();
                 let stage = format!("__onto_new_{id}");
-                let old = format!("__onto_old_{id}");
                 sqlx::query(AssertSqlSafe(format!("CREATE TABLE {stage} ({ddl}) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin COMMENT='{marker}'"))).execute(&mut *db).await?;
-                let swap = if self.exists {
-                    format!("RENAME TABLE {table} TO {old}, {stage} TO {table}")
-                } else {
-                    format!("RENAME TABLE {stage} TO {table}")
-                };
-                let result: Result<()> = async {
-                    load_rows(db, path, &stage, false).await?;
-                    if let Some(f)=field {
-                        sqlx::query(AssertSqlSafe(format!("INSERT INTO {stage} SELECT p.* FROM {table} p LEFT JOIN {stage} n ON p.`{f}`=n.`{f}` WHERE n.`{f}` IS NULL"))).execute(&mut *db).await?;
-                    }
-                    sqlx::query(AssertSqlSafe(swap)).execute(&mut *db).await?;
-                    Ok(())
+                self.stage = Some(stage.clone());
+                load_rows(db, path, &stage, false).await?;
+                if let Some(f) = field {
+                    sqlx::query(AssertSqlSafe(format!("INSERT INTO {stage} SELECT p.* FROM {table} p LEFT JOIN {stage} n ON p.`{f}`=n.`{f}` WHERE n.`{f}` IS NULL"))).execute(&mut *db).await?;
                 }
-                .await;
-                let cleanup = if result.is_err() {
-                    Some(stage)
-                } else if self.exists {
-                    Some(old)
-                } else {
-                    None
-                };
-                if let Some(tmp) = cleanup
-                    && sqlx::query(AssertSqlSafe(format!("DROP TABLE {tmp}")))
-                        .execute(&mut *db)
-                        .await
-                        .is_err()
-                {
-                    eprintln!("check leftover build table {tmp}");
-                }
-                return result;
             }
         }
-        sqlx::query("COMMIT").execute(db).await?;
         Ok(())
+    }
+
+    pub(super) async fn commit(&mut self) -> Result<()> {
+        if let Some(stage) = &self.stage {
+            let table = &self.table;
+            let old = format!("__onto_old_{}", uuid::Uuid::new_v4().simple());
+            let swap = if self.exists {
+                format!("RENAME TABLE {table} TO {old}, {stage} TO {table}")
+            } else {
+                format!("RENAME TABLE {stage} TO {table}")
+            };
+            sqlx::query(AssertSqlSafe(swap)).execute(&mut self.db).await
+                .map_err(|_| "cannot swap staged build table")?;
+            self.stage = self.exists.then_some(old);
+            self.discard().await;
+        } else {
+            sqlx::query("COMMIT").execute(&mut self.db).await
+                .map_err(|_| "cannot commit build table")?;
+        }
+        self.exists = true;
+        Ok(())
+    }
+
+    // PostgreSQL and SQLite roll back on disconnect. MySQL staging tables survive it.
+    pub(super) async fn discard(&mut self) {
+        if let Some(tmp) = self.stage.take()
+            && sqlx::query(AssertSqlSafe(format!("DROP TABLE {tmp}")))
+                .execute(&mut self.db).await.is_err()
+        {
+            eprintln!("check leftover build table {tmp}");
+        }
     }
 }
 

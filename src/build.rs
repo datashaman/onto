@@ -285,7 +285,15 @@ async fn ensure_unchanged(o: &Ontology, store: &Store, name: &str, deps: &[&str]
 }
 
 pub async fn run(mut ontology: Ontology, args: &[&str], user: &str) -> Result<()> {
-    let o = &mut ontology;
+    let mut writers = BTreeMap::new();
+    let result = execute(&mut ontology, args, user, &mut writers).await;
+    for writer in writers.values_mut() {
+        writer.discard().await;
+    }
+    result
+}
+
+async fn execute(o: &mut Ontology, args: &[&str], user: &str, writers: &mut BTreeMap<String, Box<database::Writer>>) -> Result<()> {
     let (root, mode) = match args {
         ["--plan"] => ("--all", "--plan"),
         [name] => (*name, ""),
@@ -356,15 +364,7 @@ pub async fn run(mut ontology: Ontology, args: &[&str], user: &str) -> Result<()
         if let Some(target) = &ob.target {
             let (deps, before) = targets.remove(name).unwrap();
             let downstream = targets.values().any(|(deps, _)| deps.contains(&name));
-            // Defer database locks until after the entire candidate graph passes.
-            let (mut sink, saved) = if verify && Connector::of(target).database() {
-                if ob.replace_on.is_some() {
-                    return Err(format!("{name}: cannot verify incremental database publication").into());
-                }
-                (Sink::Missing, None)
-            } else {
-                prepare(o, name, target, check, &df).await?
-            };
+            let (mut sink, saved) = prepare(o, name, target, check, &df).await?;
             let deterministic = temporal::deterministic(df.logical_plan()).is_ok();
             let reusable =
                 deterministic && before.is_some() && !deps.iter().any(|d| stale.contains(d));
@@ -430,6 +430,13 @@ pub async fn run(mut ontology: Ontology, args: &[&str], user: &str) -> Result<()
                     }
                 }
                 if verify {
+                    if let Sink::Database(writer) = sink {
+                        let writer = writers.entry(name.to_owned()).or_insert(writer);
+                        writer.stage(tmp.path(), stamp, ob.replace_on.as_deref()).await?;
+                        tmp = tempfile::NamedTempFile::new()?;
+                        writer.export(tmp.as_file_mut(), schema).await?;
+                        sink = Sink::Missing;
+                    }
                     let candidate = read_staged(tmp.path()).await?;
                     ctx.register_table(name.to_lowercase(), candidate.clone().into_view())?;
                     o.candidates.insert(name.to_owned(), candidate);
@@ -487,10 +494,7 @@ pub async fn run(mut ontology: Ontology, args: &[&str], user: &str) -> Result<()
             match sink {
                 Sink::File => { tmp.persist(target)?; }
                 Sink::S3(upload) => upload.publish(name, tmp.path(), stamp.as_deref()).await?,
-                Sink::Missing => {
-                    let (mut writer, _) = database::prepare(target, name, &o.objects[name], &o.candidates[name], false).await?;
-                    writer.as_mut().ok_or("missing database writer")?.publish(tmp.path(), stamp.as_deref(), None).await?;
-                }
+                Sink::Missing => writers.get_mut(name).ok_or("missing staged database writer")?.commit().await?,
                 Sink::Database(_) => unreachable!(),
             }
             println!("{name}: verified and built {target}");
