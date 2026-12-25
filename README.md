@@ -21,7 +21,7 @@ Use the same rules from the CLI, the browser explorer or an MCP client.
   with REST APIs, Excel, Google Sheets, local CSV, local or S3 Parquet and JSON, and tables from PostgreSQL,
   SQLite, MySQL and MariaDB. [Discover relationships](docs/usage.md#discover-relationships)
   across sources and review suggested links in Author.
-- **Publish SQL transforms.** Build [local or S3 Parquet files](docs/usage.md#build-sql-transforms-to-parquet) and [database tables](docs/usage.md#publish-to-a-database) in dependency order. Skip unchanged local results.
+- **Publish SQL transforms.** [Plan and test SQL files](docs/usage.md#plan-and-test-sql-transforms), merge keys or replace partitions. Build [local or S3 Parquet files](docs/usage.md#build-sql-transforms-to-parquet) and [database tables](docs/usage.md#publish-to-a-database) in dependency order. Skip unchanged local results.
 - **Speed up dashboards.** [Publish PostgreSQL summaries](examples/aggregates/README.md) one tenant and month at a time. Check freshness in the same read and optionally refresh only affected groups.
 - **Spot stale data.** [Monitor source freshness](docs/usage.md#monitor-source-freshness)
   and see missed checks in Explorer and MCP.

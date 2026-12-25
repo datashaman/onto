@@ -174,6 +174,7 @@ Read the private operator event feed.
 #### onto build
 
 Publish a derived object and its configured dependencies from a local project.
+See [planning and testing](usage.md#plan-and-test-sql-transforms) and [incremental builds](usage.md#merge-keys-or-replace-partitions).
 Choose [local Parquet](usage.md#build-sql-transforms-to-parquet),
 [S3](usage.md#publish-to-s3) or a [database table](usage.md#publish-to-a-database).
 
