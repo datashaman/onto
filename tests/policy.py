@@ -168,6 +168,36 @@ with tempfile.TemporaryDirectory() as tmp:
         1,
     )
     scoped = SHARED.replace("tenant_key: tenant_id", "tenant_key: tenant_id\n    source_acl: readers")
+    file.write_text(scoped.replace("support: {reads:", "support: {filters: {Order: {owner: subject}}, reads:"))
+    explanation = cli("explain", "support", "Order.amount")
+    assert "Field decision only" in explanation and "tenant, source ACL, subject filter" in explanation
+    assert "readers" not in explanation and "alice" not in explanation
+    tests = file.with_name("onto.tests.yaml")
+    suite = """fixtures:
+  Order:
+    - {id: 1, tenant_id: north, owner: alice, readers: '["alice"]'}
+    - {id: 1, tenant_id: south, owner: alice, readers: '[]'}
+    - {id: 2, tenant_id: north, owner: alice, readers: '[]'}
+    - {id: 3, tenant_id: south, owner: alice, readers: '["alice"]'}
+    - {id: 4, tenant_id: north, owner: priya, readers: '["alice"]'}
+cases:
+  - {purpose: support, subject: alice, client_id: sales-bot, read: Order.amount, key: "1", expect: allowed}
+  - {purpose: support, subject: alice, client_id: sales-bot, read: Order.amount, key: "2", expect: denied}
+  - {purpose: support, subject: alice, client_id: sales-bot, read: Order.amount, key: "3", expect: denied}
+  - {purpose: support, subject: alice, client_id: sales-bot, read: Order.amount, key: "4", expect: denied}
+"""
+    tests.write_text(suite)
+    assert "alice" not in cli("test")
+    tests.write_text(suite.replace("tenant_id:", "amount: 10, tenant_id:") +
+                     '  - {purpose: support, action: CorrectAmount, key: "2", set: {amount: 20}, reason: fixture, expect: allowed}\n')
+    cli("test")
+    file.write_text(file.read_text().replace("amount > 0", "owner IS NOT NULL"))
+    cli("test", code=1)
+    file.write_text(scoped.replace("support: {reads:", "support: {filters: {Order: {owner: subject}}, reads:"))
+    for bad in [suite.replace('key: "2"', 'key: "9"'), suite.replace("sales-bot", "unknown"),
+                suite.replace("'[]'", "'invalid'"), suite.replace('["alice"]', '[]')]:
+        tests.write_text(bad)
+        cli("test", code=1)
     diff(SHARED, scoped, reduce=1)
     diff(scoped, SHARED, expand=1)
     diff(scoped, scoped.replace("source_acl: readers", "source_acl: colleagues"), uncertain=1)

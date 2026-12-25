@@ -88,7 +88,7 @@ Check configuration, probe connections, preflight a shared candidate or scan sou
 
 Run offline policy tests or local metric checks against live data.
 
-- `onto test`
+- `onto test` — includes [shared record fixtures](shared-service.md#test-record-access-offline)
 - `onto test transforms` — check derived keys and optional assertions in `onto.transforms.yaml`
 - `onto test metrics [--details]` — local, reads live data using `onto.metrics.yaml`
 

@@ -25,6 +25,17 @@ pub fn explain(o: &Ontology, purpose: &str, field: &str) -> Result<()> {
     let result = decision(o, purpose, field)?;
     let (obj, prop) = field.split_once('.').ok_or("expected Object.property")?;
     let grant = grant(o, purpose, field);
+    if o.security.is_some() {
+        println!("Field decision only. Record visibility depends on the assigned identity.");
+        for name in build::order(&o.objects, &new_ctx(), obj)? {
+            let ob = &o.objects[name];
+            if ob.source.is_none() { continue; }
+            let mut controls = vec!["tenant"];
+            if ob.source_acl.is_some() { controls.push("source ACL"); }
+            if o.purposes[purpose].filters.contains_key(name) { controls.push("subject filter"); }
+            println!("{name} row controls: {}", controls.join(", "));
+        }
+    }
     println!(
         "{purpose} {field}: {}\ngrant: {}\ntags: {:?}",
         result.replace('_', " "),
@@ -45,6 +56,7 @@ struct Suite {
 #[derive(Deserialize)]
 #[serde(untagged, deny_unknown_fields)]
 enum Case {
+    Row { purpose: String, subject: String, client_id: String, read: String, key: String, expect: String },
     Read { purpose: String, read: String, expect: String },
     Act { purpose: String, action: String, key: String, set: Map<String, Value>, reason: String, expect: String },
 }
@@ -52,6 +64,42 @@ enum Case {
 async fn check(o: &Ontology, suite: &Suite, case: &Case) -> Result<&'static str> {
     match case {
         Case::Read { purpose, read, .. } => decision(o, purpose, read),
+        Case::Row { purpose, subject, client_id, read, key, .. } => {
+            let grant = decision(o, purpose, read)?;
+            let name = read.split_once('.').unwrap().0;
+            let ob = &o.objects[name];
+            let identity = o.security.as_ref().ok_or("row tests require shared mode")?.assignments.iter()
+                .find(|a| a.subject == *subject && a.client_id == *client_id && a.purpose == *purpose)
+                .ok_or("no matching subject, client and purpose assignment")?;
+            let predicates = identity.predicates(ob, o.purposes[purpose].filters.get(name))?;
+            let rows = suite.fixtures.get(name).ok_or("missing source fixtures")?;
+            let mut tenants = std::collections::BTreeSet::new();
+            let mut visible = false;
+            for row in rows {
+                let matches_key = match row.get(&ob.key) {
+                    Some(Value::String(v)) => v == key,
+                    Some(Value::Number(v)) => v.to_string() == *key,
+                    _ => return Err("expected a string or numeric fixture key".into()),
+                };
+                if !matches_key { continue; }
+                let tenant = row[predicates[0].0].as_str().ok_or("missing fixture tenant")?;
+                if !tenants.insert(tenant) { return Err("duplicate fixture key in tenant".into()); }
+                let mut matches = true;
+                for &(column, expected) in &predicates {
+                    matches &= match row.get(column) {
+                        Some(Value::Null) => false,
+                        Some(Value::String(v)) if Some(column) == ob.source_acl.as_deref() => {
+                            security::readers(v).ok_or("invalid fixture ACL")?.iter().any(|id| id == expected)
+                        }
+                        Some(Value::String(v)) => v == expected,
+                        _ => return Err("missing or invalid fixture scope column".into()),
+                    };
+                }
+                visible |= matches;
+            }
+            if tenants.is_empty() { return Err("no fixture has the requested key".into()); }
+            Ok(if visible { grant } else { "denied" })
+        }
         Case::Act { purpose, action, key, set, reason, .. } => {
             if !o.purposes.contains_key(purpose) {
                 return Err(format!("unknown purpose {purpose}").into());
@@ -59,18 +107,22 @@ async fn check(o: &Ontology, suite: &Suite, case: &Case) -> Result<&'static str>
             let a = o.actions.get(action).ok_or(format!("unknown action {action}"))?;
             let rows = suite.fixtures.get(&a.on).filter(|r| !r.is_empty()).ok_or(format!("missing fixtures for {}", a.on))?;
             let ob = &o.objects[&a.on];
-            for row in rows {
-                let fields = row.as_object().ok_or("expected a fixture object")?;
+            let private = |k: &String| ob.tenant_key.as_ref() == Some(k) || ob.source_acl.as_ref() == Some(k)
+                || o.purposes.values().any(|p| p.filters.get(&a.on).is_some_and(|f| f.contains_key(k)));
+            let mut rows = rows.clone();
+            for row in &mut rows {
+                let fields = row.as_object_mut().ok_or("expected a fixture object")?;
                 if !fields.contains_key(&ob.key)
                     || a.set.iter().any(|f| !fields.contains_key(f))
-                    || fields.keys().any(|f| !ob.properties.contains_key(f))
+                    || fields.keys().any(|f| !ob.properties.contains_key(f) && !private(f))
                 {
                     return Err(format!("invalid fixture for {}: check key, action fields and property names", a.on).into());
                 }
+                fields.retain(|f, _| ob.properties.contains_key(f));
             }
             let schema = infer_json_schema_from_iterator(rows.iter().map(Ok))?;
             let mut decoder = ReaderBuilder::new(Arc::new(schema)).build_decoder()?;
-            decoder.serialize(rows)?;
+            decoder.serialize(&rows)?;
             let df = new_ctx().read_batch(decoder.flush()?.ok_or("empty fixture")?)?;
             Ok(match validate(o, Input::Fixture(df), "operator", purpose, action, key, set, reason).await? {
                 Validation::Denied => "denied",
@@ -87,9 +139,9 @@ pub async fn test(o: &Ontology, yaml: &str) -> Result<()> {
         return Err("no policy cases".into());
     }
     let mut failed = 0;
-    for case in &suite.cases {
+    for (index, case) in suite.cases.iter().enumerate() {
         let (purpose, target, expect) = match case {
-            Case::Read { purpose, read, expect } => (purpose, read, expect),
+            Case::Row { purpose, read, expect, .. } | Case::Read { purpose, read, expect } => (purpose, read, expect),
             Case::Act { purpose, action, expect, .. } => (purpose, action, expect),
         };
         let result = check(o, &suite, case).await;
@@ -97,6 +149,7 @@ pub async fn test(o: &Ontology, yaml: &str) -> Result<()> {
             failed += 1;
         }
         let actual = result.map(String::from).unwrap_or_else(|e| format!("error: {e}"));
+        if matches!(case, Case::Row { .. }) { print!("row case {} ", index + 1); }
         println!("{purpose} {target}: expected {expect}, actual {actual}");
     }
     if failed > 0 {

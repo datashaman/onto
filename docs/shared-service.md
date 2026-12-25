@@ -100,6 +100,40 @@ For a file snapshot, publish updated rows and permissions together. Check a
 known allowed and denied subject after publishing. `onto diff` compares the
 column configuration only. It cannot detect changes to the list in a row.
 
+## Test record access offline
+
+Run `onto explain sales Order.amount` to see the field decision and row
+controls. For derived objects the explanation lists the controls on their
+source dependencies. A field grant alone cannot establish record visibility.
+
+To test a specific record, use synthetic rows in `onto.tests.yaml` and run
+`onto test`. This example assumes the sales configuration and the
+`source_acl: readers` setting above.
+
+```yaml
+fixtures:
+  Order:
+    - {id: 42, tenant_id: north, readers: '["alice"]'}
+    - {id: 43, tenant_id: north, readers: '[]'}
+    - {id: 44, tenant_id: south, readers: '["alice"]'}
+cases:
+  - {purpose: sales, subject: alice, client_id: sales-bot, read: Order.amount, key: "42", expect: allowed}
+  - {purpose: sales, subject: alice, client_id: sales-bot, read: Order.amount, key: "43", expect: denied}
+  - {purpose: sales, subject: alice, client_id: sales-bot, read: Order.amount, key: "44", expect: denied}
+```
+
+Use an assigned subject, client and purpose. Supply the source key, tenant,
+reader list when configured and any private owner columns used by this
+purpose. Include the key even for a denied case. Missing assignments, missing
+keys, ambiguous rows within a tenant and malformed lists fail the test.
+Visible rows still require the field grant and any identifier justification.
+
+These cases exercise source reads against fixtures. Existing action cases
+check grants and business rules independently and cannot use private scope
+columns in those rules. Use an authenticated session to check live records,
+derived totals and changes to an export. Test one permitted and one denied
+record, then revoke a reader and repeat the read in the same session.
+
 ## Check reader lists before serving an export
 
 Run `onto doctor --data` against a trusted shared project after each export.
