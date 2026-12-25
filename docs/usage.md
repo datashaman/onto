@@ -1104,7 +1104,7 @@ onto diff --from previous.yaml --json --check
 onto test
 ```
 
-The offline comparison evaluates effective reads and actions, including wildcard grants and identifier justifications. It also checks filters, assignments, approval thresholds, rules and source bindings. Changed SQL or complex predicates need review. It never opens source data or checks current service state. A comment-only shared policy change can still invalidate pending reviews on activation.
+The offline comparison evaluates effective reads and actions, including wildcard grants and identifier justifications. It also checks filters, assignments, approval thresholds, rules and source bindings. Publication changes to the input view name, date, dimensions, age limit, incremental tracking or metric reference require review. Review changes to the underlying PostgreSQL view SQL separately. Changed SQL or complex predicates need review. It never opens source data or checks current service state. A comment-only shared policy change can still invalidate pending reviews on activation.
 
 Plain diff returns 0 for a completed comparison. With `--check`, expansions and uncertain changes return 1. Reductions remain visible and can break callers. Errors return 2 with diagnostics on stderr. See the [version 1 JSON example](specs/policy-safety.md#output-contract). Run policy tests separately to check expected behavior.
 

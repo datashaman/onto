@@ -7,13 +7,13 @@ use std::collections::BTreeSet;
 #[derive(Deserialize, Clone)]
 #[serde(deny_unknown_fields)]
 pub struct Rule {
-    input: String,
+    pub(super) input: String,
     pub metric_reference: Option<String>,
     pub date: String,
-    incremental: Option<Tracking>,
+    pub(super) incremental: Option<Tracking>,
     pub dimensions: Vec<String>,
     #[serde(deserialize_with = "status::duration")]
-    max_age: chrono::TimeDelta,
+    pub(super) max_age: chrono::TimeDelta,
     #[serde(skip)]
     alias: String,
     #[serde(skip)]
@@ -24,9 +24,9 @@ pub struct Rule {
     binding: String,
 }
 
-#[derive(Deserialize, Clone)]
+#[derive(Deserialize, Clone, PartialEq)]
 #[serde(deny_unknown_fields)]
-struct Tracking {
+pub(super) struct Tracking {
     dimension: String,
     outbox: String,
 }

@@ -200,6 +200,22 @@ fn compare(a: &Ontology, b: &Ontology) -> Result<Report> {
                     out.control(kind, "uncertain", "", name)
                 }
             }
+            match (&x.materialize, &y.materialize) {
+                (Some(a), Some(b)) => {
+                    for (kind, changed) in [
+                        ("publication_input", a.input != b.input),
+                        ("publication_grain", a.date != b.date || a.dimensions != b.dimensions),
+                        ("publication_max_age", a.max_age != b.max_age),
+                        ("publication_incremental", a.incremental != b.incremental),
+                    ] {
+                        if changed {
+                            out.control(kind, "uncertain", "", name);
+                        }
+                    }
+                }
+                (None, None) => {}
+                _ => out.control("materialize", "uncertain", "", name),
+            }
             for field in keys(&x.metrics, &y.metrics) {
                 if x.metrics.get(field) != y.metrics.get(field) {
                     out.control("metric", "uncertain", "", &format!("{name}.{field}"))
