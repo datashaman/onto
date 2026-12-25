@@ -26,7 +26,11 @@ jobs:
           key: release-${{ matrix.platform }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo build --release --locked
+      - name: Compile macOS tests before unlocking the temporary keychain
+        if: runner.os == 'macOS'
+        run: cargo test --locked --release --no-run
       - name: Test native macOS Keychain
+        timeout-minutes: 2
         if: runner.os == 'macOS'
         shell: bash
         run: |
