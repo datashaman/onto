@@ -41,7 +41,11 @@ run `ONTO_DIR=/srv/onto/releases/v2 onto doctor --preflight`. It checks the exis
 schema, constructs the OAuth client and plans sources, rules and derived SQL
 using the activation planner. It can read source files and contact S3. It skips
 health probes, leaves sessions and approvals intact and makes no database changes.
-A pass does not guarantee migration privileges or that dependencies stay available.
+The edit check distinguishes a connection failure, a missing or incomplete
+schema, missing CREATE permission and missing table ownership. Confirm the
+database and search path first. On a new store, one authorized `onto serve`
+startup creates the tables. Investigate a partial migration before restarting.
+The check does not exercise DDL or guarantee that dependencies stay available.
 Resolve failures before sending HUP.
 
 Atomically replace the `current` symlink with a link to the validated directory

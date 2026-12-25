@@ -1633,7 +1633,15 @@ if __name__ == "__main__":
                                         text=True, capture_output=True)
                 assert result.returncode and key in result.stderr + result.stdout
                 assert "sentinel-value" not in result.stderr + result.stdout
-        assert "FAIL edit database" in doctor(1, 0)
+        initial = doctor(1, 0)
+        assert "FAIL edit database" in initial
+        if not upgrade:
+            assert "No shared edit tables" in initial
+            sql("REVOKE CREATE ON SCHEMA public FROM PUBLIC", "log")
+            reader = env["DATABASE_URL"].replace("onto@", "reader@")
+            assert "CREATE privilege" in doctor(1, 0, "--preflight", DATABASE_URL=reader)
+            absent = env["DATABASE_URL"].replace("/log?", "/missing?")
+            assert "connectivity" in doctor(1, 0, "--preflight", DATABASE_URL=absent)
         assert "FAIL Order schema" in doctor(1, 0, CRM_DATABASE_URL=env["CRM_DATABASE_URL"].replace("reader@", "onto@"))
         assert sql("SELECT to_regclass('onto_policy')", "log") == ""
         rejected(env | {"DATABASE_URL": env["DATABASE_URL"].replace("/log?", "/crm?")})
@@ -1662,6 +1670,8 @@ if __name__ == "__main__":
         )
         # A broken migration must roll back all DDL and leave the old overlay readable.
         sql("CREATE TABLE onto_versions(broken text)", "log")
+        if not upgrade:
+            assert "Incomplete edit schema" in doctor(1, 0, "--preflight")
         rejected(env)
         assert (
             sql(
@@ -1682,6 +1692,9 @@ if __name__ == "__main__":
             stop()
         env = tcp
         if not upgrade:
+            sql("GRANT CREATE ON SCHEMA public TO reader", "log")
+            assert "table owner" in doctor(1, 0, "--preflight", DATABASE_URL=reader)
+            sql("REVOKE CREATE ON SCHEMA public FROM reader", "log")
             project_reload(doctor)
         budgets()
         try:
