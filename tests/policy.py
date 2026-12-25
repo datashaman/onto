@@ -167,6 +167,10 @@ with tempfile.TemporaryDirectory() as tmp:
         ).replace("Item.*", '"*"'),
         1,
     )
+    scoped = SHARED.replace("tenant_key: tenant_id", "tenant_key: tenant_id\n    source_acl: readers")
+    diff(SHARED, scoped, reduce=1)
+    diff(scoped, SHARED, expand=1)
+    diff(scoped, scoped.replace("source_acl: readers", "source_acl: colleagues"), uncertain=1)
     diff(SHARED, SHARED.replace("purposes: [support]", "purposes: [finance]"), 1, 1)
     diff(SHARED, SHARED.replace('rules: ["amount > 0"]', "rules: []"), 1)
     assert (

@@ -75,7 +75,8 @@ th,summary{{background:#133653;color:white}}summary{{cursor:pointer}}details{{ma
         html.push_str(&format!("<details><summary>{}</summary>", escape(purpose)));
         for (obj, ob) in &o.objects {
             let filter = if p.filters.contains_key(obj) { "subject filter" } else { "no subject filter" };
-            html.push_str(&format!("<h3>{} · {filter}</h3><ul>", escape(obj)));
+            let acl = if ob.source_acl.is_some() { " · source ACL" } else { "" };
+            html.push_str(&format!("<h3>{} · {filter}{acl}</h3><ul>", escape(obj)));
             for name in ob.properties.keys() {
                 let field = format!("{obj}.{name}");
                 let grant = operator::grant(o, purpose, &field).map_or("no matching grant", String::as_str);
