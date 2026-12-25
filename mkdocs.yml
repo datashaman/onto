@@ -33,6 +33,7 @@ validation:
 nav:
   - Get started: README.md
   - Guides:
+      - Compare Onto: comparison.md
       - Connect your data: usage.md
       - Set up an AI agent: agent-setup.md
       - Agents and Explorer: agents.md
