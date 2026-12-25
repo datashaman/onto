@@ -1,0 +1,184 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Onto — Governed data for people and AI agents</title>
+    <meta
+      name="description"
+      content="Query across sources, define trusted metrics and control corrections with one policy for the CLI, Explorer and MCP. Open source under MIT."
+    />
+    <link rel="icon" href="mark.svg" />
+    <link rel="stylesheet" href="style.css" />
+    <script src="site.js" defer></script>
+  </head>
+  <body id="top">
+    <header>
+      <div class="wrap bar">
+        <a href="#top" class="brand"><img src="mark.svg" alt="" width="33" height="37" />Onto</a>
+        <nav aria-label="Main">
+          <a href="#example">How it works</a><a href="#teams">For teams</a
+          ><a href="https://github.com/datashaman/onto/blob/main/docs/usage.md">Docs</a>
+        </nav>
+        <a class="repo" href="https://github.com/datashaman/onto"
+          ><svg viewBox="0 0 24 24" width="21" height="21" aria-hidden="true">
+            <path
+              fill="currentColor"
+              d="M12 1a11 11 0 0 0-3.48 21.44c.55.1.75-.24.75-.53v-2.06c-3.06.66-3.7-1.3-3.7-1.3-.5-1.27-1.23-1.61-1.23-1.61-1-.68.08-.67.08-.67 1.11.08 1.7 1.14 1.7 1.14.98 1.69 2.58 1.2 3.2.92.1-.71.38-1.2.7-1.47-2.45-.28-5.02-1.22-5.02-5.44 0-1.2.43-2.18 1.13-2.95-.11-.28-.49-1.4.11-2.91 0 0 .92-.3 3.03 1.13a10.5 10.5 0 0 1 5.5 0c2.1-1.43 3.02-1.13 3.02-1.13.6 1.51.23 2.63.12 2.91a4.27 4.27 0 0 1 1.13 2.95c0 4.23-2.58 5.16-5.03 5.43.4.35.75 1.02.75 2.06v3c0 .29.2.64.76.53A11 11 0 0 0 12 1Z"
+            /></svg
+          >GitHub</a
+        >
+        <a href="#install" class="button compact">Get started</a>
+      </div>
+    </header>
+    <main>
+      <section class="hero wrap">
+        <div>
+          <a class="release" href="https://github.com/datashaman/onto/releases/tag/v1.17.0"
+            ><span></span>Onto v1.17.0 <b>Release notes ↗</b></a
+          >
+          <h1>Governed data<br />for people and<br />AI agents.</h1>
+          <p>
+            Query across sources, define trusted metrics and control who can change what. Onto enforces
+            the same rules in SQL, the browser and MCP.
+          </p>
+          <div class="actions">
+            <a href="#install" class="button">Try Onto locally <span aria-hidden="true">↓</span></a
+            ><a class="button secondary" href="#example">Explore the demo</a>
+          </div>
+        </div>
+        <img
+          class="layers"
+          src="layers.svg"
+          width="620"
+          height="500"
+          alt="A data table above a policy layer connecting databases, files and APIs to a terminal and browser."
+        />
+      </section>
+      <section id="example" class="sample">
+        <div class="wrap split">
+          <div>
+            <h2>One query.<br />Different permissions.</h2>
+            <p>
+              A listing editor needs the agent’s name. Someone arranging a viewing also needs a phone
+              number. Switch purposes to see what each can read.
+            </p>
+            <a
+              class="link"
+              href="https://github.com/datashaman/onto/blob/main/examples/listings/ontology.yaml"
+              >See the policy in ontology.yaml ↗</a
+            >
+          </div>
+          <div class="demo">
+            <div class="controls">
+              <fieldset>
+                <legend>Purpose · Sample data</legend>
+                <label
+                  ><input type="radio" name="purpose" value="maintenance" checked /><span
+                    >Listing maintenance</span
+                  ></label
+                >
+                <label
+                  ><input type="radio" name="purpose" value="outreach" /><span
+                    >Agent outreach</span
+                  ></label
+                >
+              </fieldset>
+              <label class="reason"
+                ><input type="checkbox" id="reason" />Give a reason — “Confirm a viewing”</label
+              >
+            </div>
+            <pre><code><strong>SELECT</strong> name, phone <strong>FROM</strong> Agent <strong>ORDER BY</strong> name</code></pre>
+            <table>
+              <caption>
+                Sample query results
+              </caption>
+              <thead>
+                <tr>
+                  <th>name</th>
+                  <th>phone</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td>Ana Pop</td>
+                  <td data-phone="+40700000001">NULL</td>
+                </tr>
+                <tr>
+                  <td>Ion Ionescu</td>
+                  <td data-phone="+40700000002">NULL</td>
+                </tr>
+              </tbody>
+            </table>
+            <div class="verdict" role="status">
+              Listing maintenance has no permission to read phone numbers.
+            </div>
+            <noscript>Enable JavaScript to switch purposes in this example.</noscript>
+          </div>
+        </div>
+      </section>
+      <section id="teams" class="wrap teams">
+        <h2>From source to dashboard</h2>
+        <div class="roles">
+          <article>
+            <h3>BI practitioners</h3>
+            <p>
+              Join files, spreadsheets, databases and REST APIs with SQL. Define each metric’s owner,
+              unit and grain. Check every group against an independent total before publishing a
+              PostgreSQL summary.
+            </p>
+            <a
+              class="link"
+              href="https://github.com/datashaman/onto/blob/main/examples/aggregates/README.md"
+              >Publish a verified summary ↗</a
+            >
+          </article>
+          <article>
+            <h3>Platform engineers</h3>
+            <p>
+              Review permission changes in Git, isolate tenants and require approval for sensitive
+              corrections. Onto records corrections in an edit store and applies them on read, leaving
+              the source intact.
+            </p>
+            <a class="link" href="https://github.com/datashaman/onto/blob/main/docs/shared-service.md"
+              >Run a shared service ↗</a
+            >
+          </article>
+        </div>
+      </section>
+      <section id="install">
+        <div class="wrap split">
+          <div>
+            <h2>Try Onto locally</h2>
+            <p>
+              Install with Homebrew on Apple silicon macOS or x86-64 Linux with glibc 2.38 or newer. The
+              demo uses bundled data and a temporary SQLite database.
+            </p>
+            <a href="https://github.com/datashaman/onto/releases/latest" class="link"
+              >Download binaries and checksums ↗</a
+            >
+          </div>
+          <div>
+            <div class="terminal">
+              <button id="copy" type="button" aria-live="polite">Copy</button>
+              <pre><code id="commands">brew install datashaman/tap/onto
+onto demo</code></pre>
+            </div>
+            <div class="next">
+              <a href="https://github.com/datashaman/onto#use-your-own-data">Connect your data ↗</a
+              ><a href="https://github.com/datashaman/onto/blob/main/docs/agent-setup.md"
+                >Set up an AI agent ↗</a
+              >
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+    <footer class="wrap bar">
+      <a class="brand" href="#top"><img src="mark.svg" width="24" height="27" alt="" />Onto</a
+      ><a href="https://github.com/datashaman/onto/blob/main/LICENSE">MIT license</a
+      ><a href="https://github.com/datashaman/onto/blob/main/docs/reference.md">CLI reference</a
+      ><a href="https://github.com/datashaman/onto/issues">Issues</a>
+    </footer>
+  </body>
+</html>
