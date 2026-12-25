@@ -18,10 +18,10 @@ parser.add_argument("candidate", type=Path)
 parser.add_argument("--postgres", action="store_true")
 args = parser.parse_args()
 old, new = args.baseline.resolve(), args.candidate.resolve()
-for binary in (old, new):
+for binary, flags in [(old, ["--baseline"]), (new, [])]:
     with binary.open("rb") as f:
         print(hashlib.file_digest(f, "sha256").hexdigest(), flush=True)
-    subprocess.run([sys.executable, "-B", local.ROOT / "tests/release.py", binary, "--contract"], check=True)
+    subprocess.run([sys.executable, "-B", local.ROOT / "tests/release.py", binary, "--contract", *flags], check=True)
 
 
 def rehearse(project, version, cursor, store):
