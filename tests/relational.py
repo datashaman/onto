@@ -241,8 +241,14 @@ def server(image):
         query("GRANT UPDATE ON sales.orders TO 'reader'@'%'")
         run("doctor", "--connect", SHOP_DATABASE_URL=url, fail=True)
         run("get", "local", "orders", "10", SHOP_DATABASE_URL=url, fail=True)
-        from build_database import exercise as publish
+        from build_database import exercise as publish, group
         query("CREATE USER 'writer'@'%' IDENTIFIED BY 'secret17'; GRANT SELECT,INSERT,CREATE,DROP,ALTER ON sales.* TO 'writer'@'%'")
+        query("SET GLOBAL log_output='TABLE'; SET GLOBAL general_log=ON")
+        group(binary, engine + "://shop/sales/group_orders", engine + "://SHOP/sales/group_totals", query,
+              SHOP_BUILD_DATABASE_URL=url.replace("reader:", "writer:"))
+        query("SET GLOBAL general_log=OFF")
+        assert query("SELECT count(*) FROM mysql.general_log WHERE command_type='Execute' AND argument LIKE 'RENAME TABLE %group_orders%group_totals%'") == "2"
+        assert query("SELECT count(*) FROM information_schema.tables WHERE table_schema='sales' AND table_name LIKE '__onto_%'") == "0"
         publish(binary, engine + "://shop/sales/report", "sales.report", query,
                 SHOP_BUILD_DATABASE_URL=url.replace("reader:", "writer:"))
         print(engine, "sources and builds passed", flush=True)

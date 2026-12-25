@@ -84,56 +84,73 @@ purposes:""")
     assert read() == "changed"
 
 
-def sqlite_group(binary):
+def group(binary, orders, totals, query, **settings):
     config = Path("ontology.yaml")
     policy = """objects:
   Orders:
     sql: SELECT 1 AS id, 10 AS amount
     key: id
     properties: {id: {}, amount: {}}
-    materialize: {target: 'sqlite://./group.db#orders', merge: true}
+    materialize: {target: 'ORDERS_TARGET', merge: true}
   Totals:
     sql: SELECT 1 AS id, sum(amount) AS total FROM Orders
     key: id
     properties: {id: {}, total: {}}
-    materialize: {target: 'sqlite://./group.db#totals', replace_partitions: id}
+    materialize: {target: 'TOTALS_TARGET', replace_partitions: id}
 purposes:
   dashboard: {reads: [Totals.*]}
-"""
+""".replace("ORDERS_TARGET", orders).replace("TOTALS_TARGET", totals)
     def verify(ok=True):
         p = subprocess.run([binary, "build", "--all", "--verify"], capture_output=True,
-                           env={"PATH": os.environ["PATH"]}, timeout=30)
+                           env={"PATH": os.environ["PATH"]} | settings, timeout=30)
         assert (p.returncode == 0) == ok, (p.stdout, p.stderr)
         return p
 
-    def rows():
-        with sqlite3.connect("group.db") as db:
-            return db.execute("SELECT id, amount, (SELECT total FROM totals) FROM orders ORDER BY id").fetchall()
+    def table(target):
+        if target.startswith("sqlite:"):
+            return target.split("#")[1]
+        return ".".join(target.split("/")[-2:])
+
+    left, right = table(orders), table(totals)
+
+    def check(count, amount):
+        assert query(f"SELECT count(*) FROM {left}") == str(count)
+        assert query(f"SELECT sum(amount) FROM {left}") == str(amount)
+        assert query(f"SELECT total FROM {right}") == str(amount)
 
     config.write_text(policy)
     verify()
-    assert rows() == [(1, 10, 10)]
+    check(1, 10)
     config.write_text(policy.replace("1 AS id, 10", "2 AS id, 20"))
     checks = Path("onto.metrics.yaml")
     checks.write_text("combined: {purpose: dashboard, assert: 'SELECT total = 20 FROM Totals'}")
     assert b"combined fail" in verify(False).stdout
-    assert rows() == [(1, 10, 10)]
+    check(1, 10)
     checks.write_text("combined: {purpose: dashboard, assert: 'SELECT total = 30 FROM Totals'}")
     verify()
-    assert rows() == [(1, 10, 30), (2, 20, 30)]
+    check(2, 30)
     checks.unlink()
-    with sqlite3.connect("group.db") as db:
-        db.execute("CREATE INDEX custom ON totals(total)")
+    if orders.startswith("postgres:"):
+        assert query(f"SELECT count(DISTINCT tx) FROM (SELECT xmin::text tx FROM {left} WHERE id=2 UNION ALL SELECT xmin::text FROM {right}) t") == "1"
+        query(f"ALTER TABLE {right} ADD COLUMN extra TEXT")
+        expected = b"schema changed"
+    else:
+        query(f"CREATE INDEX custom ON {right}(total)")
+        expected = b"custom indexes"
     config.write_text(policy.replace("10 AS amount", "99 AS amount"))
-    assert b"custom indexes" in verify(False).stderr
-    assert rows() == [(1, 10, 30), (2, 20, 30)]
+    assert expected in verify(False).stderr
+    check(2, 30)
 
 
 if __name__ == "__main__":
     binary = Path(sys.argv[1]).resolve()
     with tempfile.TemporaryDirectory() as tmp:
         os.chdir(tmp)
-        sqlite_group(binary)
+        def grouped_query(sql):
+            with sqlite3.connect("group.db") as db:
+                row = db.execute(sql).fetchone()
+                return str(row[0]) if row else ""
+        group(binary, "sqlite://./group.db#orders", "sqlite://./group.db#totals", grouped_query)
         def query(sql):
             with sqlite3.connect("warehouse.db") as db:
                 row = db.execute(sql).fetchone()
@@ -149,6 +166,8 @@ if __name__ == "__main__":
         os.chdir(binary.parent)
     import shared as h
     with tempfile.TemporaryDirectory() as tmp, h.fixture(binary, tmp):
-        h.sql("CREATE ROLE writer LOGIN; CREATE SCHEMA outputs AUTHORIZATION writer")
+        h.sql("CREATE ROLE writer LOGIN; CREATE SCHEMA outputs AUTHORIZATION writer; CREATE SCHEMA reports AUTHORIZATION writer")
+        group(binary, "postgres://shop/outputs/group_orders", "postgres://SHOP/reports/group_totals", h.sql,
+              SHOP_BUILD_DATABASE_URL=h.env["CRM_DATABASE_URL"].replace("reader@", "writer@"))
         exercise(binary, "postgres://shop/outputs/report", "outputs.report", h.sql,
                  SHOP_BUILD_DATABASE_URL=h.env["CRM_DATABASE_URL"].replace("reader@", "writer@"))
