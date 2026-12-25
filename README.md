@@ -1,5 +1,7 @@
 # Onto
 
+[Onto website](https://datashaman.github.io/onto/)
+
 Onto lets people and AI agents query data and make controlled corrections.
 Describe your objects, relationships, permissions and actions in `ontology.yaml`.
 Use the same rules from the CLI, the browser explorer or an MCP client.
