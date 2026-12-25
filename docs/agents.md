@@ -3,6 +3,8 @@
 Choose [stdio](#agents-mcp) for a client-managed subprocess, [local HTTP](#explore-a-local-project)
 for one user's browser and agents, or [shared HTTP](shared-service.md) for a team.
 
+See the [MCP tool list](mcp-tools.md) for arguments and availability by connection.
+
 ## Agents (MCP)
 
 Configure your client to run `onto mcp <purpose>` with `ONTO_DIR` pointing to the project.

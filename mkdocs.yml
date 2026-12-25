@@ -48,6 +48,7 @@ nav:
       - Upgrades: migration.md
   - Reference:
       - CLI and ontology: reference.md
+      - MCP tools: mcp-tools.md
       - MCP compatibility: compatibility.md
       - Development: development.md
       - Validation: validation.md

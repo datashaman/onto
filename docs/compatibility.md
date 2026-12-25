@@ -1,5 +1,7 @@
 # MCP client checks
 
+For available tools and their arguments, see [MCP tools](mcp-tools.md).
+
 ## v1.0.0 candidate and v0.29.0 working build
 
 Checked 23 December 2026 on macOS 15.8.2 ARM64 with disposable client

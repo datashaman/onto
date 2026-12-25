@@ -111,6 +111,7 @@ before relying on a particular workflow.
 | Capture local data, compare versions and undo a correction | [Recorded versions](docs/usage.md#recorded-versions) |
 | Review upstream changes hidden by corrections | [Source reconciliation](docs/usage.md#review-source-changes) |
 | Look up commands, YAML, environment variables and limits | [Reference](docs/reference.md) |
+| Look up available tools, arguments and permissions | [MCP tools](docs/mcp-tools.md) |
 | Connect an MCP client or use the browser | [Agents and explorer](docs/agents.md) · [Tested clients](docs/compatibility.md) |
 | Set up OAuth, tenant access and approvals | [Shared service](docs/shared-service.md) · [Deployment](deploy/README.md) |
 | Build, test or publish Onto | [Development](docs/development.md) · [Validation](docs/validation.md) |
