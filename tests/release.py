@@ -184,6 +184,18 @@ def session(purpose, **settings):
 def mcp(purpose, **settings):
     with session(purpose, **settings) as rpc:
         tools = {t["name"] for t in rpc("tools/list", {}, 2)["tools"]}
+        assert {"start_run", "complete_run", "get_run", "list_runs"} <= tools
+        def activity(name, number, **kwargs):
+            return rpc("tools/call", dict(name=name, arguments=kwargs), number)
+        rid = json.loads(activity("start_run", 20, objective="check delivery")["content"][0]["text"])["run_id"]
+        assert activity("query", 21, run_id=rid, sql="SELECT * FROM private_missing")["isError"]
+        activity("query", 22, run_id=rid, sql="SELECT 42 AS private_literal")
+        activity("complete_run", 23, run_id=rid, status="completed", conclusion="checked")
+        assert activity("query", 24, run_id=rid, sql="SELECT 1")["isError"]
+        journal = json.loads(activity("get_run", 25, run_id=rid)["content"][0]["text"])
+        assert journal["reported_conclusion"] == "checked" and "private_" not in str(journal)
+        assert [e["outcome"] for e in journal["events"]] == ["started", "error", "started", "returned"]
+        assert journal["events"][-1]["details"] == {"rows": 1, "objects": []}
         assert not tools.intersection({"history", "explain"})
         assert ("act_CorrectPrice" in tools) == (purpose == "listing-maintenance")
         args = dict(object="Agent", key="100", justification="contact")

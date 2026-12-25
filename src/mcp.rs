@@ -266,6 +266,13 @@ impl OntoMcp {
                 break;
             }
         }
+        for tool in &mut tools {
+            let properties = &mut Arc::make_mut(&mut tool.input_schema)["properties"];
+            // Preserve actions that already have a business field called run_id.
+            if properties.get("run_id").is_none() {
+                properties["run_id"]=json!({"type":"string","description":"Optional activity journal from start_run.","x-onto-activity":true});
+            }
+        }
         for (name,description,properties,required,read) in [
             ("start_run","Start an optional activity journal. Supply a short objective without sensitive data.",json!({"objective":{"type":"string"}}),vec!["objective"],false),
             ("complete_run","Close an activity journal. The optional conclusion is caller-reported, not verified. Omit sensitive data.",json!({"run_id":{"type":"string"},"status":{"type":"string","enum":["completed","failed","abandoned","interrupted"]},"conclusion":{"type":"string"}}),vec!["run_id","status"],false),
@@ -360,7 +367,31 @@ impl OntoMcp {
         activity::Runs::new(&self.pool,&self.user,&self.purpose)
     }
 
-    pub async fn call(&self, name: &str, args: &Map<String, Value>) -> Result<String> {
+    pub async fn observe(&self,tool:&Tool,args:&mut Map<String,Value>)->Result<Option<activity::Attempt>> {
+        if tool.input_schema["properties"].get("run_id").is_some_and(|p|p["x-onto-activity"]==true)
+            && let Some(id)=args.remove("run_id") {
+            return Ok(Some(self.runs().begin(id.as_str().ok_or("invalid run id")?,&tool.name).await?));
+        }
+        Ok(None)
+    }
+
+    pub async fn call(&self,name:&str,args:&Map<String,Value>)->Result<String>{
+        if !args.contains_key("run_id") || matches!(name,"get_run"|"complete_run") {
+            return self.execute(name,args,&mut Value::Null).await;
+        }
+        let tools=self.tools().await?;
+        let tool=tools.iter().find(|t|t.name==name).ok_or("unknown tool")?;
+        let mut args=args.clone();
+        let attempt=self.observe(tool,&mut args).await?;
+        let mut details=json!({});
+        let result=self.execute(name,&args,&mut details).await;
+        if let Some(attempt)=attempt {
+            self.runs().finish(attempt,result.is_ok(),details).await.map_err(|_|"run outcome unavailable; inspect history before retrying")?;
+        }
+        result
+    }
+
+    pub async fn execute(&self,name:&str,args:&Map<String,Value>,details:&mut Value)->Result<String>{
         let text = |k: &str| args.get(k).and_then(Value::as_str).unwrap_or("");
         if self.local_http && matches!(name, "incoming" | "conflicts" | "timeline" | "get_at" | "changes" | "impact") {
             let reader = temporal::Reader {
@@ -418,6 +449,7 @@ impl OntoMcp {
             "describe" => Ok(serde_json::to_string_pretty(&self.describe().await?)?),
             "get" => {
                 let out = get(&self.o, &self.pool, &self.user, &self.purpose, text("justification"), text("object"), text("key")).await?;
+                *details=json!({"rows":1,"objects":[text("object")]});
                 Ok(serde_json::to_string_pretty(&out)?)
             }
             "query" | "query_fresh" => {
@@ -428,7 +460,8 @@ impl OntoMcp {
                     }
                     Some(materialize::Range::new(text("object"), text("from_month"), text("through_month"))?)
                 } else { None };
-                let out = query_for(&self.o, &self.pool, &self.user, &self.purpose, text("justification"), text("sql"), range.as_ref()).await?;
+                let (out,inputs) = query_for(&self.o, &self.pool, &self.user, &self.purpose, text("justification"), text("sql"), range.as_ref()).await?;
+                *details=json!({"objects":inputs,"rows":out.iter().map(|b|b.num_rows()).sum::<usize>()});
                 if text("format") == "json" {
                     return Ok(String::from_utf8(json_rows(&out)?)?);
                 }
@@ -441,6 +474,7 @@ impl OntoMcp {
                 let action = name.strip_prefix("act_").ok_or(format!("unknown tool {name:?}"))?;
                 let params: Map<_, _> = args.iter().filter(|(k, _)| *k != "key" && *k != "reason").map(|(k, v)| (k.clone(), v.clone())).collect();
                 let receipt = act(&self.o, &self.pool, &self.user, &self.purpose, action, text("key"), &params, text("reason")).await?;
+                *details=json!({"edit_id":receipt.id,"status":"recorded"});
                 Ok(receipt.to_string())
             }
         }

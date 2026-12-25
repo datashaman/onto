@@ -463,6 +463,13 @@ def exercise():
     request("alice", alice, "tools/list", status=401)
     invalid.clear()
     assert source_calls() == initial
+    if any(t["name"] == "start_run" for t in tools):  # upgrade fixture starts the older server
+        run_id = json.loads(call("alice", alice, "start_run", objective="order review"))["run_id"]
+        call("bob", bob, "query", 403, sql="SELECT 1", run_id=run_id)
+        call("alice", alice, "query", sql="SELECT 123 AS private_literal", run_id=run_id)
+        journal = json.loads(call("alice", alice, "get_run", run_id=run_id))
+        assert journal["events"][1]["details"]["rows"] == 1 and "private_literal" not in str(journal)
+        assert "request_id" in journal["events"][1]["details"]
     call("alice", alice, "query", "denied", sql="EXPLAIN SELECT * FROM customer")
 
     def order(user, session, key="42", status=200):
@@ -1051,6 +1058,12 @@ def approvals():
     review("priya", "approve", aid, "drop")
     result = review("priya", "approve", aid)
     assert result["status"] == "recorded" and status(aid) == result | dict(expires_at=pending["expires_at"])
+    if "start_run" in tools:
+        rid = json.loads(call("alice", alice, "start_run", objective="check approval"))["run_id"]
+        send("alice", alice, dict(approval_id=aid, run_id=rid), "approval_status")
+        journal = json.loads(call("alice", alice, "get_run", run_id=rid))
+        evidence = journal["events"][-1]["details"]
+        assert evidence["receipt"] == result["receipt"] and evidence["approval_id"] == aid
     assert send("alice", alice, args)[0] == pending
     for user, op in [("sam", "approve"), ("priya", "reject")]:
         assert review(user, op, aid) == dict(approval_id=aid, status="already_decided")
