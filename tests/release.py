@@ -771,9 +771,7 @@ def postgres():
         subprocess.run(["pg_ctl", "-D", "pg", "stop"], check=True)
 
 
-scenarios = [contract, correction]
-if "--baseline" not in sys.argv:
-    scenarios.append(atomic)
+scenarios = [contract, correction, atomic]
 if "--contract" not in sys.argv:
     scenarios += [offline, freshness, google_auth, http_sources, interactive, lineage, discovery, temporal, spreadsheets]
 if "--postgres" in sys.argv:

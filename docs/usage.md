@@ -629,6 +629,40 @@ changes can affect the meaning of existing edits and snapshots. The editor never
 writes your project, migrates data or restarts a service. Existing names, derived
 objects, actions and rules remain read-only. See the [Visit walkthrough](specs/visual-ontology-authoring.md#1-walkthrough).
 
+### Share and review a proposal
+
+Use plain `onto author` on a local project. Proposal files are unavailable
+in assisted sessions and dedicated relationship or drift reviews. They contain
+the full draft configuration, including source locations, SQL written inline
+and business rules. Share them only with trusted reviewers.
+
+1. Edit the model or grants, then choose **Review & export**. Under
+   **Change impact**, inspect permission expansions, reductions and changes
+   that need manual review. Follow the listed links and check dependent SQL
+   objects, metrics, publication targets and actions.
+2. Enter a reason and select **Download proposal**. Send the
+   `ontology.proposal.json` file to a reviewer who has the same base revision.
+   The file contains the draft, note and a digest of the opening YAML and
+   referenced SQL files. It contains no approval or proof of authorship.
+3. The reviewer opens **Review & export** and selects **Open proposal**.
+   Onto validates the model again and recomputes its impact against the
+   opening project. The incoming review appears separately from the current
+   draft. **Dismiss proposal** leaves that draft intact.
+4. Choose **Use as draft** to replace the in-memory draft. This replaces
+   the whole draft, so save unrelated work first. Review it, download
+   `ontology.yaml` and use the usual Git review and project tests. Opening a
+   proposal never writes project files or activates permissions.
+
+The opening YAML must match byte for byte, including comments. If the base
+or referenced SQL changed, reopen Author with the current project and prepare
+a new proposal. External SQL contents are not bundled. The note is limited to
+2,048 bytes and the generated JSON to 400,000 bytes.
+
+The impact list uses declared links and SQL table references. It includes
+potential effects of edited objects even when only one field changed.
+Unresolved SQL dependencies need manual inspection. The review cannot
+predict changed row counts or detect consumers outside the project.
+
 ## Verify and inspect
 
 `onto explain` checks Cedar without opening a dataset. `onto test` checks the
