@@ -495,6 +495,27 @@ function decisions(access,purpose) {
 function renderReview(previewData=preview,draft=model,report=el("changes"),accessPanel=el("access")) {
   const {yaml,access,changes,notices} = previewData;
 
+  if (previewData.impact) {
+    const impact = previewData.impact;
+    const block = add(report,"section","");
+    block.className = "impactReview";
+    add(block,"h2","Change impact");
+    const summary = add(block,"div","");
+    summary.className = "bar";
+    for (const [key,label] of [["expand","expansions"],["reduce","reductions"],["uncertain","to review"]]) {
+      const badge = add(summary,"strong",impact[key]+" "+label);
+      if (impact[key] && key !== "reduce") badge.className = "warning";
+    }
+    const list = add(block,"dl","");
+    for (const [key,label] of [["objects","Edited objects"],["purposes","Affected purposes"],["links","Related links"],
+        ["derived","Dependent SQL objects"],["metrics","Metrics to check"],["outputs","Publication targets"],
+        ["actions","Actions to check"],["unresolved","Unresolved SQL dependencies"]]) {
+      if (!impact[key].length) continue;
+      add(list,"dt",label);
+      add(list,"dd",impact[key].join(", "));
+    }
+    add(block,"p","Dependencies are potential impacts. Check the access decisions and test the draft before replacing your file.");
+  }
   add(report,"h2","Policy changes");
   for (const [object,old] of Object.entries(opening.model.objects)) {
     for (const [column,prop] of Object.entries(old.properties)) {

@@ -810,6 +810,13 @@ def author(binary, project):
         model["objects"]["Visit"]["key"] = "visit_id"
         model["purposes"]["listing-maintenance"]["reads"] += ["Visit.visit_id", "Visit.listing_id"]
         review = post(check)
+        assert review["impact"]["objects"] == ["Visit"]
+        assert "listing-maintenance" in review["impact"]["purposes"] and review["impact"]["expand"] > 0
+        assert "Visit.listing → Listing" in review["impact"]["links"]
+        model["objects"]["Listing"]["source"] = "data/revised.csv"
+        impact = post(check)["impact"]
+        assert "StreetStats" in impact["derived"] and "CorrectPrice" in impact["actions"]
+        model["objects"]["Listing"]["source"] = "data/listings/"
         def decisions(p):
             return {(r["kind"], r["name"]): r["decision"] for r in review["access"][p] if r["object"] == "Visit"}
         assert decisions("owner")["field", "contact"] == "requires_justification"

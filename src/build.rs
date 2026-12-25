@@ -102,7 +102,7 @@ pub fn validate(o: &mut Ontology) -> Result<()> {
     Ok(())
 }
 
-fn order<'a>(o: &'a Ontology, ctx: &SessionContext, root: &'a str) -> Result<Vec<&'a str>> {
+pub(crate) fn order<'a>(o: &'a Ontology, ctx: &SessionContext, root: &'a str) -> Result<Vec<&'a str>> {
     let state = ctx.state();
     let mut todo = vec![(root, false)];
     let mut visiting = BTreeSet::new();

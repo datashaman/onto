@@ -150,6 +150,7 @@ impl Editor {
             return Ok(json!({"yaml":yaml}));
         }
         let mut report = diff::review(&self.original, &proposed)?;
+        report["impact"]=impact(&self.model,model,&proposed,&report);
         report["yaml"] = json!(yaml);
         Ok(report)
     }
@@ -186,4 +187,81 @@ impl Editor {
         }
         Ok(response)
     }
+}
+
+/// Model-level dependencies only. Never open a source or execute the draft SQL.
+fn impact(original: &Value, model: &Value, proposed: &Ontology, report: &Value) -> Value {
+    use std::collections::BTreeSet;
+    let changed = |section: &str| {
+        let mut names = BTreeSet::new();
+        for doc in [original, model] {
+            if let Some(map) = doc[section].as_object() {
+                for name in map.keys() {
+                    if original[section][name] != model[section][name] {
+                        names.insert(name.clone());
+                    }
+                }
+            }
+        }
+        names
+    };
+    let objects = changed("objects");
+    let mut purposes = changed("purposes");
+    let mut derived = BTreeSet::new();
+    let mut unknown = BTreeSet::new();
+    if !objects.is_empty() {
+        let ctx = new_ctx();
+        for (name, obj) in &proposed.objects {
+            if obj.sql.is_some() {
+                match build::order(proposed, &ctx, name) {
+                    Ok(deps) if deps.iter().any(|d| objects.contains(*d)) => {
+                        derived.insert(name.clone());
+                    }
+                    Err(_) => {
+                        unknown.insert(name.clone());
+                    }
+                    _ => (),
+                }
+            }
+        }
+    }
+    let affected = |name: &str| objects.contains(name) || derived.contains(name);
+    let mut links = BTreeSet::new();
+    let mut metrics = BTreeSet::new();
+    let mut outputs = BTreeSet::new();
+    for (name, obj) in &proposed.objects {
+        for (link, to) in &obj.links {
+            if affected(name) || affected(&to.to) {
+                links.insert(format!("{name}.{link} → {}", to.to));
+            }
+        }
+        if affected(name) {
+            for field in obj.metrics.keys() {
+                metrics.insert(format!("{name}.{field}"));
+            }
+            if obj.target.is_some() || obj.materialize.is_some() {
+                outputs.insert(name);
+            }
+        }
+    }
+    let mut actions = BTreeSet::new();
+    for (name, action) in &proposed.actions {
+        if affected(&action.on) {
+            actions.insert(name);
+        }
+    }
+    let mut counts = [0usize; 3];
+    for change in report["changes"].as_array().into_iter().flatten() {
+        if let Some(p) = change["purpose"].as_str() {
+            purposes.insert(p.to_owned());
+        }
+        counts[match change["severity"].as_str() {
+            Some("expand") => 0,
+            Some("reduce") => 1,
+            _ => 2,
+        }] += 1;
+    }
+    json!({"objects":objects,"purposes":purposes,"derived":derived,"unresolved":unknown,
+        "links":links,"actions":actions,"metrics":metrics,"outputs":outputs,
+        "expand":counts[0],"reduce":counts[1],"uncertain":counts[2]})
 }
