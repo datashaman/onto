@@ -148,7 +148,7 @@ const COMMANDS: &[Command] = &[
         group: "Check sources",
         name: "build",
         summary: "Publish derived SQL to local Parquet, S3 or database tables.",
-        forms: &["<Object>|--all [--plan|--check|--full]", "--plan"],
+        forms: &["<Object>|--all [--plan|--check|--full|--verify]", "--plan"],
         example: "StreetStats",
     },
     Command {

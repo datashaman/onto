@@ -58,9 +58,20 @@ with tempfile.TemporaryDirectory() as tmp:
     assert "amounts pass" in run("test", "transforms")
     checks.write_text("amounts: {purpose: review, assert: 'SELECT total = 17 FROM Totals'}")
     assert "amounts fail" in run("test", "transforms", ok=False)
+    saved_targets = {p: p.read_bytes() for p in root.glob("*.parquet")}
+    run("build", "--all", "--verify", ok=False)
     checks.unlink()
+    metrics = root / "onto.metrics.yaml"
+    metrics.write_text("total: {purpose: review, assert: 'SELECT total = 18 FROM Totals'}")
+    sql.write_text("SELECT value AS id, value * 4 AS amount FROM range(1,4)")
+    assert "total fail" in run("build", "Totals", "--verify", ok=False)
+    metrics.unlink()
+    assert all(p.read_bytes() == data for p, data in saved_targets.items())
     sql.write_text("SELECT 1 AS id, value AS amount FROM range(1,4)")
     assert "Numbers key fail" in run("test", "transforms", ok=False)
+
+    assert "Numbers key fail" in run("build", "--all", "--verify", ok=False)
+    assert all(p.read_bytes() == data for p, data in saved_targets.items())
 
     def saved():
         config.write_text("""objects:
@@ -77,7 +88,10 @@ purposes:
     config.write_text(merge)
     run("build", "Numbers", ok=False)
     sql.write_text("SELECT 2 AS id, 30 AS amount UNION ALL SELECT 4, 30")
-    run("build", "--all")
+    # The incoming batch sums to 60. Only the staged merge sums to 72.
+    metrics.write_text("total: {purpose: review, assert: 'SELECT total = 72 FROM Totals'}")
+    assert "total pass" in run("build", "--all", "--verify")
+    metrics.unlink()
     assert saved() == ["1,3", "2,30", "3,9", "4,30"]
     config.write_text(merge.replace("merge: true", "replace_partitions: amount"))
     sql.write_text("SELECT 5 AS id, 30 AS amount")

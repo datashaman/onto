@@ -276,7 +276,7 @@ fn impact(original: &Value, model: &Value, proposed: &Ontology, report: &Value) 
         let ctx = new_ctx();
         for (name, obj) in &proposed.objects {
             if obj.sql.is_some() {
-                match build::order(proposed, &ctx, name) {
+                match build::order(&proposed.objects, &ctx, name) {
                     Ok(deps) if deps.iter().any(|d| objects.contains(*d)) => {
                         derived.insert(name.clone());
                     }

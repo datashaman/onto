@@ -42,6 +42,8 @@ purposes:
     assert "built" in build("--full", **settings)
     merge = policy.replace("target:", "merge: true, target:").replace("SELECT 2, NULL, NULL", "SELECT 3, 'new', 1.5")
     config.write_text(merge)
+    build("--verify", ok=False, **settings)
+    assert query(f"SELECT count(*) FROM {table}") == "2"
     build(**settings)
     assert query(f"SELECT count(*) FROM {table}") == "3"
     config.write_text(merge.replace("merge: true", "replace_partitions: id").replace("O''Brien","updated"))
@@ -60,7 +62,7 @@ purposes:""")
         Path("summary.parquet").unlink()
     changed = policy.replace("O''Brien", "changed")
     config.write_text(changed)
-    assert "built" in build(**settings)
+    assert "verified" in build("--verify", **settings)
     assert read() == "changed"
     for invalid in [policy.replace("SELECT 2", "SELECT 1"), policy.replace("1 AS id", "'abc' AS id").replace("SELECT 2", "SELECT 'b'")]:
         config.write_text(invalid)

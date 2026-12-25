@@ -1290,6 +1290,21 @@ one_leader_per_street:
   assert: SELECT count(*) > 0 AND count(*) = count(DISTINCT street_id) FROM StreetLeader
 ```
 
+### Verify before publishing
+
+Run `onto build --all --verify` or `onto build StreetLeader --verify` to
+stage fresh candidates even when the input signatures match. Downstream
+transforms read the staged results. Onto checks all derived keys and runs
+both project suites (`onto.transforms.yaml` and `onto.metrics.yaml`) when
+present. Keep those files under version control. Without them only the
+built-in key and partition checks apply. Unselected objects use live data.
+
+A failed check leaves every previous output in place. Use stable inputs
+during verification and allow space for all staged results. Publication
+then proceeds one target at a time. A destination failure can leave earlier
+targets published. File and S3 merges check the combined result. Database
+targets support verification for full replacements only.
+
 ## Merge keys or replace partitions
 
 By default, a stale target gets the full query result. To keep previously

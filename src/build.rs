@@ -102,7 +102,7 @@ pub fn validate(o: &mut Ontology) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn order<'a>(o: &'a Ontology, ctx: &SessionContext, root: &'a str) -> Result<Vec<&'a str>> {
+pub(crate) fn order<'a>(objects: &'a BTreeMap<String, Object>, ctx: &SessionContext, root: &'a str) -> Result<Vec<&'a str>> {
     let state = ctx.state();
     let mut todo = vec![(root, false)];
     let mut visiting = BTreeSet::new();
@@ -122,19 +122,17 @@ pub(crate) fn order<'a>(o: &'a Ontology, ctx: &SessionContext, root: &'a str) ->
             return Err(format!("dependency cycle at {name}").into());
         }
         todo.push((name, true));
-        if let Some(sql) = &o.objects[name].sql {
+        if let Some(sql) = &objects[name].sql {
             let stmt = state.sql_to_statement(sql, &state.config().options().sql_parser.dialect)?;
             for table in state.resolve_table_references(&stmt)? {
                 if state.table_functions().contains_key(table.table())
-                    && !o
-                        .objects
+                    && !objects
                         .keys()
                         .any(|n| n.eq_ignore_ascii_case(table.table()))
                 {
                     continue;
                 }
-                let (dep, _) = o
-                    .objects
+                let (dep, _) = objects
                     .iter()
                     .find(|(n, _)| n.eq_ignore_ascii_case(table.table()))
                     .ok_or_else(|| format!("{name}: unknown input {table}"))?;
@@ -269,17 +267,37 @@ async fn write_file(
     Ok(tmp)
 }
 
-pub async fn run(o: &Ontology, args: &[&str]) -> Result<()> {
+async fn ensure_unchanged(o: &Ontology, store: &Store, name: &str, deps: &[&str], before: &Option<String>) -> Result<()> {
+    for dep in deps {
+        let input = &o.objects[*dep];
+        if let Some(file) = &input.sql_file
+            && Some(&read_sql(Path::new("."), file)?) != input.sql.as_ref()
+        {
+            return Err(format!("{dep}: SQL changed during build").into());
+        }
+    }
+    if &signature(o, store, deps).await? != before
+        || temporal::hash(&fs::read("ontology.yaml")?) != o.revision
+    {
+        return Err(format!("{name}: inputs changed during build").into());
+    }
+    Ok(())
+}
+
+pub async fn run(mut ontology: Ontology, args: &[&str], user: &str) -> Result<()> {
+    let o = &mut ontology;
     let (root, mode) = match args {
         ["--plan"] => ("--all", "--plan"),
         [name] => (*name, ""),
-        [name, flag @ ("--check" | "--full" | "--plan")] => (*name, *flag),
+        [name, flag @ ("--check" | "--full" | "--plan" | "--verify")] => (*name, *flag),
         ["--plan", name] => (*name, "--plan"),
-        _ => return Err("usage: onto build OBJECT|--all [--plan|--check|--full]".into()),
+        _ => return Err("usage: onto build OBJECT|--all [--plan|--check|--full|--verify]".into()),
     };
     let plan = mode == "--plan";
     let check = plan || mode == "--check";
     let full = mode == "--full";
+    let verify = mode == "--verify";
+    let mut pending = vec![];
     let roots = o
         .objects
         .iter()
@@ -292,7 +310,7 @@ pub async fn run(o: &Ontology, args: &[&str]) -> Result<()> {
     let mut names = vec![];
     for (n, _) in roots {
         names.extend(
-            order(o, &ctx, n)?
+            order(&o.objects, &ctx, n)?
                 .into_iter()
                 .filter(|dep| seen.insert(*dep)),
         );
@@ -306,7 +324,7 @@ pub async fn run(o: &Ontology, args: &[&str]) -> Result<()> {
     for &name in &names {
         let ob = &o.objects[name];
         if ob.target.is_some() {
-            let deps = order(o, &ctx, name)?;
+            let deps = order(&o.objects, &ctx, name)?;
             let before = signature(o, &store, &deps).await?;
             targets.insert(name, (deps, before));
         }
@@ -338,11 +356,19 @@ pub async fn run(o: &Ontology, args: &[&str]) -> Result<()> {
         if let Some(target) = &ob.target {
             let (deps, before) = targets.remove(name).unwrap();
             let downstream = targets.values().any(|(deps, _)| deps.contains(&name));
-            let (mut sink, saved) = prepare(o, name, target, check, &df).await?;
+            // Defer database locks until after the entire candidate graph passes.
+            let (mut sink, saved) = if verify && Connector::of(target).database() {
+                if ob.replace_on.is_some() {
+                    return Err(format!("{name}: cannot verify incremental database publication").into());
+                }
+                (Sink::Missing, None)
+            } else {
+                prepare(o, name, target, check, &df).await?
+            };
             let deterministic = temporal::deterministic(df.logical_plan()).is_ok();
             let reusable =
                 deterministic && before.is_some() && !deps.iter().any(|d| stale.contains(d));
-            if !full && reusable && saved == before {
+            if !verify && !full && reusable && saved == before {
                 println!("{name}: fresh {target}");
                 if !matches!(sink, Sink::File) {
                     if ob.replace_on.is_some() && !check && downstream {
@@ -403,19 +429,14 @@ pub async fn run(o: &Ontology, args: &[&str]) -> Result<()> {
                         return Err(format!("{name}: duplicate key or null key/partition").into());
                     }
                 }
-                for dep in &deps {
-                    let input = &o.objects[*dep];
-                    if let Some(file) = &input.sql_file
-                        && Some(&read_sql(Path::new("."), file)?) != input.sql.as_ref()
-                    {
-                        return Err(format!("{dep}: SQL changed during build").into());
-                    }
+                if verify {
+                    let candidate = read_staged(tmp.path()).await?;
+                    ctx.register_table(name.to_lowercase(), candidate.clone().into_view())?;
+                    o.candidates.insert(name.to_owned(), candidate);
+                    pending.push((name, sink, tmp, stamp.map(str::to_owned), deps, before));
+                    continue;
                 }
-                if signature(o, &store, &deps).await? != before
-                    || temporal::hash(&fs::read("ontology.yaml")?) != o.revision
-                {
-                    return Err(format!("{name}: inputs changed during build").into());
-                }
+                ensure_unchanged(o, &store, name, &deps, &before).await?;
                 let local = matches!(sink, Sink::File);
                 match sink {
                     Sink::File => {}
@@ -451,6 +472,28 @@ pub async fn run(o: &Ontology, args: &[&str]) -> Result<()> {
                 .await?;
         } else {
             ctx.register_table(name.to_lowercase(), df.into_view())?;
+        }
+    }
+    if verify {
+        test(o, user).await?;
+        if Path::new("onto.metrics.yaml").try_exists()? {
+            metrics::suite(o, user, "onto.metrics.yaml", false).await?;
+        }
+        for (name, _, _, _, deps, before) in &pending {
+            ensure_unchanged(o, &store, name, deps, before).await?;
+        }
+        for (name, sink, tmp, stamp, _, _) in pending {
+            let target = o.objects[name].target.as_deref().unwrap();
+            match sink {
+                Sink::File => { tmp.persist(target)?; }
+                Sink::S3(upload) => upload.publish(name, tmp.path(), stamp.as_deref()).await?,
+                Sink::Missing => {
+                    let (mut writer, _) = database::prepare(target, name, &o.objects[name], &o.candidates[name], false).await?;
+                    writer.as_mut().ok_or("missing database writer")?.publish(tmp.path(), stamp.as_deref(), None).await?;
+                }
+                Sink::Database(_) => unreachable!(),
+            }
+            println!("{name}: verified and built {target}");
         }
     }
     if check && !plan && !stale.is_empty() {

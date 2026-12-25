@@ -154,7 +154,12 @@ actions:
         assert run("build", "Totals", "--check").count(": fresh") == 2
         config.write_text(config.read_text().replace("target: s3", "merge: true, target: s3"))
         orders.write_text('{"id":2,"cents":100}\n')
-        run("build", "Totals")
+        checks = root / "onto.metrics.yaml"
+        checks.write_text("reject: {purpose: review, assert: 'SELECT false FROM Totals'}")
+        run("build", "Totals", "--verify", ok=False)
+        assert len(uploads) == 1
+        checks.unlink()
+        run("build", "Totals", "--verify")
         assert "fresh" in run("build", "Totals", "--check")
         run("build", "Totals", "--full", ok=False)
         assert len(uploads) == 2
