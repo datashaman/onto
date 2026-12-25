@@ -10,6 +10,8 @@ Use the same rules from the CLI, the browser explorer or an MCP client.
 
 - **Describe a change in plain language.** [Ask Author](docs/usage.md#describe-an-ontology-in-plain-language)
   to draft objects, links and rules. Review the resulting permissions before accepting.
+- **Review model changes together.** [Share an offline proposal](docs/usage.md#share-and-review-a-proposal)
+  and inspect permission changes and downstream dependencies before exporting YAML.
 - **Control what each task can see.** A purpose grants access to specific fields.
   Onto checks permissions with [Cedar](https://www.cedarpolicy.com/). SQL returns
   NULL for hidden fields and zero rows for objects with no readable fields.
