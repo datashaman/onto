@@ -539,14 +539,27 @@ async function check(browser, width) {
       assert(!(await page.content()).includes("+40700000001"));
     }
   }
+  if (purpose === "playground") {
+    await page.evaluate(async () => {
+      const {run_id} = JSON.parse(await call("start_run", {objective:"Review <prices>"}));
+      await call("query", {sql:"SELECT 1 AS example", run_id});
+      await call("complete_run", {run_id,status:"completed",conclusion:"Reviewed"});
+    });
+    await click("#activity > summary");
+    await click("#journal button:has-text('Review <prices>')");
+    await click("#journal summary:has-text('1 row')");
+    await wait("#journal dt:has-text('request id')");
+    await fits();
+  }
   await click("#disconnect");
+  assert.equal(await page.locator("#journal").textContent(), "");
   assert(await page.evaluate(() => !sessionStorage.length));
   assert(calls.every(c => ["describe","query","get","incoming"].includes(c.name) ||
     purpose.startsWith("impact") && ["timeline","impact"].includes(c.name) ||
     purpose === "reconcile" && ["conflicts","reconcile_preview","reconcile_confirm","cancel_preview"].includes(c.name) ||
     purpose === "timeline" && ["timeline","get_at","changes","undo_preview","confirm_CorrectPrice"].includes(c.name) ||
     purpose === "listing-maintenance" && c.name === "preview_CorrectPrice" ||
-    purpose === "playground" && ["preview_CorrectPrice","confirm_CorrectPrice"].includes(c.name)));
+    purpose === "playground" && ["preview_CorrectPrice","confirm_CorrectPrice","start_run","complete_run","list_runs","get_run"].includes(c.name)));
   assert.deepEqual(errors,[]);
   await page.close();
   console.log(purpose, width, "passed");

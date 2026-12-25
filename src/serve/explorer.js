@@ -851,6 +851,63 @@ function scheduleStatus() {
 }
 el("refreshStatus").onclick = refreshStatus;
 
+// Run text is caller-supplied. Render it as text and discard stale responses
+// on navigation, disconnect or a new session.
+let journalRequest = 0;
+async function loadJournal(id) {
+  const current = ++journalRequest;
+  const panel = el("journal");
+  panel.replaceChildren();
+  text("journalNotice", "Loading activity…");
+  try {
+    const data = JSON.parse(await call(id ? "get_run" : "list_runs", id ? {run_id:id} : {}));
+    if (current !== journalRequest) return;
+    text("journalNotice", "");
+    if (!id) {
+      if (!data.length) text("journalNotice", "No runs for this purpose yet. Start one with the start_run MCP tool.");
+      for (const run of data) {
+        const row = add(panel, "div", "");
+        row.className = "bar";
+        button(row, run.objective, () => loadJournal(run.run_id));
+        add(row, "small", run.status + " · " + new Date(run.started).toLocaleString());
+      }
+      return;
+    }
+    button(panel, "All runs", () => loadJournal());
+    add(panel, "h2", data.objective);
+    add(panel, "p", [data.owner.actor, data.owner.purpose, data.status, data.run_id].join(" · "));
+    if (data.reported_conclusion) {
+      add(panel, "strong", "Caller-reported conclusion");
+      add(panel, "p", data.reported_conclusion);
+    }
+    if (!data.events.length) add(panel, "p", "No operations recorded.");
+    const results = new Map(data.events.filter(e => e.outcome !== "started").map(e => [e.attempt,e]));
+    const list = add(panel, "ol", "");
+    for (const start of data.events.filter(e => e.outcome === "started")) {
+      const end = results.get(start.attempt);
+      const metadata = end?.details || {};
+      const row = add(list, "li", "");
+      const detail = add(row, "details", "");
+      const label = [new Date(start.time).toLocaleTimeString(), start.operation, metadata.status || end?.outcome || "Outcome unknown"];
+      if (metadata.objects?.length) label.push(metadata.objects.join(", "));
+      if (metadata.rows !== undefined) label.push(metadata.rows === 1 ? "1 row" : metadata.rows + " rows");
+      add(detail, "summary", label.join(" · "));
+      const fields = add(detail, "dl", "");
+      for (const [key,value] of Object.entries({attempt:start.attempt, started:start.time, ended:end?.time, outcome:end?.outcome, ...metadata})) {
+        if (value == null || value.length === 0) continue;
+        add(fields, "dt", key.replaceAll("_"," "));
+        add(fields, "dd", Array.isArray(value) ? value.join(", ") : String(value));
+      }
+    }
+  } catch (error) {
+    if (current === journalRequest) text("journalNotice", error.message);
+  }
+}
+el("activity").ontoggle = () => {
+  if (el("activity").open) loadJournal();
+};
+el("reloadRuns").onclick = () => loadJournal();
+
 function show(description, tools) {
   catalog = description.objects;
   text("purpose", description.purpose);
@@ -860,6 +917,7 @@ function show(description, tools) {
   el("why").hidden = !Object.values(catalog).some(o => Object.values(o.fields).includes("needs justification"));
   const actions = tools.filter(t => t.name.startsWith("act_"));
   const toolsByName = new Map(tools.map(tool => [tool.name,tool]));
+  el("activity").hidden = !toolsByName.has("list_runs");
   tracked = toolsByName.has("timeline");
   el("conflicts").hidden = !toolsByName.has("conflicts");
   editable = actions.flatMap(tool => {
@@ -899,6 +957,10 @@ function reset(forget = true) {
     try { sessionStorage.removeItem(tokenKey); } catch { /* Storage blocked. */ }
   }
   clearRead();
+  ++journalRequest;
+  el("activity").open = false;
+  text("journal","");
+  text("journalNotice","");
   token = session = catalog = view = null;
   editable = [];
   el("layout").inert = false;
