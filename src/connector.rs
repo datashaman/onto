@@ -68,6 +68,18 @@ impl Connector {
                 postgres::source(src)?;
             }
             Self::File | Self::S3 => {
+                if connector == Self::File && src.contains("://") && !src.starts_with("file://") {
+                    return Err(format!("{name}: unsupported source scheme").into());
+                }
+                if let Some(path) = src.strip_prefix("s3://")
+                    && !path.split_once('/').is_some_and(|(bucket, _)| {
+                        !bucket.is_empty() && !bucket.contains(['@', ':', '?', '#'])
+                    })
+                {
+                    return Err(
+                        format!("{name}: expected s3://bucket/path without credentials").into(),
+                    );
+                }
                 let base = uncompressed_name(src);
                 if !((src.ends_with(".csv") && !src.contains("://"))
                     || src.ends_with(".parquet")
@@ -110,12 +122,55 @@ fn source_contract() {
         if kind == Rest {
             object["http"] = json!({"auth":"bearer","items":"data","cursor":{"param":"after","next":"next_cursor"}});
         }
-        let yaml = json!({"objects":{"Items":object},"purposes":{"local":{"reads":["Items.id"]}}});
+        let mut yaml =
+            json!({"objects":{"Items":object},"purposes":{"local":{"reads":["Items.id"]}}});
         let o = load(&yaml.to_string()).unwrap_or_else(|e| panic!("{path}: {e}"));
         assert_eq!(
             Connector::validate("Items", &o.objects["Items"], true).is_ok(),
             shared,
             "{path}"
         );
+        let item = &mut yaml["objects"]["Items"];
+        if typed {
+            item["properties"]["id"] = json!({});
+        } else {
+            item["properties"]["id"] = json!({"type":"text"});
+        }
+        assert!(
+            load(&yaml.to_string()).is_err(),
+            "invalid type contract for {path}"
+        );
+    }
+}
+
+#[test]
+fn invalid_locators_fail_offline() {
+    for path in [
+        "https://sentinel@host/items.json",
+        "unknown://sentinel/table/",
+        "s3:///items.parquet",
+        "s3://sentinel@bucket/items.json",
+        "s3://bucket/items.csv",
+        "postgres://sentinel@crm/public/items",
+        "sqlite://./../db#items",
+        "mysql://crm/mysql/items",
+        "mariadb://crm/sales",
+        "xlsx://./../items.xlsx#Items",
+        "sheets://crm/not_a_number",
+        "rest://crm/extra",
+        "rest://crm",
+    ] {
+        let mut item = json!({"source":path,"key":"id","properties":{"id":{}}});
+        if Connector::of(path).typed() {
+            item["properties"]["id"] = json!({"type":"text"});
+        }
+        if path == "rest://crm/extra" {
+            item["http"] = json!({"auth":"none"});
+        }
+        let yaml = json!({"objects":{"Items":item},"purposes":{"local":{"reads":["Items.id"]}}});
+        let error = load(&yaml.to_string())
+            .err()
+            .unwrap_or_else(|| panic!("accepted {path}"));
+        assert!(!error.to_string().contains("sentinel"));
     }
 }
