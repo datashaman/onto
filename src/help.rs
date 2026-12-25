@@ -146,6 +146,13 @@ const COMMANDS: &[Command] = &[
     },
     Command {
         group: "Check sources",
+        name: "build",
+        summary: "Publish a local derived object and its dependencies to Parquet.",
+        forms: &["<Object>"],
+        example: "StreetStats",
+    },
+    Command {
+        group: "Check sources",
         name: "refresh",
         summary: "Publish one tenant-month of a PostgreSQL aggregate.",
         forms: &["<object> --tenant <tenant> --month YYYY-MM [--full]"],

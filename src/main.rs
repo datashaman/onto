@@ -46,6 +46,7 @@ mod discover;
 mod drift;
 mod status;
 mod materialize;
+mod build;
 mod quality;
 mod metrics;
 mod relationships;
@@ -108,7 +109,12 @@ struct Object {
     #[serde(default, deserialize_with = "security::required_if_present")]
     freshness: Option<status::Rule>,
     #[serde(default, deserialize_with = "security::required_if_present")]
+    #[serde(rename = "materialize")]
+    publication: Option<build::Publication>,
+    #[serde(skip)]
     materialize: Option<materialize::Rule>,
+    #[serde(skip)]
+    target: Option<String>,
     #[serde(default, deserialize_with = "security::required_if_present")]
     quality: Option<quality::Config>,
     #[serde(default, deserialize_with = "metrics::definitions")]
@@ -267,6 +273,7 @@ fn plain(s: &str) -> bool {
 fn load(yaml: &str) -> Result<Ontology> {
     let mut o: Ontology = serde_norway::from_str(yaml)?;
     let check = |ok: bool, msg: String| if ok { Ok(()) } else { Err(msg) };
+    build::validate(&mut o)?;
     rest::validate(&mut o)?;
     for (name, obj) in &o.objects {
         for field in obj.properties.keys().chain([name]) {
@@ -720,6 +727,17 @@ impl std::fmt::Display for PlanIssue {
 }
 impl Error for PlanIssue {}
 
+fn project_derived(obj: &str, ob: &Object, df: DataFrame) -> Result<DataFrame> {
+    // Keep the SQL's column order; drop undeclared columns, like source columns are dropped.
+    let props = &ob.properties;
+    let cols: Vec<String> = df.schema().fields().iter().map(|f| f.name().clone()).filter(|n| props.contains_key(n)).collect();
+    if let Some(missing) = props.keys().find(|p| !cols.contains(p)) {
+        return Err(PlanIssue(format!("{obj}: sql does not return property {missing:?}")).into());
+    }
+    let df = df.select(cols.iter().map(|c| Expr::Column(Column::from_name(c))))?;
+    Ok(df)
+}
+
 async fn build_objects<'a>(
     o: &'a Ontology, pool: Option<&Store>, derived: &mut BTreeMap<String, Vec<String>>,
 ) -> Result<Vec<(&'a String, DataFrame)>> {
@@ -775,13 +793,7 @@ async fn build_selected<'a>(
             match private.sql_with_options(sql, read_only()).await {
                 Ok(df) => {
                     if matches!(pool,Some(Store::Replay(..))){ temporal::deterministic(df.logical_plan())?; }
-                    // Keep the SQL's column order; drop undeclared columns, like source columns are dropped.
-                    let props = &o.objects[obj].properties;
-                    let cols: Vec<String> = df.schema().fields().iter().map(|f| f.name().clone()).filter(|n| props.contains_key(n)).collect();
-                    if let Some(missing) = props.keys().find(|p| !cols.contains(p)) {
-                        return Err(PlanIssue(format!("{obj}: sql does not return property {missing:?}")).into());
-                    }
-                    let df = df.select(cols.iter().map(|c| Expr::Column(Column::from_name(c))))?;
+                    let df = project_derived(obj, &o.objects[obj], df)?;
                     derived.insert(obj.to_lowercase(), lineage::tables(df.logical_plan(), &plans));
                     plans.push((obj.to_lowercase(), df.logical_plan().clone()));
                     private.register_table(obj.to_lowercase(), df.clone().into_view())?;
@@ -1157,6 +1169,7 @@ async fn cli(args: Vec<String>) -> Result<()> {
     let user = std::env::var("USER").unwrap_or_else(|_| "unknown".into());
     if temporal::cli(&o, &user, &argv).await? { return Ok(()); }
     match argv[..] {
+        ["build", ref args @ ..] => build::run(&o, args).await?,
         ["explain", purpose, field] => operator::explain(&o, purpose, field)?,
         ["metrics", purpose] => metrics::catalog(&o, purpose)?,
         ["test", "metrics"] => metrics::run(&o, &user).await?,
