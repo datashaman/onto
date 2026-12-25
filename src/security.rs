@@ -317,6 +317,11 @@ pub async fn database(config: &str, revision: &str) -> Result<(PgPool, String)> 
     Ok((db, generation))
 }
 
+pub async fn active_policy(db: &mut sqlx::PgConnection, revision: &str) -> Result<bool> {
+    Ok(sqlx::query_scalar("SELECT EXISTS(SELECT FROM onto_policy WHERE singleton AND pg_catalog.encode(digest,'hex')=$1)")
+        .bind(revision).fetch_one(db).await?)
+}
+
 pub async fn operator_db(s: &Security, dataset: &str, tenant: &str) -> Result<PgPool> {
     if dataset != s.dataset || tenant.trim().is_empty() {
         return Err("invalid history scope".into());

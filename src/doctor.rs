@@ -5,7 +5,7 @@ use std::{env, path::Path, time::Duration};
 
 const LIMIT: Duration = Duration::from_secs(5);
 
-async fn edits(options: sqlx::postgres::PgConnectOptions, shared: bool) -> Result<Option<&'static str>> {
+async fn edits(options: sqlx::postgres::PgConnectOptions, shared: bool, active: Option<&str>) -> Result<Option<&'static str>> {
     let mut db = PgConnection::connect_with(&options).await?;
     let mut tx = db.begin_with("BEGIN READ ONLY").await?;
     let tables = if shared {
@@ -21,8 +21,7 @@ async fn edits(options: sqlx::postgres::PgConnectOptions, shared: bool) -> Resul
     ).bind(&tables)
     .fetch_one(&mut *tx)
     .await?;
-    tx.commit().await?;
-    Ok(if shared && !create {
+    let hint = if shared && !create {
         Some("Check the edit role search path and CREATE privilege on its private schema")
     } else if shared && present == 0 {
         Some("No shared edit tables found. Verify DATABASE_URL and search path. For a new store start onto serve once")
@@ -30,9 +29,13 @@ async fn edits(options: sqlx::postgres::PgConnectOptions, shared: bool) -> Resul
         Some("Incomplete edit schema. Check the search path and migration history before starting a writer")
     } else if shared && !owned {
         Some("Use the edit table owner role for startup migrations")
+    } else if let Some(revision) = active && !security::active_policy(&mut tx, revision).await? {
+        Some("Configured ontology.yaml differs from the active policy. Check ONTO_DIR and reload status")
     } else {
         None
-    })
+    };
+    tx.commit().await?;
+    Ok(hint)
 }
 
 async fn probe(addr: std::net::SocketAddr, path: &str) -> Result<&'static str> {
@@ -204,7 +207,8 @@ pub async fn run(args: &[&str]) -> Result<bool> {
         if connect {
             match options {
                 Ok(opts) => {
-                    let hint = match tokio::time::timeout(LIMIT, edits(opts, shared)).await {
+                    let active = (shared && !preflight).then_some(o.revision.as_str());
+                    let hint = match tokio::time::timeout(LIMIT, edits(opts, shared, active)).await {
                         Ok(Ok(result)) => result,
                         Ok(Err(_)) => Some("Check connectivity, authentication, TLS and catalog access"),
                         Err(_) => Some("Connection or catalog check exceeded five seconds"),
