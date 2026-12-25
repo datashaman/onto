@@ -77,9 +77,11 @@ PostgreSQL server tools on PATH and run as a non-root user.
 sessions in temporary directories. It checks Excel discovery, sorting, edits,
 reconciliation and snapshot replay with [a synthetic workbook](../tests/operations.xlsx).
 Rust tests exercise OAuth with synthetic responses and an in-memory credential store.
-On an unlocked desktop, run
-`cargo test --locked auth::tests::native_round_trip -- --ignored --exact`
-to write, reopen and remove a disposable entry under a unique service name.
+On macOS, `cargo test` also writes, reopens and removes a synthetic entry
+under a unique service name in the unlocked Keychain. The macOS packaging
+job runs this test against a temporary keychain before uploading artifacts.
+On Linux with an unlocked desktop keyring, run
+`cargo test --locked auth::tests::native_round_trip -- --ignored --exact`.
 Use [the Google authentication release gates](specs/google-auth.md#release-gates)
 to check the native store and browser with both packaged binaries. Keep live grants out of CI. Before release, repeat the
 [walkthrough](specs/spreadsheet-sources.md#1-walkthrough) with a private
