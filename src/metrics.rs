@@ -227,7 +227,7 @@ async fn groups(
 }
 
 impl Check {
-    async fn passes(&self, o: &Ontology, db: &Store, user: &str) -> Result<bool> {
+    async fn passes(&self, o: &Ontology, db: &Store, user: &str, details: bool) -> Result<bool> {
         let generated;
         let (purpose, sql) = match self {
             Self::Grouped {
@@ -239,9 +239,33 @@ impl Check {
                     return Err("unknown metric purpose".into());
                 }
                 let values = groups(o, db, user, purpose, actual).await?;
-                return Ok(
-                    !values.is_empty() && values == groups(o, db, user, purpose, reference).await?
-                );
+                let expected = groups(o, db, user, purpose, reference).await?;
+                if values.is_empty() || expected.is_empty() {
+                    if details { println!("empty or invalid groups: check nulls, duplicate keys and exact numeric types"); }
+                    return Ok(false);
+                }
+                if details && values != expected {
+                    let mut sample = vec![];
+                    let mut missing = 0;
+                    let mut extra = 0;
+                    let mut changed = 0;
+                    for key in values.keys().chain(expected.keys().filter(|k| !values.contains_key(*k))) {
+                        let (a, b) = (values.get(key), expected.get(key));
+                        match (a, b) {
+                            (None, _) => missing += 1,
+                            (_, None) => extra += 1,
+                            _ if a != b => changed += 1,
+                            _ => continue,
+                        }
+                        if sample.len() < 5 {
+                            let show = |v: &ScalarValue| v.to_string().chars().take(100).collect::<String>();
+                            sample.push(json!({"key":key.iter().take(8).map(show).collect::<Vec<_>>(),
+                                "actual":a.map(show),"reference":b.map(show)}));
+                        }
+                    }
+                    println!("{}", json!({"missing":missing,"extra":extra,"changed":changed,"sample":sample}));
+                }
+                return Ok(values == expected);
             }
             Self::Grain { purpose, grain } => {
                 generated = grain_sql(o, purpose, grain)?;
@@ -279,11 +303,7 @@ impl Check {
     }
 }
 
-pub async fn run(o: &Ontology, user: &str) -> Result<()> {
-    suite(o,user,"onto.metrics.yaml").await
-}
-
-pub async fn suite(o:&Ontology,user:&str,path:&str)->Result<()> {
+pub async fn suite(o:&Ontology,user:&str,path:&str,details:bool)->Result<()> {
     let yaml = std::fs::read_to_string(path)?;
     let serve::Unique(value) = serde_norway::from_str(&yaml).map_err(|_| "invalid metric suite")?;
     let suite: BTreeMap<String, Check> =
@@ -294,7 +314,8 @@ pub async fn suite(o:&Ontology,user:&str,path:&str)->Result<()> {
     let db = storage::open().await?;
     let mut failed = false;
     for (name, check) in suite {
-        let outcome = match check.passes(o, &db, user).await {
+        if details { println!("Checking {name}"); }
+        let outcome = match check.passes(o, &db, user, details).await {
             Ok(true) => "pass",
             Ok(false) => "fail",
             Err(_) => "error",
