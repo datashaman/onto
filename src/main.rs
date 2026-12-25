@@ -1212,7 +1212,7 @@ async fn cli(args: Vec<String>) -> Result<()> {
         ["explain", purpose, field] => operator::explain(&o, purpose, field)?,
         ["metrics", purpose] => metrics::catalog(&o, purpose)?,
         ["test", "transforms"] => build::test(&o, &user).await?,
-        ["test", "metrics"] => metrics::run(&o, &user).await?,
+        ["test", "metrics"] | ["test", "metrics", "--details"] => metrics::suite(&o, &user, "onto.metrics.yaml", argv.len() == 3).await?,
         ["test"] => operator::test(&o, &std::fs::read_to_string("onto.tests.yaml")?).await?,
         ["history", object, key] => {
             if !o.objects.contains_key(object) { return Err(format!("unknown object {object}").into()); }

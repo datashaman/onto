@@ -1,4 +1,5 @@
 """Exercise local metric checks using independent finance totals."""
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -62,6 +63,10 @@ with tempfile.TemporaryDirectory() as tmp:
         checks.write_text(f"daily:\n  purpose: review\n  actual: {left}\n  reference: {right}\n")
         assert ("daily pass" if ok else "daily fail") in run("test", "metrics", ok=ok)
     compare(actual, reference, True)
+    compare(actual, reference.replace("500", "501"))
+    assert "USD" not in run("test", "metrics", ok=False)
+    detail = run("test", "metrics", "--details", ok=False)
+    assert '"changed":1' in detail and "USD" in detail and "501" in detail, detail
     for bad in [reference.split(" UNION")[0], reference + " UNION ALL SELECT 3, 'USD', 1",
                 reference + " UNION ALL SELECT 2, 'USD', 500", reference.replace("500", "501"),
                 reference.replace("USD", "EUR"), reference.replace("500", "NULL")]:
@@ -136,6 +141,8 @@ with tempfile.TemporaryDirectory() as tmp:
     config.write_text(defined.replace("USD cents", "EUR cents"))
     change = run("diff", "--from", "old.yaml", "--check", "--json", ok=False)
     assert "revenue.total" in change and "EUR cents" not in change
+    row, = json.loads(run("diff", "--from", "old.yaml", "--json", "--details"))["changes"]
+    assert row["before"]["unit"] == "USD cents" and row["after"]["unit"] == "EUR cents"
     for old, new in [
         ("owner: Finance", "owner: '  '"),
         ("owner: Finance", "owner: Finance\n        owner: Sales"),

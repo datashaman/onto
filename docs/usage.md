@@ -1555,6 +1555,12 @@ checks do not share a transaction. The command prints check names and outcomes
 and exits nonzero on any failure or error. It supplies no identifier justification.
 A passing local suite does not automatically publish or block reads.
 
+Use `onto test metrics --details` in a private terminal to see missing, extra
+and changed group counts plus up to five examples from the check’s purpose.
+Samples show at most eight key fields and 100 characters per value. Keep
+these results out of public logs. For definition changes, add `--details`
+to `onto diff` to see the old and new metric definitions, including in JSON.
+
 For shared PostgreSQL summaries, set `materialize.metric_reference` to a
 separate `schema.view` with the tenant key, date, dimensions and all declared
 metrics. Each refresh compares the entire tenant-month by key and exact

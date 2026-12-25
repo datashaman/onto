@@ -477,7 +477,7 @@ pub async fn test(o: &Ontology, user: &str) -> Result<()> {
         return Err("no SQL transforms".into());
     }
     if Path::new("onto.transforms.yaml").try_exists()? {
-        metrics::suite(o, user, "onto.transforms.yaml").await?;
+        metrics::suite(o, user, "onto.transforms.yaml", false).await?;
     }
     if failed {
         return Err("transform key checks failed".into());

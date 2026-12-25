@@ -57,7 +57,7 @@ const COMMANDS: &[Command] = &[
         group: "Check access",
         name: "test",
         summary: "Run policy, metric or SQL transform checks.",
-        forms: &["", "metrics", "transforms"],
+        forms: &["", "metrics [--details]", "transforms"],
         example: "",
     },
     Command {
@@ -92,7 +92,7 @@ const COMMANDS: &[Command] = &[
         group: "Check access",
         name: "diff",
         summary: "Review policy changes against a revision or file.",
-        forms: &["<revision | --from FILE> [--json] [--check]"],
+        forms: &["<revision | --from FILE> [--json] [--check] [--details]"],
         example: "--from previous.yaml",
     },
     Command {

@@ -46,11 +46,13 @@ fn parse(text: &str, side: &str, read: impl Fn(&str)->Result<String>) -> Result<
 
 pub fn run(args: &[&str]) -> Result<bool> {
     let dir = std::path::PathBuf::from(std::env::var_os("ONTO_DIR").unwrap_or_else(|| ".".into()));
-    let usage = "usage: onto diff <revision | --from FILE> [--json] [--check]";
+    let usage = "usage: onto diff <revision | --from FILE> [--json] [--check] [--details]";
+    let mut details = false;
     let (mut json, mut check) = (false, false);
     let mut inputs = vec![];
     for &arg in args {
         match arg {
+            "--details" if !details => details = true,
             "--json" if !json => json = true,
             "--check" if !check => check = true,
             "--from" => inputs.push(arg),
@@ -78,7 +80,7 @@ pub fn run(args: &[&str]) -> Result<bool> {
         return Ok(Report::default().print(json) && check);
     }
     let b = parse(&new, "candidate",|p|read_sql(&dir,p))?;
-    let mut report = compare(&a, &b).map_err(|_| "policy evaluation failed")?;
+    let mut report = compare(&a, &b, details).map_err(|_| "policy evaluation failed")?;
     if a.security.is_some() || b.security.is_some() {
         report.notices.insert("pending_reviews_invalidated_on_activation".into());
     }
@@ -112,7 +114,9 @@ impl Report {
         } else {
             for v in self.changes {
                 let field = |k: &str| v[k].as_str().unwrap_or("-");
-                let detail = if v["before"].is_null() {
+                let detail = if v["before"].is_object() || v["after"].is_object() {
+                    format!("  {} -> {}", v["before"], v["after"])
+                } else if v["before"].is_null() {
                     String::new()
                 } else {
                     format!("  {} -> {}", field("before"), field("after"))
@@ -159,7 +163,7 @@ fn conjunction<T: Ord>(a: BTreeSet<T>, b: BTreeSet<T>) -> Option<&'static str> {
     }
 }
 
-fn compare(a: &Ontology, b: &Ontology) -> Result<Report> {
+fn compare(a: &Ontology, b: &Ontology, details: bool) -> Result<Report> {
     let mut out = Report::default();
     let purposes = keys(&a.purposes, &b.purposes);
     for p in &purposes {
@@ -230,7 +234,8 @@ fn compare(a: &Ontology, b: &Ontology) -> Result<Report> {
             }
             for field in keys(&x.metrics, &y.metrics) {
                 if x.metrics.get(field) != y.metrics.get(field) {
-                    out.control("metric", "uncertain", "", &format!("{name}.{field}"))
+                    let definition = |ob: &Object| if details { json!(ob.metrics.get(field)) } else { Value::Null };
+                    out.add("metric", "uncertain", "", &format!("{name}.{field}"), definition(x), definition(y))
                 }
             }
             for l in keys(&x.links, &y.links) {
@@ -551,6 +556,6 @@ pub fn access(o: &Ontology) -> Result<Value> {
 }
 
 pub fn review(a: &Ontology, b: &Ontology) -> Result<Value> {
-    let report = compare(a, b)?;
+    let report = compare(a, b, false)?;
     Ok(json!({"changes":report.changes, "notices":report.notices, "access":access(b)?}))
 }
