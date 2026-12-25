@@ -447,7 +447,7 @@ impl Service {
             let success = |result: Value| reply(Status::OK, json!({"jsonrpc":"2.0","id":id,"result":result}));
             let name = params["name"].as_str().unwrap_or_default();
             let read = method == "tools/list" || (method == "tools/call"
-                && (matches!(name, "query" | "query_fresh" | "get" | "describe" | "reconcile_provenance" | "incoming" | "timeline" | "changes" | "impact" | "get_at" | "undo_preview" | "conflicts" | "reconcile_preview" | "cancel_preview") || name.starts_with("preview_")));
+                && (matches!(name, "list_runs" | "get_run" | "query" | "query_fresh" | "get" | "describe" | "reconcile_provenance" | "incoming" | "timeline" | "changes" | "impact" | "get_at" | "undo_preview" | "conflicts" | "reconcile_preview" | "cancel_preview") || name.starts_with("preview_")));
             let dispatch = async {
                 match method {
                     "initialize" => {
@@ -611,7 +611,7 @@ impl Service {
                         if result.as_ref().is_err_and(|e| e.is::<sqlx::Error>()) {
                             return Err(Status::SERVICE_UNAVAILABLE);
                         }
-                        recorded = result.is_ok() && name != "describe";
+                        recorded = result.is_ok() && !matches!(name,"describe"|"start_run"|"complete_run"|"list_runs"|"get_run");
                         tool_error = result.is_err();
                         let text = result.unwrap_or_else(|e| match e.downcast_ref::<materialize::CoverageError>() {
                             Some(problem) => problem.to_string(),

@@ -88,6 +88,7 @@ pub async fn connect(url: &str) -> Result<Store> {
     let mut tx = pool.begin().await?;
     sqlx::raw_sql(SCHEMA).execute(&mut *tx).await?;
     project_edits(&mut tx, false).await?;
+    sqlx::raw_sql(activity::SCHEMA).execute(&mut *tx).await?;
     sqlx::raw_sql(temporal::SCHEMA).execute(&mut *tx).await?;
     sqlx::raw_sql(
         "CREATE OR REPLACE TRIGGER identities_append_only BEFORE UPDATE OR DELETE OR TRUNCATE ON onto_identity_log
@@ -177,6 +178,7 @@ pub async fn local(path: &Path) -> Result<Store> {
     )
     .execute(&pool)
     .await?;
+    sqlx::raw_sql(activity::SCHEMA).execute(&pool).await?;
     sqlx::raw_sql(temporal::SCHEMA).execute(&pool).await?;
     sqlx::raw_sql("CREATE TRIGGER IF NOT EXISTS decisions_no_update BEFORE UPDATE ON onto_decisions BEGIN SELECT RAISE(ABORT, 'decisions are append-only'); END;
         CREATE TRIGGER IF NOT EXISTS decisions_no_delete BEFORE DELETE ON onto_decisions BEGIN SELECT RAISE(ABORT, 'decisions are append-only'); END;

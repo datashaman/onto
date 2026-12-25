@@ -311,6 +311,7 @@ pub async fn database(config: &str, revision: &str) -> Result<(PgPool, String)> 
     )
     .execute(&mut *tx)
     .await?;
+    sqlx::raw_sql(activity::SCHEMA).execute(&mut *tx).await?;
     storage::project_edits(&mut tx, true).await?;
     let generation = approvals::activate(&mut tx, config, revision).await?;
     tx.commit().await?;

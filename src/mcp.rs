@@ -266,6 +266,15 @@ impl OntoMcp {
                 break;
             }
         }
+        for (name,description,properties,required,read) in [
+            ("start_run","Start an optional activity journal. Supply a short objective without sensitive data.",json!({"objective":{"type":"string"}}),vec!["objective"],false),
+            ("complete_run","Close an activity journal. The optional conclusion is caller-reported, not verified. Omit sensitive data.",json!({"run_id":{"type":"string"},"status":{"type":"string","enum":["completed","failed","abandoned","interrupted"]},"conclusion":{"type":"string"}}),vec!["run_id","status"],false),
+            ("get_run","Inspect your activity journal and observed events.",json!({"run_id":{"type":"string"}}),vec!["run_id"],true),
+            ("list_runs","List your 100 newest runs for this purpose.",json!({}),vec![],true),
+        ] {
+            tools.push(Tool::new(name,description,schema(json!({"type":"object","properties":properties,"required":required})))
+                .annotate(ToolAnnotations::new().read_only(read).open_world(false)));
+        }
         Ok(tools)
     }
 
@@ -347,6 +356,10 @@ impl OntoMcp {
     }
 
     /// Tool dispatch, kept free of MCP types so tests can call it directly.
+    pub fn runs(&self) -> activity::Runs<'_> {
+        activity::Runs::new(&self.pool,&self.user,&self.purpose)
+    }
+
     pub async fn call(&self, name: &str, args: &Map<String, Value>) -> Result<String> {
         let text = |k: &str| args.get(k).and_then(Value::as_str).unwrap_or("");
         if self.local_http && matches!(name, "incoming" | "conflicts" | "timeline" | "get_at" | "changes" | "impact") {
@@ -397,6 +410,10 @@ impl OntoMcp {
             return Ok(serde_json::to_string_pretty(&data)?);
         }
         match name {
+            "start_run"=>Ok(self.runs().start(text("objective")).await?.to_string()),
+            "complete_run"=>Ok(self.runs().close(text("run_id"),text("status"),args.get("conclusion").map(|_|text("conclusion"))).await?.to_string()),
+            "get_run"=>Ok(self.runs().get(text("run_id")).await?.to_string()),
+            "list_runs"=>Ok(self.runs().list().await?.to_string()),
             "reconcile_provenance"=>Ok(cross::provenance(&self.o,&self.pool,&self.purpose,text("view"),text("id"),text("field")).await?.to_string()),
             "describe" => Ok(serde_json::to_string_pretty(&self.describe().await?)?),
             "get" => {
@@ -474,7 +491,7 @@ mod tests {
     async fn tools_and_describe_follow_the_purpose() {
         let s = server("agent-outreach").await;
         let names: Vec<_> = s.tools().await.unwrap().into_iter().map(|t| t.name).collect();
-        assert_eq!(names, ["describe", "query", "get"], "agent-outreach has no actions");
+        assert_eq!(names, ["describe", "query", "get","start_run","complete_run","get_run","list_runs"], "agent-outreach has no actions");
         let d = s.call("describe", &Map::new()).await.unwrap();
         assert!(d.contains(r#""phone": "needs justification""#) && !d.contains("Listing"), "{d}");
 

@@ -37,6 +37,7 @@ use temporal::{append_edit,cross};
 #[cfg(test)]
 use storage::connect;
 
+mod activity;
 mod connector;
 use connector::Connector;
 mod output;
@@ -1186,6 +1187,7 @@ async fn cli(args: Vec<String>) -> Result<()> {
     if let Some(sec) = &o.security {
         match argv[..] {
             ["history", dataset, tenant, object, key] => return security::history(&o, dataset, tenant, object, key).await,
+            ["runs", ref args @ ..] => return activity::operator(sec,args).await,
             ["audit", dataset, tenant, id] => return security::decisions(sec, dataset, tenant, id).await,
             ["policies"] | ["test"] | ["metrics", _] | ["explain", _, _] => (),
             _ => return Err("shared projects require onto serve or scoped operator history or audit".into()),
@@ -1205,6 +1207,7 @@ async fn cli(args: Vec<String>) -> Result<()> {
             println!("{}", serde_json::to_string_pretty(&storage::open().await?.history(object, key).await?)?);
         }
         ["policies"] => print!("{}", cedar_policies(&o)),
+        ["runs", ref args @ ..] => activity::cli(&storage::open().await?, &user, args).await?,
         ["audit"] => println!("{}", serde_json::to_string_pretty(&storage::open().await?.audit_log().await?)?),
         ["query", purpose, sql, ref rest @ ..] => {
             output::query(&o, &storage::open().await?, &user, purpose, sql, rest).await?;
