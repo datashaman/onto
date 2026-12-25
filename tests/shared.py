@@ -841,6 +841,28 @@ def reliable_edits():
     alternate = change | dict(key="43", expected_version=read("alice", alice, "43")[1])
     a, b = race(lambda: send("alice", alice, change), lambda: send("alice", alice, alternate))
     assert sorted([a[0]["status"], b[0]["status"]]) == ["idempotency_mismatch", "recorded"]
+    if any(t["name"] == "apply_batch" for t in request("alice", alice, "tools/list")):
+        before = [read("alice", alice, key) for key in ("42", "43")]
+        steps = [dict(action="CorrectAmount", key=key, expected_version=version, params={"amount": n})
+                 for key, (_, version), n in zip(("42", "43"), before, (301, 302))]
+        draft = dict(reason="checked together", steps=steps)
+        assert send("alice", alice, draft, "check_batch")[0]["status"] == "preview"
+        batch = draft | dict(idempotency_key=str(uuid4()))
+        for update, expected in [(dict(expected_version=str(uuid4())), "conflict"),
+                                 (dict(params={"amount": -1}), "unavailable")]:
+            bad = batch | dict(steps=[steps[0], steps[1] | update])
+            assert send("alice", alice, bad, "apply_batch")[0]["status"] == expected
+            assert before == [read("alice", alice, key) for key in ("42", "43")]
+        assert send("bob", bob, batch, "apply_batch")[0]["status"] != "recorded"
+        a, b = race(lambda: send("alice", alice, batch, "apply_batch"),
+                    lambda: send("alice", alice, batch, "apply_batch"))
+        assert a[0] == b[0] and a[0]["status"] == "recorded"
+        assert len(set(a[0]["receipts"])) == 2
+        for item in a[0]["receipts"]:
+            assert [e["outcome"] for e in operator("audit", "north", item)] == ["recorded", "replayed"]
+        assert [read("alice", alice, k)[0]["amount"] for k in ("42", "43")] == [301, 302]
+        changed = batch | dict(steps=[steps[0], steps[1] | dict(params={"amount": 303})])
+        assert send("alice", alice, changed, "apply_batch")[0]["status"] == "idempotency_mismatch"
     reload_policy(policy.replace("amount: {}", "amount: {tags: [identifier]}"))
     history = operator("history", "north", "Order", "42")
     assert history[1]["context"]["receipt"] == receipt
@@ -972,6 +994,7 @@ def approvals():
     tools = {t["name"]: t for t in request("alice", alice, "tools/list")}
     assert tools["preview_CorrectAmount"]["annotations"]["readOnlyHint"]
     assert "approval_status" in tools and "50000" not in str(tools) and "approve" not in tools
+    assert "apply_batch" not in tools and "check_batch" not in tools
     initial, v = read("alice", alice)
     for amount in [0, 50000, 50001]:
         args = intent(v, amount)

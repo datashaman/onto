@@ -715,6 +715,20 @@ actions:
         for version, amount in [(start, old), (end, new)]:
             assert json.loads(cli("get", "ops", obj, "1", "--at", version))["amount"] == amount
 
+    with session("ops", **settings) as rpc:
+        def invoke(name, number, **arguments):
+            reply = rpc("tools/call", dict(name=name, arguments=arguments), number)
+            assert not reply.get("isError"), reply
+            return json.loads(reply["content"][0]["text"])
+        rid = invoke("start_run", 2, objective="review corrections")["run_id"]
+        args = dict(reason="review", steps=[first, second], run_id=rid)
+        assert invoke("check_batch", 3, **args)["status"] == "preview"
+        saved = invoke("apply_batch", 4, **args)
+        assert saved["status"] == "recorded"
+        assert invoke("get_run", 5, run_id=rid)["events"][-1]["details"]["batch_id"] == saved["batch_id"]
+    with session("limited", **settings) as rpc:
+        assert rpc("tools/call", dict(name="apply_batch", arguments=dict(steps=[first,second],reason="review")), 2)["isError"]
+
 
 def postgres():
     subprocess.run(["initdb", "-D", "pg", "-U", "onto", "-A", "trust"], check=True)

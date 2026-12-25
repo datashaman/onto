@@ -234,6 +234,7 @@ pub fn evidence(data: &Value) -> Value {
             safe[key] = json!(v);
         }
     }
+    if data["receipts"].is_array(){safe["receipts"]=data["receipts"].clone();}
     safe
 }
 
