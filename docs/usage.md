@@ -1299,17 +1299,24 @@ both project suites (`onto.transforms.yaml` and `onto.metrics.yaml`) when
 present. Keep those files under version control. Without them only the
 built-in key and partition checks apply. Unselected objects use live data.
 
-A failed check leaves every previous output in place. Use stable inputs
-during verification and allow space for all staged results. Publication
-then proceeds one target at a time. A destination failure can leave earlier
-targets published. Verification checks the combined result for both key
-merges and partition replacement. PostgreSQL and SQLite hold transactions
-open during checks. MySQL and MariaDB keep the new table separate until
-the final rename. Allow time and disk space to export the combined table.
-All selected SQLite tables in the same file share one transaction and
-commit together. For example, `sqlite://./warehouse.db#orders` and
-`sqlite://./warehouse.db#totals` change together with `onto build --all --verify`.
-Separate files and other destinations commit independently.
+A failed check leaves every previous output in place. Verification checks the
+combined result for key merges and partition replacement. Use stable inputs
+and allow time and disk space to export the combined tables. Database locks
+can remain held throughout validation.
+
+Verified builds publish related tables together.
+
+- SQLite tables in one file share a transaction.
+- PostgreSQL tables using one writer alias share a transaction across schemas.
+  For example, `postgres://warehouse/sales/orders` and
+  `postgres://warehouse/reports/totals` commit together.
+- MySQL and MariaDB stage InnoDB tables and swap all targets for the same
+  writer alias and database with a single multi-table `RENAME TABLE`.
+
+Use one alias for tables that must change together. Different aliases commit
+independently even when they connect to the same server. Separate SQLite
+files, Parquet files and S3 objects also publish independently. A failure
+during publication can leave earlier groups published.
 
 ## Merge keys or replace partitions
 
@@ -1498,7 +1505,8 @@ For all destinations, `--check` inspects freshness without publishing and
 A changed remote or database intermediate feeds downstream steps from its
 local staging file. A fresh one can be evaluated from its SQL if a downstream
 step needs rebuilding. Keep inputs stable and allow local temporary space.
-Publication is atomic per target. A later failure leaves earlier successes in place.
+Ordinary builds publish one target at a time. For grouped publication,
+[verify before publishing](#verify-before-publishing).
 
 ## Review policy changes
 

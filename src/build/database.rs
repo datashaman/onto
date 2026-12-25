@@ -168,24 +168,12 @@ impl<'a> Table<'a> {
             sqlx::query("SET SESSION sql_mode='STRICT_ALL_TABLES'")
                 .execute(&mut db)
                 .await?;
-            let lock = format!("{}.{}", self.schema, self.name).to_lowercase();
-            let held: i64 = sqlx::query_scalar("SELECT CAST(GET_LOCK(?,0) AS SIGNED)")
-                .bind(temporal::hash(lock.as_bytes()))
-                .fetch_one(&mut db)
-                .await?;
-            if held != 1 {
-                return Err("another build is active".into());
-            }
         } else if self.engine == Engine::Pg {
             sqlx::query("BEGIN").execute(&mut db).await?;
             sqlx::query("SET LOCAL search_path=pg_catalog")
                 .execute(&mut db)
                 .await?;
             sqlx::query("SET LOCAL lock_timeout='10s'")
-                .execute(&mut db)
-                .await?;
-            sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1))")
-                .bind(self.quoted())
                 .execute(&mut db)
                 .await?;
         } else {
@@ -206,6 +194,22 @@ impl<'a> Table<'a> {
         columns: &[(String, String)],
         owner: &str,
     ) -> Result<Option<String>> {
+        // The connection is shared, but every target needs its own lock.
+        if self.mysql() {
+            let lock = format!("{}.{}", self.schema, self.name).to_lowercase();
+            let held: i64 = sqlx::query_scalar("SELECT CAST(GET_LOCK(?,0) AS SIGNED)")
+                .bind(temporal::hash(lock.as_bytes()))
+                .fetch_one(&mut *db)
+                .await?;
+            if held != 1 {
+                return Err("another build is active".into());
+            }
+        } else if self.engine == Engine::Pg {
+            sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1))")
+                .bind(self.quoted())
+                .execute(&mut *db)
+                .await?;
+        }
         let (schema, table) = (self.schema, self.name);
         let (metadata, fields) = match self.engine {
             Engine::Pg => (
@@ -282,17 +286,19 @@ impl<'a> Table<'a> {
 
 pub(super) struct Writer {
     db: AnyConnection,
+    pub(super) group: String,
     table: String,
     engine: Engine,
     exists: bool,
     ddl: String,
     owner: String,
-    stage: Option<String>,
+    swaps: Vec<Swap>,
 }
 
-// SQLite holds one write lock per file. Other engines stage each target separately.
-pub(super) fn group(target: &str) -> &str {
-    target.split_once('#').map_or(target, |(file, _)| file)
+struct Swap {
+    stage: String,
+    table: String,
+    old: Option<String>,
 }
 
 pub(super) async fn prepare(
@@ -301,7 +307,7 @@ pub(super) async fn prepare(
     ob: &Object,
     df: &DataFrame,
     check: bool,
-    previous: Option<Box<Writer>>,
+    writers: &mut BTreeMap<String, Box<Writer>>,
 ) -> Result<(Option<Writer>, Option<String>)> {
     let t = Table::parse(target)?;
     let mut columns = vec![];
@@ -341,28 +347,36 @@ pub(super) async fn prepare(
         "onto:{}:",
         temporal::hash(format!("{name}:{}", ob.key).as_bytes())
     );
-    let mut db = if let Some(writer) = previous {
-        // The previous table has already been exported for downstream checks.
-        writer.db
+    // A writer alias selects one database. PostgreSQL schemas share the transaction.
+    let alias = t.alias.to_ascii_uppercase();
+    let key = match t.engine {
+        Engine::Sqlite => format!("sqlite:{}", t.alias),
+        Engine::Pg => format!("postgres:{alias}"),
+        Engine::Mysql => format!("mysql:{alias}/{}", t.schema),
+        Engine::Maria => format!("mariadb:{alias}/{}", t.schema),
+    };
+    let (db, swaps, saved) = if let Some(writer) = writers.get_mut(&key) {
+        // Leave earlier stages in the cleanup map until inspection succeeds.
+        let saved = t.inspect(&mut writer.db, &columns, &owner).await.map_err(safe_error)?;
+        let writer = writers.remove(&key).unwrap();
+        (writer.db, writer.swaps, saved)
     } else {
-        let Some(db) = t.open(check).await.map_err(safe_error)? else {
+        let Some(mut db) = t.open(check).await.map_err(safe_error)? else {
             return Ok((None, None));
         };
-        db
+        let saved = t.inspect(&mut db, &columns, &owner).await.map_err(safe_error)?;
+        (db, Vec::new(), saved)
     };
-    let saved = t
-        .inspect(&mut db, &columns, &owner)
-        .await
-        .map_err(safe_error)?;
     Ok((
         Some(Writer {
             db,
+            group: key,
             table: t.quoted(),
             engine: t.engine,
             exists: saved.is_some(),
             ddl: ddl.join(","),
             owner,
-            stage: None,
+            swaps,
         }),
         saved,
     ))
@@ -379,7 +393,7 @@ fn safe_error(e: Box<dyn Error + Send + Sync>) -> Box<dyn Error + Send + Sync> {
 impl Writer {
     pub(super) async fn export(&mut self, file: &mut File, schema: Arc<Schema>) -> Result<bool> {
         use sqlx::Row;
-        if !self.exists && self.stage.is_none() {
+        if !self.exists && self.swaps.is_empty() {
             return Ok(false);
         }
         // Stored rows can contain nulls even when this batch has only literals.
@@ -391,7 +405,7 @@ impl Writer {
                 .collect::<Vec<_>>(),
         ));
         let mut out = ArrowWriter::try_new(file, schema.clone(), None)?;
-        let mut chunks = sqlx::query(AssertSqlSafe(format!("SELECT * FROM {}", self.stage.as_ref().unwrap_or(&self.table))))
+        let mut chunks = sqlx::query(AssertSqlSafe(format!("SELECT * FROM {}", self.swaps.last().map_or(&self.table, |s| &s.stage))))
             .fetch(&mut self.db)
             .try_chunks(4096);
         while let Some(rows) = chunks
@@ -444,7 +458,7 @@ impl Writer {
     pub(super) async fn stage(&mut self, path: &Path, stamp: Option<&str>, field: Option<&str>) -> Result<()> {
         self.write(path, stamp, field.filter(|_| self.exists)).await.map_err(safe_error)?;
         // A new transactional table is readable here before its first commit.
-        if self.stage.is_none() {
+        if self.swaps.is_empty() {
             self.exists = true;
         }
         Ok(())
@@ -485,6 +499,7 @@ impl Writer {
                 )))
                 .execute(&mut *db)
                 .await?;
+                sqlx::query("DROP TABLE pg_temp.onto_stage").execute(&mut *db).await?;
                 sqlx::query(AssertSqlSafe(format!(
                     "COMMENT ON TABLE {table} IS '{marker}'"
                 )))
@@ -519,7 +534,11 @@ impl Writer {
                 let id = uuid::Uuid::new_v4().simple();
                 let stage = format!("__onto_new_{id}");
                 sqlx::query(AssertSqlSafe(format!("CREATE TABLE {stage} ({ddl}) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin COMMENT='{marker}'"))).execute(&mut *db).await?;
-                self.stage = Some(stage.clone());
+                self.swaps.push(Swap {
+                    stage: stage.clone(),
+                    table: table.clone(),
+                    old: self.exists.then(|| format!("__onto_old_{id}")),
+                });
                 load_rows(db, path, &stage, false).await?;
                 if let Some(f) = field {
                     sqlx::query(AssertSqlSafe(format!("INSERT INTO {stage} SELECT p.* FROM {table} p LEFT JOIN {stage} n ON p.`{f}`=n.`{f}` WHERE n.`{f}` IS NULL"))).execute(&mut *db).await?;
@@ -530,18 +549,22 @@ impl Writer {
     }
 
     pub(super) async fn commit(&mut self) -> Result<()> {
-        if let Some(stage) = &self.stage {
-            let table = &self.table;
-            let old = format!("__onto_old_{}", uuid::Uuid::new_v4().simple());
-            let swap = if self.exists {
-                format!("RENAME TABLE {table} TO {old}, {stage} TO {table}")
-            } else {
-                format!("RENAME TABLE {stage} TO {table}")
-            };
-            sqlx::query(AssertSqlSafe(swap)).execute(&mut self.db).await
-                .map_err(|_| "cannot swap staged build table")?;
-            self.stage = self.exists.then_some(old);
-            self.discard().await;
+        if !self.swaps.is_empty() {
+            let mut renames = vec![];
+            for Swap { stage, table, old } in &self.swaps {
+                if let Some(old) = old {
+                    renames.push(format!("{table} TO {old}"));
+                }
+                renames.push(format!("{stage} TO {table}"));
+            }
+            let sql = format!("RENAME TABLE {}", renames.join(", "));
+            sqlx::query(AssertSqlSafe(sql)).execute(&mut self.db).await
+                .map_err(|_| "cannot swap staged build tables")?;
+            for swap in std::mem::take(&mut self.swaps) {
+                if let Some(old) = swap.old {
+                    self.drop_table(old).await;
+                }
+            }
         } else {
             sqlx::query("COMMIT").execute(&mut self.db).await
                 .map_err(|_| "cannot commit build table")?;
@@ -552,8 +575,13 @@ impl Writer {
 
     // PostgreSQL and SQLite roll back on disconnect. MySQL staging tables survive it.
     pub(super) async fn discard(&mut self) {
-        if let Some(tmp) = self.stage.take()
-            && sqlx::query(AssertSqlSafe(format!("DROP TABLE {tmp}")))
+        for swap in std::mem::take(&mut self.swaps) {
+            self.drop_table(swap.stage).await;
+        }
+    }
+
+    async fn drop_table(&mut self, tmp: String) {
+        if sqlx::query(AssertSqlSafe(format!("DROP TABLE {tmp}")))
                 .execute(&mut self.db).await.is_err()
         {
             eprintln!("check leftover build table {tmp}");
