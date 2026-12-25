@@ -279,7 +279,7 @@ fn load(yaml: &str) -> Result<Ontology> {
             check(f == "parquet" || f == "json", format!("{name}: format {f:?} must be parquet or json"))?;
             let src = obj.source.as_deref().ok_or(format!("{name}: format only applies to a source"))?;
             let matches = src.ends_with('/') || uncompressed_name(src).ends_with(&format!(".{f}"));
-            check(matches, format!("{name}: format {f} does not match source {src:?}"))?;
+            check(matches, format!("{name}: format {f} does not match source"))?;
         }
         for (link, l) in &obj.links {
             check(plain(link), format!("{name}: invalid link name {link:?}"))?;
