@@ -204,6 +204,52 @@ impl OntoMcp {
             }
         }
         let actions = self.allowed_actions()?;
+        let eligible: Vec<_> = actions
+            .iter()
+            .filter(|(_, a)| a.approval.is_none() && a.execute.is_none())
+            .map(|(n, _)| *n)
+            .collect();
+        if !eligible.is_empty() {
+            let shared = self.o.security.is_some();
+            let mut fields = json!({"action":{"type":"string","enum":eligible},"key":{"type":"string"},"params":{"type":"object","description":"Only the action's set fields, as in its act_ tool."}});
+            let mut required = vec!["action", "key", "params"];
+            if shared {
+                fields["expected_version"] = json!({"type":"string","format":"uuid"});
+                required.push("expected_version");
+            }
+            for (name, description, preview) in [
+                (
+                    "check_batch",
+                    "Validate 2–50 distinct records without committing. No approval or external actions.",
+                    true,
+                ),
+                (
+                    "apply_batch",
+                    "Commit all corrections together. Use the checked steps and reason. Shared retries require the same UUID and unchanged request.",
+                    false,
+                ),
+            ] {
+                let mut props = json!({"steps":{"type":"array","minItems":2,"maxItems":50,"items":{"type":"object","properties":fields,"required":required,"additionalProperties":false}},"reason":{"type":"string"}});
+                let mut keys = vec!["steps", "reason"];
+                if shared && !preview {
+                    props["idempotency_key"] = json!({"type":"string","format":"uuid"});
+                    keys.push("idempotency_key");
+                }
+                tools.push(
+                    Tool::new(
+                        name,
+                        description,
+                        schema(json!({"type":"object","properties":props,"required":keys})),
+                    )
+                    .annotate(
+                        ToolAnnotations::new()
+                            .read_only(preview)
+                            .destructive(!preview)
+                            .open_world(false),
+                    ),
+                );
+            }
+        }
         if actions.iter().any(|(_, a)| a.approval.is_some()) {
             tools.push(Tool::new("approval_status", "Check a submission. Only recorded confirms an edit. Only refunded confirms a sandbox refund.",
                 schema(json!({"type":"object","properties":{"approval_id":{"type":"string","format":"uuid"}},"required":["approval_id"]})))
@@ -441,6 +487,12 @@ impl OntoMcp {
             return Ok(serde_json::to_string_pretty(&data)?);
         }
         match name {
+            "check_batch" | "apply_batch" if self.o.security.is_none() => {
+                let steps:Vec<batch::Step>=serde_json::from_value(args.get("steps").cloned().ok_or("missing steps")?)?;
+                let data=batch::local(&self.o,&self.pool,&self.user,&self.purpose,&steps,text("reason"),name=="check_batch").await?;
+                *details=data.clone();
+                Ok(data.to_string())
+            }
             "start_run"=>Ok(self.runs().start(text("objective")).await?.to_string()),
             "complete_run"=>Ok(self.runs().close(text("run_id"),text("status"),args.get("conclusion").map(|_|text("conclusion"))).await?.to_string()),
             "get_run"=>Ok(self.runs().get(text("run_id")).await?.to_string()),

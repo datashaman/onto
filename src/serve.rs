@@ -447,7 +447,7 @@ impl Service {
             let success = |result: Value| reply(Status::OK, json!({"jsonrpc":"2.0","id":id,"result":result}));
             let name = params["name"].as_str().unwrap_or_default();
             let read = method == "tools/list" || (method == "tools/call"
-                && (matches!(name, "list_runs" | "get_run" | "query" | "query_fresh" | "get" | "describe" | "reconcile_provenance" | "incoming" | "timeline" | "changes" | "impact" | "get_at" | "undo_preview" | "conflicts" | "reconcile_preview" | "cancel_preview") || name.starts_with("preview_")));
+                && (matches!(name, "check_batch" | "list_runs" | "get_run" | "query" | "query_fresh" | "get" | "describe" | "reconcile_provenance" | "incoming" | "timeline" | "changes" | "impact" | "get_at" | "undo_preview" | "conflicts" | "reconcile_preview" | "cancel_preview") || name.starts_with("preview_")));
             let dispatch = async {
                 match method {
                     "initialize" => {
@@ -503,6 +503,8 @@ impl Service {
                         }
                         operation = name.to_owned();
                         trace.operation = match name {
+                            "check_batch" => "preview",
+                            "apply_batch" => "action",
                             "approval_status" => "status",
                             "query" | "query_fresh" => "query",
                             "get" | "reconcile_provenance" | "incoming" | "timeline" | "get_at" | "changes" | "impact" | "conflicts" => "get",
@@ -575,6 +577,12 @@ impl Service {
                                     let error = matches!(data["status"].as_str(), Some("unavailable" | "conflict" | "idempotency_mismatch"));
                                     success(json!({"isError":error,"structuredContent":data,"content":[{"type":"text","text":data.to_string()}]}))
                                 };
+                                if matches!(name,"check_batch"|"apply_batch") {
+                                    let data=scope.batch(&s.ontology,args,name=="check_batch").await
+                                        .map_err(|e|if e.is::<sqlx::Error>() {Status::SERVICE_UNAVAILABLE} else {Status::FORBIDDEN})?;
+                                    recorded=true;
+                                    return Ok(structured(data));
+                                }
                                 if name == "approval_status" {
                                     let approval_id = args["approval_id"].as_str().ok_or(Status::BAD_REQUEST)?;
                                     let data = scope.review(&s.ontology, name, approval_id).await.map_err(|_| Status::SERVICE_UNAVAILABLE)?;

@@ -230,7 +230,7 @@ impl Scope {
         let mut tx = self.db.begin().await?;
         if preview { serve::limits::statement_timeout(&mut tx).await?; }
         let mut replay = false;
-        let result = self.submit(&mut tx, o, action, args, preview, &mut replay).await?;
+        let result = self.submit(&mut tx, o, action, args, preview, &mut replay, None).await?;
         for k in ["receipt", "approval_id"] {
             if let Some(v) = result.get(k) {
                 context[k] = v.clone();
@@ -245,6 +245,114 @@ impl Scope {
         Ok(result)
     }
 
+    /// Acquire record locks in a stable order, preserving caller order in
+    /// the result. A failed member rolls back earlier writes and version bumps.
+    pub async fn batch(&self, o: &Ontology, args: &Map<String, Value>, preview: bool) -> Result<Value> {
+        let steps: Vec<batch::Step> = serde_json::from_value(args.get("steps").cloned().ok_or("missing steps")?)?;
+        let reason = args.get("reason").and_then(Value::as_str).ok_or("missing reason")?;
+        batch::check(o, &steps, reason)?;
+        let retry = if preview {
+            String::new()
+        } else {
+            let key = args
+                .get("idempotency_key")
+                .and_then(Value::as_str)
+                .ok_or("missing retry key")?;
+            if Uuid::parse_str(key)?.to_string() != key {
+                return Err("invalid retry key".into());
+            }
+            key.to_owned()
+        };
+        let mut ordered = Vec::new();
+        let store = Store::Shared(Arc::new(self.clone()));
+        for (index, step) in steps.iter().enumerate() {
+            let object = &o.actions[&step.action].on;
+            if !allowed(
+                o,
+                Some(&store),
+                &self.identity.subject,
+                &format!("act:{}", step.action),
+                uid("Object", object)?,
+                &self.identity.purpose,
+                reason,
+            )? {
+                return Err("batch unavailable".into());
+            }
+            let version = step.expected_version.as_deref().ok_or("missing version")?;
+            if Uuid::parse_str(version)?.to_string() != version {
+                return Err("invalid version".into());
+            }
+            ordered.push((object, &step.key, index));
+        }
+        ordered.sort();
+        let mut canonical = Value::Object(args.clone());
+        canonical.sort_all_objects();
+        let binding = temporal::hash(canonical.to_string().as_bytes());
+        let mut tx = self.db.begin().await?;
+        if preview {
+            serve::limits::statement_timeout(&mut tx).await?;
+        }
+        let mut receipts = vec![Value::Null; steps.len()];
+        let mut replay = false;
+        // The first record owns the original retry key in the same namespace as
+        // single writes. Other keys cannot be supplied by a UUID-only client.
+        for (pos, (_, _, index)) in ordered.into_iter().enumerate() {
+            let step = &steps[index];
+            let mut member = step.params.clone();
+            member.insert("key".into(), json!(step.key));
+            member.insert("reason".into(), json!(reason));
+            member.insert("expected_version".into(), json!(step.expected_version));
+            member.insert(
+                "idempotency_key".into(),
+                if pos == 0 {
+                    json!(retry)
+                } else {
+                    json!(format!("batch/{retry}/{pos}"))
+                },
+            );
+            let mut saved = false;
+            let data = self
+                .submit(&mut tx, o, &step.action, &member, preview, &mut saved, Some(&binding))
+                .await?;
+            if data["status"] != if preview { "preview" } else { "recorded" } {
+                tx.rollback().await?;
+                let outcome = data["status"].as_str().ok_or("missing status")?;
+                audit(&mut *self.db.acquire().await?, &self.context, "batch", outcome, &[]).await?;
+                return Ok(json!({"status":outcome}));
+            }
+            if pos > 0 && replay != saved {
+                return Err("inconsistent batch retry".into());
+            }
+            replay = saved;
+            receipts[index] = data["receipt"].clone();
+            let mut context = self.context.clone();
+            if !preview {
+                context["receipt"] = receipts[index].clone();
+            }
+            audit(
+                &mut tx,
+                &context,
+                &step.action,
+                if preview {
+                    "preview"
+                } else if saved {
+                    "replayed"
+                } else {
+                    "recorded"
+                },
+                &[],
+            )
+            .await?;
+        }
+        tx.commit().await?;
+        if preview {
+            Ok(json!({"status":"preview","count":steps.len()}))
+        } else {
+            Ok(json!({"status":"recorded","receipts":receipts}))
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
     async fn submit(
         &self,
         tx: &mut PgConnection,
@@ -253,6 +361,7 @@ impl Scope {
         args: &Map<String, Value>,
         preview: bool,
         replay: &mut bool,
+        batch_hash: Option<&str>,
     ) -> Result<Value> {
         let a = &o.actions[action];
         let key = args["key"].as_str().unwrap();
@@ -271,6 +380,10 @@ impl Scope {
         ])
         .to_string();
         let mut request = json!([action, a.on, args]);
+        // Bind every retry to the full, ordered batch, keeping Proposal::args' tuple layout.
+        if let Some(digest) = batch_hash {
+            request[0] = json!(format!("batch/{digest}/{action}"));
+        }
         request.sort_all_objects();
         let payload = request.to_string();
         if !preview {
