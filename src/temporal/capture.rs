@@ -142,7 +142,14 @@ fn definitions(o: &Ontology) -> Result<(Ontology, Value)> {
         return Err("ontology changed, restart Onto".into());
     }
     let mut def: Value = serde_norway::from_str(&yaml)?;
-    Ok((load(&yaml)?, def["objects"].take()))
+    let current=load(&yaml)?;
+    for (name,ob) in &current.objects {
+        if ob.sql_file.is_some(){
+            if o.objects[name].sql!=ob.sql {return Err("SQL changed, restart Onto".into())}
+            def["objects"][name]["sql_digest"]=json!(hash(ob.sql.as_ref().unwrap().as_bytes()));
+        }
+    }
+    Ok((current, def["objects"].take()))
 }
 
 pub(super) fn manifest(id: &str) -> Result<Manifest> {
@@ -165,6 +172,7 @@ impl Manifest {
     pub(super) fn matches(&self, o: &Ontology) -> Result<bool> {
         if self.revision != o.revision
             || hash(&fs::read("ontology.yaml")?) != self.revision
+            || o.objects.values().any(|ob|ob.sql_file.is_some()) && definitions(o)?.1 != self.objects
             || !inputs(o)?.keys().eq(self.files.keys())
         {
             return Ok(false);
