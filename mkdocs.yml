@@ -1,0 +1,48 @@
+site_name: Onto Docs
+site_url: https://datashaman.github.io/onto/docs/
+docs_dir: target/manual
+site_dir: target/pages/docs
+strict: true
+theme:
+  name: material
+  logo: mark.svg
+  favicon: mark.svg
+  palette:
+    primary: white
+    accent: teal
+  font: false
+  features:
+    - navigation.top
+    - content.code.copy
+    - search.highlight
+markdown_extensions:
+  - toc:
+      permalink: true
+  - pymdownx.highlight
+  - pymdownx.superfences
+validation:
+  links:
+    anchors: warn
+nav:
+  - Get started: README.md
+  - Guides:
+      - Connect your data: usage.md
+      - Set up an AI agent: agent-setup.md
+      - Agents and Explorer: agents.md
+      - BI and platform roles: intelligence-operating-model.md
+  - Examples:
+      - Overview: examples/README.md
+      - Listings: examples/listings/README.md
+      - Verified dashboards: examples/aggregates/README.md
+      - Refunds: examples/refunds/README.md
+  - Operations:
+      - Shared service: shared-service.md
+      - Deployment: deploy/README.md
+      - Upgrades: migration.md
+  - Reference:
+      - CLI and ontology: reference.md
+      - MCP compatibility: compatibility.md
+      - Development: development.md
+      - Validation: validation.md
+      - Product specifications: specs/readme.md
+  - Onto home: https://datashaman.github.io/onto/

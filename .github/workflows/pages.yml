@@ -4,6 +4,12 @@ on:
     branches: [main]
     paths:
       - website/**
+      - README.md
+      - docs/**
+      - examples/**/README.md
+      - deploy/README.md
+      - mkdocs.yml
+      - scripts/build-site.py
       - .github/workflows/pages.yml
   workflow_dispatch:
 
@@ -24,8 +30,10 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+      - run: python -m pip install mkdocs-material==9.7.1 'pygments>=2.20'
+      - run: python scripts/build-site.py
       - uses: actions/upload-pages-artifact@v5
         with:
-          path: website
+          path: target/pages
       - id: deployment
         uses: actions/deploy-pages@v5
