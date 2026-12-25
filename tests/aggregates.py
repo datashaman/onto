@@ -313,6 +313,21 @@ def metric_gate():
     old.write_text(policy.replace("      metric_reference: reporting.expected", ""))
     diff = cli("diff", "--from", str(old), "--check", "--json", code=1)
     assert "metric_reference" in diff and "reporting.expected" not in diff
+    old.write_text(policy)
+    for field, replacement, kind in [
+        ("max_age: 2h", "max_age: 48h", "publication_max_age"),
+        ("reporting.daily_input", "reporting.other", "publication_input"),
+        ("dimensions: [venture_id, feed_channel", "dimensions: [feed_channel, venture_id", "publication_grain"),
+        ("max_age: 2h", "max_age: 2h\n      incremental: {dimension: venture_id, outbox: reporting.changes}",
+         "publication_incremental"),
+        (policy[policy.index("    materialize:"):policy.index("purposes:")], "", "materialize"),
+    ]:
+        h.config.write_text(policy.replace(field, replacement))
+        diff = cli("diff", "--from", str(old), "--check", "--json", code=1)
+        assert kind in diff and "reporting." not in diff, diff
+    h.config.write_text(policy.replace("max_age: 2h", "max_age: 120m"))
+    cli("diff", "--from", str(old), "--check")
+    h.config.write_text(policy)
     assert "metrics=pass" in refresh()
     ledger = " FROM reporting.daily_publications WHERE tenant='north' AND month='2026-11-01'"
     stamp = h.sql("SELECT covered_at, published_at, revision" + ledger)
