@@ -1302,8 +1302,12 @@ built-in key and partition checks apply. Unselected objects use live data.
 A failed check leaves every previous output in place. Use stable inputs
 during verification and allow space for all staged results. Publication
 then proceeds one target at a time. A destination failure can leave earlier
-targets published. File and S3 merges check the combined result. Database
-targets support verification for full replacements only.
+targets published. Verification checks the combined result for both key
+merges and partition replacement. PostgreSQL and SQLite hold transactions
+open during checks. MySQL and MariaDB keep the new table separate until
+the final rename. Allow time and disk space to export the combined table.
+Use one SQLite target per database file in a verified build, since each
+writer needs its own write lock.
 
 ## Merge keys or replace partitions
 

@@ -34,7 +34,7 @@ purposes:
     if settings:
         build(ok=False)
     assert "stale" in build("--check", ok=False, **settings)
-    assert "built" in build(**settings)
+    assert "verified" in build("--verify", **settings)
     assert read() == "O'Brien"
     assert query(f"SELECT count(*) FROM {table} WHERE label IS NULL AND amount IS NULL") == "1"
     assert "fresh" in build("--check", **settings)
@@ -42,12 +42,17 @@ purposes:
     assert "built" in build("--full", **settings)
     merge = policy.replace("target:", "merge: true, target:").replace("SELECT 2, NULL, NULL", "SELECT 3, 'new', 1.5")
     config.write_text(merge)
-    build("--verify", ok=False, **settings)
+    checks = Path("onto.metrics.yaml")
+    # The incoming batch has two rows, but the final table retains a third.
+    checks.write_text("count_rows: {purpose: dashboard, assert: 'SELECT count(*) = 2 FROM Report'}")
+    assert "count_rows fail" in build("--verify", ok=False, **settings)
     assert query(f"SELECT count(*) FROM {table}") == "2"
-    build(**settings)
+    checks.write_text("count_rows: {purpose: dashboard, assert: 'SELECT count(*) = 3 FROM Report'}")
+    assert "count_rows pass" in build("--verify", **settings)
+    checks.unlink()
     assert query(f"SELECT count(*) FROM {table}") == "3"
     config.write_text(merge.replace("merge: true", "replace_partitions: id").replace("O''Brien","updated"))
-    build(**settings)
+    build("--verify", **settings)
     assert read() == "updated" and query(f"SELECT count(*) FROM {table}") == "3"
     downstream = merge.replace("purposes:", """  Summary:
     sql: SELECT count(*) AS id FROM Report
@@ -55,11 +60,13 @@ purposes:
     properties: {id: {}}
     materialize: {target: summary.parquet}
 purposes:""")
-    config.write_text(downstream)
-    for _ in range(2):
-        r = subprocess.run([binary, "build", "--all"], capture_output=True, env=env | settings, timeout=30)
+    checks.write_text("summary: {purpose: dashboard, assert: 'SELECT id = 3 FROM Summary'}")
+    config.write_text(downstream.replace("[Report.*]", "[Report.*, Summary.*]"))
+    for flags in [[], ["--verify"]]:
+        r = subprocess.run([binary, "build", "--all", *flags], capture_output=True, env=env | settings, timeout=30)
         assert not r.returncode, r.stderr
         Path("summary.parquet").unlink()
+    checks.unlink()
     changed = policy.replace("O''Brien", "changed")
     config.write_text(changed)
     assert "verified" in build("--verify", **settings)
