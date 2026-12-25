@@ -123,6 +123,11 @@ actions:
                 self.send_header(key, headers[key])
             self.end_headers()
 
+        def do_GET(self):
+            assert self.headers["If-Match"] == '"v1"'
+            self.do_HEAD()
+            self.wfile.write(self.server.published)
+
         def do_PUT(self):
             assert self.path == "/example-bucket/paid.parquet"
             assert "Credential=writer/" in self.headers["Authorization"]
@@ -132,6 +137,7 @@ actions:
             if len(uploads) == 2:
                 self.send_error(412)
                 return
+            self.server.published = data
             uploads.append((len(data), self.headers))
             self.send_response(200)
             self.send_header("ETag", '"v1"')
@@ -146,7 +152,10 @@ actions:
         config.write_text(policy.replace("output/paid", "s3://example-bucket/paid"))
         assert run("build", "Totals").count(": built") == 2
         assert run("build", "Totals", "--check").count(": fresh") == 2
-        run("build", "Totals", "--full")
+        config.write_text(config.read_text().replace("target: s3", "merge: true, target: s3"))
+        orders.write_text('{"id":2,"cents":100}\n')
+        run("build", "Totals")
+        assert "fresh" in run("build", "Totals", "--check")
         run("build", "Totals", "--full", ok=False)
         assert len(uploads) == 2
         server.shutdown()

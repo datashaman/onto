@@ -23,6 +23,10 @@ pub enum Publication {
 #[serde(deny_unknown_fields)]
 pub struct Target {
     target: String,
+    #[serde(default)]
+    merge: bool,
+    #[serde(default, deserialize_with = "security::required_if_present")]
+    replace_partitions: Option<String>,
 }
 
 pub fn validate(o: &mut Ontology) -> Result<()> {
@@ -36,7 +40,26 @@ pub fn validate(o: &mut Ontology) -> Result<()> {
         match ob.publication.take() {
             None => (),
             Some(Publication::Shared(r)) => ob.materialize = Some(*r),
-            Some(Publication::Local(Target { target })) => {
+            Some(Publication::Local(Target {
+                target,
+                merge,
+                replace_partitions,
+            })) => {
+                if merge && replace_partitions.is_some()
+                    || replace_partitions
+                        .as_ref()
+                        .is_some_and(|p| !ob.properties.contains_key(p))
+                {
+                    return Err(format!(
+                        "{name}: choose merge or replace_partitions on a declared column"
+                    )
+                    .into());
+                }
+                ob.replace_on = if merge {
+                    Some(ob.key.clone())
+                } else {
+                    replace_partitions
+                };
                 if o.security.is_some()
                     || ob.sql.is_none()
                     || !targets.insert(target.to_ascii_lowercase())
@@ -201,6 +224,8 @@ async fn signature(o: &Ontology, store: &Store, deps: &[&str]) -> Result<Option<
             name,
             &ob.sql,
             &ob.sql_file,
+            &ob.replace_on,
+            &ob.target,
             &ob.source,
             &ob.format,
             &ob.key,
@@ -312,14 +337,24 @@ pub async fn run(o: &Ontology, args: &[&str]) -> Result<()> {
         let df = project_derived(name, ob, ctx.sql_with_options(sql, read_only()).await?)?;
         if let Some(target) = &ob.target {
             let (deps, before) = targets.remove(name).unwrap();
-            let (sink, saved) = prepare(o, name, target, check, &df).await?;
+            let downstream = targets.values().any(|(deps, _)| deps.contains(&name));
+            let (mut sink, saved) = prepare(o, name, target, check, &df).await?;
             let deterministic = temporal::deterministic(df.logical_plan()).is_ok();
             let reusable =
                 deterministic && before.is_some() && !deps.iter().any(|d| stale.contains(d));
             if !full && reusable && saved == before {
                 println!("{name}: fresh {target}");
                 if !matches!(sink, Sink::File) {
-                    ctx.register_table(name.to_lowercase(), df.into_view())?;
+                    if ob.replace_on.is_some() && !check && downstream {
+                        let prior = previous(&mut sink, target, df.schema().inner().clone())
+                            .await?
+                            .ok_or("missing incremental target")?;
+                        let saved = read_staged(prior.path()).await?;
+                        ctx.register_table(name.to_lowercase(), saved.into_view())?;
+                        staged.push(prior);
+                    } else {
+                        ctx.register_table(name.to_lowercase(), df.into_view())?;
+                    }
                     continue;
                 }
             } else {
@@ -334,7 +369,40 @@ pub async fn run(o: &Ontology, args: &[&str]) -> Result<()> {
                 } else {
                     None
                 };
-                let tmp = write_file(name, target, df, stamp).await?;
+                let schema = df.schema().inner().clone();
+                let mut tmp = write_file(name, target, df, stamp).await?;
+                if let Some(field) = &ob.replace_on {
+                    let incoming = read_staged(tmp.path()).await?;
+                    let schema = incoming.schema().inner().clone();
+                    if !full
+                        && !matches!(sink, Sink::Database(_))
+                        && let Some(old) = previous(&mut sink, target, schema.clone()).await?
+                    {
+                        let prior = read_staged(old.path()).await?;
+                        if !schema
+                            .fields()
+                            .iter()
+                            .map(|f| (f.name(), f.data_type()))
+                            .eq(prior
+                                .schema()
+                                .fields()
+                                .iter()
+                                .map(|f| (f.name(), f.data_type())))
+                        {
+                            return Err(
+                                "incremental schema changed, rebuild from complete inputs".into()
+                            );
+                        }
+                        let session = new_ctx();
+                        session.register_table("prior", prior.into_view())?;
+                        session.register_table("incoming", incoming.into_view())?;
+                        let combined=session.sql(&format!(r#"SELECT p.* FROM prior p LEFT ANTI JOIN incoming i ON p."{field}" = i."{field}" UNION ALL SELECT * FROM incoming"#)).await?;
+                        tmp = write_file(name, target, combined, stamp).await?;
+                    }
+                    if !valid_keys(read_staged(tmp.path()).await?, &ob.key, field).await? {
+                        return Err(format!("{name}: duplicate key or null key/partition").into());
+                    }
+                }
                 for dep in &deps {
                     let input = &o.objects[*dep];
                     if let Some(file) = &input.sql_file
@@ -351,14 +419,21 @@ pub async fn run(o: &Ontology, args: &[&str]) -> Result<()> {
                 let local = matches!(sink, Sink::File);
                 match sink {
                     Sink::File => {}
-                    Sink::Database(writer) => writer.publish(tmp.path(), stamp).await?,
+                    Sink::Database(mut writer) => {
+                        let field = ob.replace_on.as_deref().filter(|_| !full);
+                        writer.publish(tmp.path(), stamp, field).await?;
+                        if downstream && field.is_some() {
+                            tmp = tempfile::NamedTempFile::new()?;
+                            writer.export(tmp.as_file_mut(), schema).await?;
+                        }
+                    }
                     Sink::S3(upload) => upload.publish(name, tmp.path(), stamp).await?,
                     Sink::Missing => return Err("missing build writer".into()),
                 }
                 if local {
                     tmp.persist(target)?;
                 } else {
-                    if name != root {
+                    if downstream {
                         ctx.register_parquet(
                             name.to_lowercase(),
                             tmp.path().to_str().ok_or("invalid staging path")?,
@@ -394,19 +469,7 @@ pub async fn test(o: &Ontology, user: &str) -> Result<()> {
             continue;
         }
         checked = true;
-        let ctx = new_ctx();
-        ctx.register_table("output", df.into_view())?;
-        let key = format!(r#""{}""#, ob.key);
-        let sql = format!(
-            "SELECT {key} FROM output GROUP BY {key} HAVING {key} IS NULL OR count(*)>1 LIMIT 1"
-        );
-        let valid = ctx
-            .sql(&sql)
-            .await?
-            .collect()
-            .await?
-            .iter()
-            .all(|b| b.num_rows() == 0);
+        let valid = valid_keys(df, &ob.key, ob.replace_on.as_deref().unwrap_or(&ob.key)).await?;
         println!("{name} key {}", if valid { "pass" } else { "fail" });
         failed |= !valid;
     }
@@ -420,4 +483,46 @@ pub async fn test(o: &Ontology, user: &str) -> Result<()> {
         return Err("transform key checks failed".into());
     }
     Ok(())
+}
+
+async fn valid_keys(df: DataFrame, key: &str, partition: &str) -> Result<bool> {
+    let ctx = new_ctx();
+    ctx.register_table("output", df.into_view())?;
+    let sql = format!(
+        r#"SELECT 1 FROM output GROUP BY "{key}" HAVING "{key}" IS NULL OR count(*)>1 OR count("{partition}")=0 LIMIT 1"#
+    );
+    Ok(ctx
+        .sql(&sql)
+        .await?
+        .collect()
+        .await?
+        .iter()
+        .all(|b| b.num_rows() == 0))
+}
+
+async fn read_staged(path: &Path) -> Result<DataFrame> {
+    Ok(new_ctx()
+        .read_parquet(
+            path.to_str().ok_or("invalid staging path")?,
+            ParquetReadOptions::default().file_extension(""),
+        )
+        .await?)
+}
+
+async fn previous(
+    sink: &mut Sink,
+    target: &str,
+    schema: Arc<Schema>,
+) -> Result<Option<tempfile::NamedTempFile>> {
+    let mut tmp = tempfile::NamedTempFile::new()?;
+    let exists = match sink {
+        Sink::File if Path::new(target).try_exists()? => {
+            std::io::copy(&mut File::open(target)?, tmp.as_file_mut())?;
+            true
+        }
+        Sink::S3(upload) => upload.download(tmp.as_file_mut()).await?,
+        Sink::Database(writer) => writer.export(tmp.as_file_mut(), schema).await?,
+        _ => false,
+    };
+    Ok(exists.then_some(tmp))
 }

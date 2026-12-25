@@ -120,6 +120,32 @@ async fn inspect<S: ObjectStore>(
 }
 
 impl<S: ObjectStore + MultipartStore> Upload<S> {
+    pub(super) async fn download(&self, file: &mut File) -> Result<bool> {
+        let PutMode::Update(version) = &self.mode else {
+            return Ok(false);
+        };
+        let mut stream = self
+            .store
+            .get_opts(
+                &self.key,
+                GetOptions {
+                    if_match: version.e_tag.clone(),
+                    ..Default::default()
+                },
+            )
+            .await
+            .map_err(|_| "cannot read previous S3 build or target changed")?
+            .into_stream();
+        while let Some(bytes) = stream
+            .try_next()
+            .await
+            .map_err(|_| "cannot download previous S3 build")?
+        {
+            file.write_all(&bytes)?;
+        }
+        Ok(true)
+    }
+
     pub(super) async fn publish(self, name: &str, file: &Path, stamp: Option<&str>) -> Result<()> {
         let len = file.metadata()?.len();
         let mut opts = PutOptions {
