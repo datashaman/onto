@@ -255,7 +255,7 @@ Verify or rebuild current corrections from edit history.
 
 #### onto runs
 
-Inspect activity runs as JSON.
+Inspect [activity runs](usage.md#trace-an-agent-investigation) as JSON.
 
 - `onto runs --purpose PURPOSE list`
 - `onto runs --purpose PURPOSE show ID`
