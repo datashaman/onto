@@ -49,8 +49,8 @@ const COMMANDS: &[Command] = &[
     Command {
         group: "Get started",
         name: "doctor",
-        summary: "Check configuration offline, probe connections or preflight a shared candidate.",
-        forms: &["[--connect|--preflight]"],
+        summary: "Check configuration, probe connections, preflight a shared candidate or scan source ACLs.",
+        forms: &["[--connect|--preflight|--data]"],
         example: "",
     },
     Command {

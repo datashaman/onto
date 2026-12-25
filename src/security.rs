@@ -129,11 +129,15 @@ pub fn validate(o: &Ontology) -> Result<()> {
     Ok(())
 }
 
+pub fn readers(text: &str) -> Option<Vec<String>> {
+    serde_json::from_str(text).ok()
+}
+
 pub fn membership(field: Expr, subject: &str) -> Expr {
     use datafusion::{arrow::array::BooleanArray, logical_expr::ColumnarValue};
     let subject = subject.to_owned();
     let contains = move |text: Option<&str>| {
-        text.and_then(|s| serde_json::from_str::<Vec<String>>(s).ok())
+        text.and_then(readers)
             .is_some_and(|ids| ids.contains(&subject))
     };
     create_udf("source_acl_contains", vec![DataType::Utf8], DataType::Boolean, Volatility::Immutable, Arc::new(move |args| {
