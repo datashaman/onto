@@ -170,6 +170,12 @@ Read the private operator event feed.
 
 ### Check sources
 
+#### onto build
+
+Publish a local derived object and its configured dependencies to Parquet.
+
+- `onto build <Object>`
+
 #### onto refresh
 
 Publish one tenant-month of a PostgreSQL aggregate.

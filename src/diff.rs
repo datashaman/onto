@@ -192,6 +192,7 @@ fn compare(a: &Ontology, b: &Ontology) -> Result<Report> {
                 ("source", x.source != y.source),
                 ("http", x.http != y.http),
                 ("sql", x.sql != y.sql),
+                ("publication_target", x.target != y.target),
                 ("format", x.format != y.format),
                 ("key", x.key != y.key),
                 ("tenant_key", x.tenant_key != y.tenant_key),

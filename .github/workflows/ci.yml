@@ -55,6 +55,7 @@ jobs:
           python3 -B tests/status.py target/debug/onto
           python3 -B tests/quality.py target/debug/onto
           python3 -B tests/metrics.py target/debug/onto
+          python3 -B tests/build.py target/debug/onto
           python3 -B tests/identities.py target/debug/onto
           python3 -B tests/local.py target/debug/onto
           python3 -B tests/relational.py target/debug/onto
