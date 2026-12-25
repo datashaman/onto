@@ -21,7 +21,7 @@ pub fn matches(path: &str) -> bool {
     ["sqlite:", "mysql:", "mariadb:"].iter().any(|s| path.starts_with(s))
 }
 
-fn database(path: &str) -> Result<(&str, &str, &str)> {
+pub(crate) fn database(path: &str) -> Result<(&str, &str, &str)> {
     if let Some(file) = path.strip_prefix("sqlite://./") {
         if !file.contains(['?', '#', '%', '\\', ':'])
             && !file.chars().any(char::is_control)

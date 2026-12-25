@@ -1,5 +1,6 @@
 //! Operator-only local publications. Normal queries continue to evaluate live SQL.
 use super::*;
+mod database;
 mod s3;
 use datafusion::parquet::{
     arrow::{ArrowWriter, arrow_reader::ParquetRecordBatchReaderBuilder},
@@ -44,7 +45,20 @@ pub fn validate(o: &mut Ontology) -> Result<()> {
                         format!("{name}: expected a unique build target on local SQL").into(),
                     );
                 }
-                if target.starts_with("s3://") {
+                if Connector::of(&target).database() {
+                    database::Table::parse(&target)?;
+                    if sources.iter().any(|src| {
+                        src.eq_ignore_ascii_case(&target)
+                            || target.starts_with("sqlite:")
+                                && src
+                                    .split('#')
+                                    .next()
+                                    .unwrap()
+                                    .eq_ignore_ascii_case(target.split('#').next().unwrap())
+                    }) {
+                        return Err("database target overlaps a source".into());
+                    }
+                } else if target.starts_with("s3://") {
                     s3::location(&target)?;
                     if sources
                         .iter()
@@ -103,6 +117,8 @@ fn order<'a>(o: &'a Ontology, ctx: &SessionContext, root: &'a str) -> Result<Vec
 enum Sink {
     File,
     S3(s3::Upload),
+    Database(Box<database::Writer>),
+    Missing,
 }
 
 async fn prepare(
@@ -110,7 +126,15 @@ async fn prepare(
     name: &str,
     target: &str,
     check: bool,
+    df: &DataFrame,
 ) -> Result<(Sink, Option<String>)> {
+    if Connector::of(target).database() {
+        let (writer, saved) = database::prepare(target, name, &o.objects[name], df, check).await?;
+        return Ok((
+            writer.map_or(Sink::Missing, |w| Sink::Database(Box::new(w))),
+            saved,
+        ));
+    }
     if target.starts_with("s3://") {
         let (upload, saved) = s3::prepare(name, target).await?;
         Ok((Sink::S3(upload), saved))
@@ -231,11 +255,10 @@ pub async fn run(o: &Ontology, args: &[&str]) -> Result<()> {
     let store = storage::open().await?;
     for &name in &names {
         let ob = &o.objects[name];
-        if let Some(target) = &ob.target {
-            let (sink, saved) = prepare(o, name, target, check).await?;
+        if ob.target.is_some() {
             let deps = order(o, &ctx, name)?;
             let before = signature(o, &store, &deps).await?;
-            targets.insert(name, (deps, before, saved, sink));
+            targets.insert(name, (deps, before));
         }
         if ob.source.is_some() {
             inputs.push(name.to_string());
@@ -253,7 +276,8 @@ pub async fn run(o: &Ontology, args: &[&str]) -> Result<()> {
         let Some(sql) = &ob.sql else { continue };
         let df = project_derived(name, ob, ctx.sql_with_options(sql, read_only()).await?)?;
         if let Some(target) = &ob.target {
-            let (deps, before, saved, sink) = targets.remove(name).unwrap();
+            let (deps, before) = targets.remove(name).unwrap();
+            let (sink, saved) = prepare(o, name, target, check, &df).await?;
             let deterministic = temporal::deterministic(df.logical_plan()).is_ok();
             let reusable =
                 deterministic && before.is_some() && !deps.iter().any(|d| stale.contains(d));
@@ -281,24 +305,27 @@ pub async fn run(o: &Ontology, args: &[&str]) -> Result<()> {
                 {
                     return Err(format!("{name}: inputs changed during build").into());
                 }
+                let local = matches!(sink, Sink::File);
                 match sink {
-                    Sink::File => {
-                        tmp.persist(target)?;
+                    Sink::File => {}
+                    Sink::Database(writer) => writer.publish(tmp.path(), stamp).await?,
+                    Sink::S3(upload) => upload.publish(name, tmp.path(), stamp).await?,
+                    Sink::Missing => return Err("missing build writer".into()),
+                }
+                if local {
+                    tmp.persist(target)?;
+                } else {
+                    if name != root {
+                        ctx.register_parquet(
+                            name.to_lowercase(),
+                            tmp.path().to_str().ok_or("invalid staging path")?,
+                            ParquetReadOptions::default().file_extension(""),
+                        )
+                        .await?;
+                        staged.push(tmp);
                     }
-                    Sink::S3(upload) => {
-                        upload.publish(name, tmp.path(), stamp).await?;
-                        if name != root {
-                            ctx.register_parquet(
-                                name.to_lowercase(),
-                                tmp.path().to_str().ok_or("invalid staging path")?,
-                                ParquetReadOptions::default().file_extension(""),
-                            )
-                            .await?;
-                            staged.push(tmp);
-                        }
-                        println!("{name}: built {target}");
-                        continue;
-                    }
+                    println!("{name}: built {target}");
+                    continue;
                 }
                 println!("{name}: built {target}");
             }
