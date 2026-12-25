@@ -4,7 +4,7 @@
 
 Alice and Eve both read north order 42 at 100. Alice proposes 125 and Eve proposes 140. Only one correction can commit against that version. If Alice wins but loses the response, retrying her original request returns her receipt, even after a restart. Eve must read the order again before deciding whether 140 still makes sense. Bob's south order 42 stays at 900.
 
-This proposal covers the reliable edits and accountability requirements of [Release 2](readme.md#release-2--deploy-a-shared-service). Keep the [v0.3.0 identity, isolation and revocation rules](security.md). Everything below is proposed for shared HTTP MCP. Local CLI, stdio MCP, SQLite and local PostgreSQL projects keep their current contracts.
+This proposal covers the reliable edits and accountability requirements of [Release 2](original-plan.md#release-2--deploy-a-shared-service). Keep the [v0.3.0 identity, isolation and revocation rules](security.md). Everything below is proposed for shared HTTP MCP. Local CLI, stdio MCP, SQLite and local PostgreSQL projects keep their current contracts.
 
 ## What the client does
 

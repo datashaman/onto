@@ -4,7 +4,7 @@
 
 Alice asks her sales agent to correct north order 42 from 10,000 to 60,000 cents. The agent previews the change and submits it. The order stays at 10,000 until Priya in finance reviews the exact change and approves it. If someone corrects the order while Priya is reading, her approval fails and the newer value stands.
 
-This is the first milestone of [Release 3](readme.md#release-3--execute-approved-business-operations). It covers one human decision on one shared Onto edit. **Approval commits the edit in the same transaction.** There is no separate execution permission for the agent. The source stays unchanged. Sandbox refunds, provider calls and reconciliation belong to v0.6.0.
+This is the first milestone of [Release 3](original-plan.md#release-3--execute-approved-business-operations). It covers one human decision on one shared Onto edit. **Approval commits the edit in the same transaction.** There is no separate execution permission for the agent. The source stays unchanged. Sandbox refunds, provider calls and reconciliation belong to v0.6.0.
 
 Keep the [identity and isolation contract](security.md) and [shared edit guarantees](edits.md). All new commands, tools and configuration below are proposals.
 
@@ -172,4 +172,4 @@ Extend the shared HTTP fixture with a human reviewer client, a second eligible r
 | Break audit storage before submission and before approval, then restore and retry | No unaudited proposal or edit. One durable result after recovery. Audit by approval ID reconstructs both actors without row contents. |
 | Upgrade a populated v0.4.0 store twice and replay an old edit | Same receipt, version and history. Original CLI, stdio and shared suites still pass. |
 
-For the milestone demo, submit seven eligible corrections on separate records. Five commit immediately. Review the remaining two, reject one and approve one. Drop the approval response and retry. Require exactly six edits, one rejection, seven traceable submissions and zero external calls. The [v0.6.0 provider milestone](readme.md#release-3--execute-approved-business-operations) repeats this scenario with sandbox refunds.
+For the milestone demo, submit seven eligible corrections on separate records. Five commit immediately. Review the remaining two, reject one and approve one. Drop the approval response and retry. Require exactly six edits, one rejection, seven traceable submissions and zero external calls. The [v0.6.0 provider milestone](original-plan.md#release-3--execute-approved-business-operations) repeats this scenario with sandbox refunds.

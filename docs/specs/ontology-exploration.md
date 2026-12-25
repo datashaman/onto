@@ -90,7 +90,7 @@ Comparison is operator-only. A local token cannot enumerate other purposes, comp
 
 ## Boundaries
 
-No visual editing, generated YAML, recursive record expansion, inferred links, reverse writes, new connectors or shared-service UI. Keep existing forward reads, direct agent actions, previews and stdio clients compatible. [Visual authoring](readme.md#roadmap) can build on the same declared link identity in v0.16.0.
+No visual editing, generated YAML, recursive record expansion, inferred links, reverse writes, new connectors or shared-service UI. Keep existing forward reads, direct agent actions, previews and stdio clients compatible. [Visual authoring](visual-ontology-authoring.md) can build on the same declared link identity in v0.16.0.
 
 ## Release gates
 

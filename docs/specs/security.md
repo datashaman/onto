@@ -4,7 +4,7 @@
 
 Two organisations share one Onto service. Both have order `42`. A sales agent can read and correct its own order, see the revised total and follow the customer link. The other organisation's order must have no effect on those results. Revoking the agent's assignment must stop the next call, even over an open connection.
 
-This is the identity and isolation milestone of [Release 2](readme.md#release-2--deploy-a-shared-service). The commands and configuration below are proposals. The full shared deployment gate still requires the concurrency, retry and central audit work planned for v0.4.0.
+This is the identity and isolation milestone of [Release 2](original-plan.md#release-2--deploy-a-shared-service). The commands and configuration below are proposals. The full shared deployment gate still requires the concurrency, retry and central audit work planned for v0.4.0.
 
 ## Trust boundary
 
