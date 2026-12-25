@@ -719,6 +719,48 @@ onto history <Object> <key>
 The CLI writes immediately when validation passes. If the response is lost, check history
 before repeating the command. The source stays unchanged. See the [worked example](../examples/listings/README.md#confirm-and-record-the-correction).
 
+## Commit several corrections together
+
+Use a batch when a change only makes sense if every correction succeeds.
+For example, you can adjust an item and revise its order in the same commit.
+Each step names an existing action, a string key and the fields that action sets.
+All steps use the same purpose and reason. Onto checks each action's permissions
+and row rules, then commits all edits to the edit store together. It leaves the
+upstream systems untouched. The rules apply per record, so check any relationship
+between the proposed values before submitting.
+
+Try this in a disposable copy of the [listings example](../examples/listings/README.md).
+Here the same action applies to two different records.
+
+```sh
+steps='[
+  {"action":"CorrectPrice","key":"1","params":{"price":125000}},
+  {"action":"CorrectPrice","key":"2","params":{"price":145000}}
+]'
+onto act listing-maintenance --batch "$steps" 'Verified both prices' --preview
+onto act listing-maintenance --batch "$steps" 'Verified both prices'
+onto history Listing 1
+onto history Listing 2
+```
+
+The preview validates without saving or reserving records. The write repeats
+validation and checks that no target was edited during validation. A missing
+record, denied action, failed rule or conflicting edit prevents the whole commit.
+Try a negative second price to see the batch fail. Read history before retrying
+after a lost response. Local retries can create another edit.
+
+- Supply 2 to 50 distinct object and key pairs. Different object types may use
+  the same key. Each record can appear once.
+- The local receipt contains a `batch_id` and ordered `edit_ids`. History on
+  each member includes the batch ID. Back up `onto_batch_edits` with the store.
+- With [recorded versions](#recorded-versions), start from a current, covered
+  snapshot. One `batch` event and one version cover the entire group. You can
+  inspect either side of the change. To reverse it, submit a new batch with
+  the previous values. A single-record undo cannot split the original commit.
+- For [agent and shared use](mcp-tools.md#commit-a-batch), use `check_batch`
+  and `apply_batch`. Actions configured for approval or external execution
+  always follow their individual workflows, even below a review threshold.
+
 ## Recorded versions
 
 Tracking is optional. Use one local project per SQLite or PostgreSQL edit store.

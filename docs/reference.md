@@ -142,6 +142,9 @@ Run read-only SQL. See [query output](#query-output) for CSV and NDJSON exports.
 Record a validated correction without changing the source.
 
 - `onto act <purpose> <Action> <key> <params-json> <reason>`
+- `onto act <purpose> --batch <steps-json> <reason> [--preview]`
+
+See [atomic corrections](usage.md#commit-several-corrections-together) for the step format.
 
 #### onto history
 

@@ -12,10 +12,10 @@ jobs:
         include:
           - runner: macos-15
             platform: macos-arm64
-            baseline: 6a0c407b00724b13b5a77a0c660572a12e8c6e9032a0e51c0e9c50e836852862
+            baseline: aa29d228187279dfbdc38f9ec41505f5b75ca7013bde6006fd00ac3f240a8ecc
           - runner: ubuntu-24.04
             platform: linux-x86_64
-            baseline: 5752efccbf902eca2a2ce4d8a5f97b0646b0fc70c4bee3ad638a9964a836a4be
+            baseline: 27dc2de827f05c3d5e4d7abe7fa1e653acf07d803af4b2ce56d3cb48cd7ebc88
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v7
@@ -44,7 +44,7 @@ jobs:
         run: |
           tar -czf onto-${{ matrix.platform }}.tar.gz -C target/release onto
           shasum -a 256 onto-${{ matrix.platform }}.tar.gz > onto-${{ matrix.platform }}.tar.gz.sha256
-      - name: Check clean install and upgrade from v1.20.0
+      - name: Check clean install and upgrade from v1.21.0
         env:
           ARCHIVE: onto-${{ matrix.platform }}.tar.gz
           BASELINE_SHA: ${{ matrix.baseline }}
@@ -54,7 +54,7 @@ jobs:
           mkdir "$tmp/old" "$tmp/new" "$tmp/home"
           shasum -a 256 -c "$ARCHIVE.sha256"
           tar -xzf "$ARCHIVE" -C "$tmp/new"
-          curl -fsSL --retry 3 "https://github.com/datashaman/onto/releases/download/v1.20.0/$ARCHIVE" -o "$tmp/base.tgz"
+          curl -fsSL --retry 3 "https://github.com/datashaman/onto/releases/download/v1.21.0/$ARCHIVE" -o "$tmp/base.tgz"
           echo "$BASELINE_SHA  $tmp/base.tgz" | shasum -a 256 -c -
           tar -xzf "$tmp/base.tgz" -C "$tmp/old"
           export HOME="$tmp/home"

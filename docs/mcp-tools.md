@@ -82,6 +82,29 @@ For [shared actions](shared-service.md#correct-a-record-over-http-mcp), include
 For submission, also send a fresh UUID as `idempotency_key`. Retry an unchanged
 request with the same key. A shared preview does not submit the action.
 
+## Commit a batch
+
+If this purpose has an action without approval or external execution, the
+server offers two more tools. Inspect the `action` enum under `steps.items`
+in the advertised schema to see eligible names. Use the `act_<Action>`
+schema for each action's editable fields.
+
+| Tool | What to send | Result |
+|---|---|---|
+| `check_batch` | `steps` and `reason` | Validate without writing corrections. Returns `preview` and a count. |
+| `apply_batch` | Same arguments, plus one `idempotency_key` UUID in shared mode | Commit together. Only `recorded` confirms success. |
+
+Use the [local batch format](usage.md#commit-several-corrections-together).
+In shared mode, first call `get` on each target. Add its `onto/recordVersion`
+as `expected_version` on that step, outside `params`. Preserve step order.
+A shared commit returns one receipt per step in input order. After a lost
+reply, retry the identical request with the same UUID. Changed inputs can
+return `idempotency_mismatch`. On `conflict`, reread every target and
+reconsider the entire change before submitting a new intent with a new UUID.
+
+You can include a `run_id` at the top level on either tool. A successful
+commit records the local batch ID or shared receipt list in the run.
+
 ## Inspect recorded versions
 
 Local HTTP adds the following tools once [version tracking](agents.md#recorded-versions)
