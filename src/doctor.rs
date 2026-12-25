@@ -5,7 +5,7 @@ use std::{env, path::Path, time::Duration};
 
 const LIMIT: Duration = Duration::from_secs(5);
 
-async fn edits(options: sqlx::postgres::PgConnectOptions, shared: bool) -> Result<()> {
+async fn edits(options: sqlx::postgres::PgConnectOptions, shared: bool) -> Result<Option<&'static str>> {
     let mut db = PgConnection::connect_with(&options).await?;
     let mut tx = db.begin_with("BEGIN READ ONLY").await?;
     let tables = if shared {
@@ -13,17 +13,26 @@ async fn edits(options: sqlx::postgres::PgConnectOptions, shared: bool) -> Resul
     } else {
         vec!["edits", "current_edits"]
     };
-    let ok: bool = sqlx::query_scalar(
-        "SELECT bool_and(EXISTS(SELECT FROM pg_catalog.pg_class WHERE oid=pg_catalog.to_regclass(t) AND relkind IN ('r','p')))
-         FROM pg_catalog.unnest($1::text[]) AS t",
-    ).bind(tables)
+    let (present, owned, create): (i64, bool, bool) = sqlx::query_as(
+        "SELECT count(c.oid), coalesce(bool_and(pg_catalog.pg_has_role(c.relowner,'USAGE')), false),
+                coalesce(pg_catalog.has_schema_privilege(pg_catalog.current_schema(), 'CREATE'), false)
+         FROM pg_catalog.unnest($1::text[]) AS t
+         LEFT JOIN pg_catalog.pg_class c ON c.oid=pg_catalog.to_regclass(t) AND c.relkind IN ('r','p')",
+    ).bind(&tables)
     .fetch_one(&mut *tx)
     .await?;
-    if !ok {
-        return Err("missing schema".into());
-    }
     tx.commit().await?;
-    Ok(())
+    Ok(if shared && !create {
+        Some("Check the edit role search path and CREATE privilege on its private schema")
+    } else if shared && present == 0 {
+        Some("No shared edit tables found. Verify DATABASE_URL and search path. For a new store start onto serve once")
+    } else if present != tables.len() as i64 {
+        Some("Incomplete edit schema. Check the search path and migration history before starting a writer")
+    } else if shared && !owned {
+        Some("Use the edit table owner role for startup migrations")
+    } else {
+        None
+    })
 }
 
 async fn probe(addr: std::net::SocketAddr, path: &str) -> Result<&'static str> {
@@ -195,11 +204,12 @@ pub async fn run(args: &[&str]) -> Result<bool> {
         if connect {
             match options {
                 Ok(opts) => {
-                    check(
-                        matches!(tokio::time::timeout(LIMIT, edits(opts, shared)).await, Ok(Ok(()))),
-                        "edit database",
-                        "Check connection and migrated edit tables",
-                    );
+                    let hint = match tokio::time::timeout(LIMIT, edits(opts, shared)).await {
+                        Ok(Ok(result)) => result,
+                        Ok(Err(_)) => Some("Check connectivity, authentication, TLS and catalog access"),
+                        Err(_) => Some("Connection or catalog check exceeded five seconds"),
+                    };
+                    check(hint.is_none(), "edit database", hint.unwrap_or_default());
                 }
                 Err(_) => println!("SKIP edit database"),
             }
