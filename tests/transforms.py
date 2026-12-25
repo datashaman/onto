@@ -47,3 +47,17 @@ with tempfile.TemporaryDirectory() as tmp:
     config.write_text(policy.replace("transforms/", "../"))
     run("build", "Totals", ok=False)
     config.write_text(policy)
+    before = (root / "numbers.parquet").read_bytes()
+    plan = run("build", "--plan")
+    assert plan.index("Numbers: stale") < plan.index("Totals: stale")
+    assert (root / "numbers.parquet").read_bytes() == before
+    assert run("build", "--all").count(": built") == 2
+    assert run("build", "--all", "--check").count(": fresh") == 2
+    checks = root / "onto.transforms.yaml"
+    checks.write_text("amounts: {purpose: review, assert: 'SELECT total = 18 FROM Totals'}")
+    assert "amounts pass" in run("test", "transforms")
+    checks.write_text("amounts: {purpose: review, assert: 'SELECT total = 17 FROM Totals'}")
+    assert "amounts fail" in run("test", "transforms", ok=False)
+    checks.unlink()
+    sql.write_text("SELECT 1 AS id, value AS amount FROM range(1,4)")
+    assert "Numbers key fail" in run("test", "transforms", ok=False)

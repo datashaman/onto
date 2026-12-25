@@ -89,6 +89,7 @@ Check configuration offline, probe connections or preflight a shared candidate.
 Run offline policy tests or local metric checks against live data.
 
 - `onto test`
+- `onto test transforms` — check derived keys and optional assertions in `onto.transforms.yaml`
 - `onto test metrics` — local, reads live data using `onto.metrics.yaml`
 
 #### onto metrics
@@ -176,7 +177,8 @@ Publish a derived object and its configured dependencies from a local project.
 Choose [local Parquet](usage.md#build-sql-transforms-to-parquet),
 [S3](usage.md#publish-to-s3) or a [database table](usage.md#publish-to-a-database).
 
-- `onto build <Object> [--check|--full]`
+- `onto build <Object>|--all [--plan|--check|--full]`
+- `onto build --plan` — preview all targets in dependency order
 
 #### onto refresh
 

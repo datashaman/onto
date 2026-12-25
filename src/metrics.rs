@@ -280,7 +280,11 @@ impl Check {
 }
 
 pub async fn run(o: &Ontology, user: &str) -> Result<()> {
-    let yaml = std::fs::read_to_string("onto.metrics.yaml")?;
+    suite(o,user,"onto.metrics.yaml").await
+}
+
+pub async fn suite(o:&Ontology,user:&str,path:&str)->Result<()> {
+    let yaml = std::fs::read_to_string(path)?;
     let serve::Unique(value) = serde_norway::from_str(&yaml).map_err(|_| "invalid metric suite")?;
     let suite: BTreeMap<String, Check> =
         serde_json::from_value(value).map_err(|_| "invalid metric suite")?;

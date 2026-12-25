@@ -56,8 +56,8 @@ const COMMANDS: &[Command] = &[
     Command {
         group: "Check access",
         name: "test",
-        summary: "Run offline policy tests or local metric checks against live data.",
-        forms: &["", "metrics"],
+        summary: "Run policy, metric or SQL transform checks.",
+        forms: &["", "metrics", "transforms"],
         example: "",
     },
     Command {
@@ -148,7 +148,7 @@ const COMMANDS: &[Command] = &[
         group: "Check sources",
         name: "build",
         summary: "Publish derived SQL to local Parquet, S3 or database tables.",
-        forms: &["<Object> [--check|--full]"],
+        forms: &["<Object>|--all [--plan|--check|--full]", "--plan"],
         example: "StreetStats",
     },
     Command {
