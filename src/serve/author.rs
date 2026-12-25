@@ -63,11 +63,11 @@ impl Editor {
         let old = &self.original;
         old.objects.iter().all(|(name, obj)| {
             candidate.objects.get(name).is_some_and(|next| {
-                obj.properties.keys().all(|key| next.properties.contains_key(key)) && next.tenant_key == obj.tenant_key && next.freshness == obj.freshness && next.quality == obj.quality && next.metrics == obj.metrics
+                obj.properties.keys().all(|key| next.properties.contains_key(key)) && next.tenant_key == obj.tenant_key && next.source_acl == obj.source_acl && next.freshness == obj.freshness && next.quality == obj.quality && next.metrics == obj.metrics
             })
         }) && candidate.objects.iter().all(|(name, obj)| {
             let previous = old.objects.get(name);
-            obj.sql.as_ref() == previous.and_then(|o| o.sql.as_ref()) && (previous.is_some() || (obj.tenant_key.is_none() && obj.metrics.is_empty()))
+            obj.sql.as_ref() == previous.and_then(|o| o.sql.as_ref()) && (previous.is_some() || (obj.tenant_key.is_none() && obj.source_acl.is_none() && obj.metrics.is_empty()))
         }) && old.purposes.keys().all(|p| candidate.purposes.contains_key(p))
             && candidate.purposes.iter().all(|(p, purpose)| {
                 old.purposes.get(p).map_or_else(|| purpose.filters.is_empty() && purpose.require_quality.is_none(), |a| purpose.filters == a.filters && purpose.require_quality == a.require_quality)

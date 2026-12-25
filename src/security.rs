@@ -58,7 +58,7 @@ pub fn validate(o: &Ontology) -> Result<()> {
         }
     }
     let Some(s) = &o.security else {
-        if o.objects.values().any(|ob| ob.tenant_key.is_some()) || o.purposes.values().any(|p| !p.filters.is_empty()) {
+        if o.objects.values().any(|ob| ob.tenant_key.is_some() || ob.source_acl.is_some()) || o.purposes.values().any(|p| !p.filters.is_empty()) {
             return Err("row scope requires security".into());
         }
         return Ok(());
@@ -102,6 +102,11 @@ pub fn validate(o: &Ontology) -> Result<()> {
         }
     }
     for (name, ob) in &o.objects {
+        if let Some(k) = &ob.source_acl
+            && (ob.source.is_none() || !plain(k) || ob.properties.contains_key(k) || Some(k) == ob.tenant_key.as_ref())
+        {
+            return Err(format!("{name}: source_acl requires a distinct private source column").into());
+        }
         match (&ob.source, &ob.tenant_key) {
             (Some(_), Some(k)) if plain(k) && !ob.properties.contains_key(k) => (),
             (None, None) => (),
@@ -114,7 +119,7 @@ pub fn validate(o: &Ontology) -> Result<()> {
             if ob.source.is_none()
                 || filters.is_empty()
                 || filters.iter().any(|(k, v)| {
-                    !plain(k) || v != "subject" || ob.properties.contains_key(k) || Some(k) == ob.tenant_key.as_ref()
+                    !plain(k) || Some(k) == ob.source_acl.as_ref() || v != "subject" || ob.properties.contains_key(k) || Some(k) == ob.tenant_key.as_ref()
                 })
             {
                 return Err("filters require private source columns bound to subject".into());
@@ -122,6 +127,24 @@ pub fn validate(o: &Ontology) -> Result<()> {
         }
     }
     Ok(())
+}
+
+pub fn membership(field: Expr, subject: &str) -> Expr {
+    use datafusion::{arrow::array::BooleanArray, logical_expr::ColumnarValue};
+    let subject = subject.to_owned();
+    let contains = move |text: Option<&str>| {
+        text.and_then(|s| serde_json::from_str::<Vec<String>>(s).ok())
+            .is_some_and(|ids| ids.contains(&subject))
+    };
+    create_udf("source_acl_contains", vec![DataType::Utf8], DataType::Boolean, Volatility::Immutable, Arc::new(move |args| {
+        let column = args[0].to_array(1)?;
+        let values = column.as_string::<i32>();
+        if matches!(args[0], ColumnarValue::Scalar(_)) {
+            return Ok(ColumnarValue::Scalar(ScalarValue::Boolean(Some(contains(values.iter().next().flatten())))));
+        }
+        let mask = BooleanArray::from_iter(values.iter().map(|v| Some(contains(v))));
+        Ok(ColumnarValue::Array(Arc::new(mask)))
+    })).call(vec![cast(field, DataType::Utf8)])
 }
 
 type Edits = Vec<(String, String, String)>;
@@ -141,6 +164,9 @@ pub struct Scope {
 impl Scope {
     pub fn predicates<'a>(&'a self, name: &str, ob: &'a Object) -> Result<Vec<(&'a str, &'a str)>> {
         let mut pairs = vec![(ob.tenant_key.as_deref().ok_or("unscoped source")?, self.identity.tenant.as_str())];
+        if let Some(key) = &ob.source_acl {
+            pairs.push((key, &self.identity.subject));
+        }
         if let Some(extra) = self.filters.get(name) {
             pairs.extend(extra.keys().map(|k| (k.as_str(), self.identity.subject.as_str())));
         }

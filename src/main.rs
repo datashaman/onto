@@ -128,6 +128,8 @@ struct Object {
     #[serde(skip)]
     snapshot_root: Option<std::path::PathBuf>,
     tenant_key: Option<String>,
+    #[serde(default, deserialize_with = "security::required_if_present")]
+    source_acl: Option<String>,
     source: Option<String>,
     /// `parquet` or `json` (newline-delimited). Only needed for a folder of JSON part files: folders
     /// default to Parquet and single files go by their extension.
@@ -172,6 +174,10 @@ impl Object {
     }
 
     async fn register_columns(&self, ctx: &SessionContext, schema_only: bool, predicates: &[(&str, &str)], private: &[String]) -> Result<()> {
+        if let Some(acl) = &self.source_acl
+            && !predicates.iter().any(|(key, _)| key == acl) {
+            return Err("missing source ACL context".into());
+        }
         let path = self.source.as_deref().ok_or("derived object has no source")?;
         let connector = Connector::of(path);
         if connector.typed() {
@@ -206,7 +212,12 @@ impl Object {
             if !df.schema().field_with_unqualified_name(key)?.data_type().is_string() {
                 return Err("scope columns must be text".into());
             }
-            df = df.filter(Expr::Column(Column::from_name(key)).eq(lit(value)))?;
+            let field = Expr::Column(Column::from_name(key));
+            df = df.filter(if self.source_acl.as_deref() == Some(key) {
+                security::membership(field, value)
+            } else {
+                field.eq(lit(value))
+            })?;
         }
         let df = df.select(self.properties.keys().chain(private).map(|k| Expr::Column(Column::from_name(k))))?;
         // Materialise the boundary before the optimizer can combine it with client expressions.

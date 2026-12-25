@@ -32,7 +32,7 @@ const PROMPT: &str = r#"You author Onto configuration. Read the supplied draft a
 {"kind":"question","text":"What are the exact bounds? Should this use the existing action?"}
 
 2. Answer or unsupported request: {"kind":"explanation","text":"..."}
-Local projects cannot filter rows. Shared filters only bind to subject. Never substitute broader access. Identifier tags require justification. Check wildcard grants. Shared security, tenant_key, filters and execute are operator-only.
+Local projects cannot filter rows. Shared filters only bind to subject. Never substitute broader access. Identifier tags require justification. Check wildcard grants. Shared security, tenant_key, source_acl, filters and execute are operator-only.
 
 3. Fully specified change: return a single proposal with all changes. Example for a NEW sales purpose reading order IDs and customer names through Order.customer via buyer_id to Customer.id and correcting totals up to 100:
 {"kind":"proposal","changes":[{"op":"add","path":"/purposes/sales","value":{"reads":["Order.id","Order.buyer_id","Customer.id","Customer.name","Order.total"]}},{"op":"add","path":"/actions/ChangeTotal","value":{"on":"Order","set":["total"],"rules":["total > 0","total <= 100"],"purposes":["sales"]}}]}
@@ -411,7 +411,7 @@ fn apply(r: &Value, changes: &Value, bindings: &Value, mut remaining: usize) -> 
         }
     }
     for (group, fields) in [
-        ("objects", &["tenant_key", "metrics"][..]),
+        ("objects", &["tenant_key", "source_acl", "metrics"][..]),
         ("actions", &["execute"]),
         ("purposes", &["filters"]),
     ] {

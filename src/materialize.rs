@@ -107,6 +107,7 @@ pub fn validate(o: &mut Ontology) -> Result<()> {
                 .any(|f| !ob.properties.contains_key(f) || f == &ob.key || !grain.insert(f))
             || ob.properties.len() <= grain.len() + 1
             || o.actions.values().any(|a| &a.on == name)
+            || ob.source_acl.is_some()
             || o.purposes.values().any(|p| p.filters.contains_key(name))
         {
             return Err("invalid materialized object, grain, action or subject filter".into());
