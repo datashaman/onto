@@ -5,7 +5,7 @@ use std::{env, path::Path, time::Duration};
 
 const LIMIT: Duration = Duration::from_secs(5);
 
-async fn edits(options: sqlx::postgres::PgConnectOptions, shared: bool, active: Option<&str>) -> Result<Option<&'static str>> {
+async fn edits(options: sqlx::postgres::PgConnectOptions, shared: bool, active: Option<&str>) -> Result<Option<String>> {
     let mut db = PgConnection::connect_with(&options).await?;
     let mut tx = db.begin_with("BEGIN READ ONLY").await?;
     let tables = if shared {
@@ -29,13 +29,40 @@ async fn edits(options: sqlx::postgres::PgConnectOptions, shared: bool, active: 
         Some("Incomplete edit schema. Check the search path and migration history before starting a writer")
     } else if shared && !owned {
         Some("Use the edit table owner role for startup migrations")
+    } else if shared && let Some(column) = incompatible_column(&mut tx).await? {
+        return Ok(Some(format!("Missing or incompatible {column}. Check edit store migrations")));
     } else if let Some(revision) = active && !security::active_policy(&mut tx, revision).await? {
         Some("Configured ontology.yaml differs from the active policy. Check ONTO_DIR and reload status")
     } else {
         None
     };
     tx.commit().await?;
-    Ok(hint)
+    Ok(hint.map(str::to_owned))
+}
+
+// Check the shared startup schema without reading rows or attempting DDL.
+async fn incompatible_column(db: &mut PgConnection) -> Result<Option<String>> {
+    Ok(sqlx::query_scalar(
+        "WITH required(tbl, ty, fields) AS (VALUES
+            ('onto_policy','bool','singleton'), ('onto_policy','bytea','digest'), ('onto_policy','text','generation'),
+            ('onto_versions','text','dataset tenant object key initial version'),
+            ('onto_audit','timestamptz','ts'), ('onto_audit','jsonb','context'),
+            ('onto_audit','text','operation outcome'), ('onto_audit','text[]','identifiers'),
+            ('onto_edits','int8','id'), ('onto_edits','timestamptz','ts'), ('onto_edits','int4','writer_version'),
+            ('onto_edits','text','dataset tenant object key action reason retry payload'),
+            ('onto_edits','jsonb','context before after'),
+            ('onto_current_edits','text','dataset tenant object key field'),
+            ('onto_current_edits','jsonb','value'), ('onto_current_edits','int8','edit_id'),
+            ('onto_approvals','text','id dataset tenant generation retry status receipt cause provider_key provider_ref'),
+            ('onto_approvals','jsonb','proposal reviewer'), ('onto_approvals','bool','requires_review'),
+            ('onto_approvals','timestamptz','created_at expires_at decided_at'))
+         SELECT tbl || '.' || field FROM required
+         CROSS JOIN pg_catalog.unnest(pg_catalog.string_to_array(fields,' ')) AS f(field)
+         WHERE NOT EXISTS (SELECT FROM pg_catalog.pg_attribute
+             WHERE attrelid=pg_catalog.to_regclass(tbl) AND attname=field AND NOT attisdropped
+               AND atttypid=pg_catalog.to_regtype('pg_catalog.' || ty))
+         ORDER BY tbl, field LIMIT 1"
+    ).fetch_optional(db).await?)
 }
 
 async fn probe(addr: std::net::SocketAddr, path: &str) -> Result<&'static str> {
@@ -210,10 +237,10 @@ pub async fn run(args: &[&str]) -> Result<bool> {
                     let active = (shared && !preflight).then_some(o.revision.as_str());
                     let hint = match tokio::time::timeout(LIMIT, edits(opts, shared, active)).await {
                         Ok(Ok(result)) => result,
-                        Ok(Err(_)) => Some("Check connectivity, authentication, TLS and catalog access"),
-                        Err(_) => Some("Connection or catalog check exceeded five seconds"),
+                        Ok(Err(_)) => Some("Check connectivity, authentication, TLS and catalog access".into()),
+                        Err(_) => Some("Connection or catalog check exceeded five seconds".into()),
                     };
-                    check(hint.is_none(), "edit database", hint.unwrap_or_default());
+                    check(hint.is_none(), "edit database", hint.as_deref().unwrap_or_default());
                 }
                 Err(_) => println!("SKIP edit database"),
             }
