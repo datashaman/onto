@@ -13,6 +13,8 @@ pub const SCHEMA: &str =
  project TEXT NOT NULL, kind TEXT NOT NULL, manifest TEXT NOT NULL,
  cut BIGINT NOT NULL, covered BOOLEAN NOT NULL, edit BIGINT UNIQUE REFERENCES edits(id),
  undo TEXT REFERENCES onto_versions(cursor));
+ CREATE TABLE IF NOT EXISTS onto_batch_edits(batch_id TEXT NOT NULL,edit BIGINT PRIMARY KEY REFERENCES edits(id));
+ CREATE INDEX IF NOT EXISTS onto_batch_members ON onto_batch_edits(batch_id);
  CREATE TABLE IF NOT EXISTS onto_decisions(
  version TEXT PRIMARY KEY REFERENCES onto_versions(cursor), original BIGINT NOT NULL REFERENCES edits(id),
  field TEXT NOT NULL, action TEXT NOT NULL, evidence TEXT NOT NULL);
@@ -59,6 +61,8 @@ macro_rules! locked {
 }
 
 pub mod cross;
+mod batch;
+pub(crate) use batch::{BatchEdit,commit_batch};
 
 struct Edit<'a> {
     user: &'a str,
@@ -141,11 +145,12 @@ pub async fn append_edit(
     Ok(result)
 }
 
-async fn publish(o: &Ontology, db: &Store, edit: Option<Edit<'_>>) -> Result<Option<Receipt>> {
-    const HEAD: &str = "SELECT seq,project,manifest,cut,covered FROM onto_versions ORDER BY seq DESC LIMIT 1";
-    const INSERT: &str = "INSERT INTO edits (actor,purpose,reason,action,object,key,before,after)
+const INSERT_EDIT: &str = "INSERT INTO edits (actor,purpose,reason,action,object,key,before,after)
         SELECT $1,$2,$3,$4,$5,$6,$7,$8 WHERE
         (SELECT COALESCE(MAX(id),0) FROM edits WHERE object=$5 AND key=$6)=$9 RETURNING id";
+
+async fn publish(o: &Ontology, db: &Store, edit: Option<Edit<'_>>) -> Result<Option<Receipt>> {
+    const HEAD: &str = "SELECT seq,project,manifest,cut,covered FROM onto_versions ORDER BY seq DESC LIMIT 1";
     const EVENT: &str = "INSERT INTO onto_versions(seq,cursor,ts,project,kind,manifest,cut,covered,edit,undo)
         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)";
     let result = locked!(db, tx, {
@@ -194,7 +199,7 @@ async fn publish(o: &Ontology, db: &Store, edit: Option<Edit<'_>>) -> Result<Opt
                     let stale: bool = sqlx::query_scalar(
                         "SELECT EXISTS(
                       SELECT 1 FROM onto_versions v LEFT JOIN onto_decisions d ON d.version=v.cursor
-                      LEFT JOIN edits e ON e.id=COALESCE(v.edit,d.original) WHERE v.seq>$1
+                      LEFT JOIN onto_batch_edits b ON b.batch_id=v.cursor LEFT JOIN edits e ON e.id=COALESCE(v.edit,d.original,b.edit) WHERE v.seq>$1
                       AND (v.kind='snapshot' OR (e.object=$2 AND e.key=$3)))",
                     )
                     .bind(d.seq)
@@ -211,7 +216,7 @@ async fn publish(o: &Ontology, db: &Store, edit: Option<Edit<'_>>) -> Result<Opt
                 return Ok(None);
             }
             if kind != "keep" {
-                id = sqlx::query_scalar(INSERT)
+                id = sqlx::query_scalar(INSERT_EDIT)
                     .bind(e.user)
                     .bind(e.purpose)
                     .bind(e.reason)

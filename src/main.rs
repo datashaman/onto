@@ -38,6 +38,7 @@ use temporal::{append_edit,cross};
 use storage::connect;
 
 mod activity;
+mod batch;
 mod connector;
 use connector::Connector;
 mod output;
@@ -1216,6 +1217,11 @@ async fn cli(args: Vec<String>) -> Result<()> {
             let justification = args.get(4).map_or("", String::as_str);
             let out = get(&o, &storage::open().await?, &user, purpose, justification, object, key).await?;
             println!("{}", serde_json::to_string_pretty(&out)?);
+        }
+        ["act", purpose, "--batch", input, reason] | ["act", purpose, "--batch", input, reason, "--preview"] => {
+            let steps: Vec<batch::Step> = serde_json::from_str(input)?;
+            let result = batch::local(&o,&storage::open().await?,&user,purpose,&steps,reason,argv.len()==6).await?;
+            println!("{result}");
         }
         ["act", purpose, action, key, params, reason] => {
             let params: Map<String, Value> = serde_json::from_str(params)?;

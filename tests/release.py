@@ -671,6 +671,51 @@ def temporal():
     assert "mismatch" in run("snapshot","create",fail=True)
 
 
+def atomic(**settings):
+    Path("items.json").write_text('{"id":1,"amount":10}\n')
+    Path("orders.json").write_text('{"id":1,"amount":20}\n')
+    Path("ontology.yaml").write_text("""objects:
+  Item: {source: items.json, key: id, properties: {id: {}, amount: {}}}
+  Order: {source: orders.json, key: id, properties: {id: {}, amount: {}}}
+purposes:
+  ops: {reads: [Item.*, Order.*]}
+  limited: {reads: [Item.*, Order.*]}
+actions:
+  Adjust: {on: Item, set: [amount], purposes: [ops, limited]}
+  Revise: {on: Order, set: [amount], purposes: [ops], rules: ['amount > 0']}
+""")
+    def cli(*args, **kw):
+        return run(*args, **settings, **kw).strip()
+    start = cli("snapshot", "create")
+    first = dict(action="Adjust", key="1", params={"amount": 12})
+    second = dict(action="Revise", key="1", params={"amount": 18})
+    def apply(*steps, purpose="ops", preview=False, fail=False):
+        return cli("act", purpose, "--batch", json.dumps(steps), "reviewed",
+                   *(["--preview"] if preview else []), fail=fail)
+    apply(first, second, purpose="limited", fail=True)
+    apply(first, first, fail=True)
+    apply(first, second | dict(params={"amount": -1}), fail=True)
+    assert json.loads(apply(first, second, preview=True))["status"] == "preview"
+    assert not json.loads(cli("history", "Item", "1"))
+    if not settings:
+        with sqlite3.connect(".onto/edits.sqlite") as db:
+            db.execute("CREATE TRIGGER fail_last BEFORE INSERT ON edits WHEN NEW.object='Order' BEGIN SELECT RAISE(ABORT,'second edit failed'); END")
+        assert "second edit failed" in apply(first, second, fail=True)
+        assert not json.loads(cli("history", "Item", "1"))
+        with sqlite3.connect(".onto/edits.sqlite") as db:
+            db.execute("DROP TRIGGER fail_last")
+    receipt = json.loads(apply(first, second))
+    end = receipt["version"]
+    assert len(receipt["edit_ids"]) == 2
+    event = json.loads(cli("events", "--after", start))
+    assert event["kind"] == "batch" and event["version"] == end
+    for obj, old, new in [("Item", 10, 12), ("Order", 20, 18)]:
+        entry, = json.loads(cli("history", obj, "1"))
+        assert entry["batch_id"] == receipt["batch_id"] and entry["version"] == end
+        for version, amount in [(start, old), (end, new)]:
+            assert json.loads(cli("get", "ops", obj, "1", "--at", version))["amount"] == amount
+
+
 def postgres():
     subprocess.run(["initdb", "-D", "pg", "-U", "onto", "-A", "trust"], check=True)
     socket = str(Path.cwd())
@@ -678,6 +723,13 @@ def postgres():
     try:
         subprocess.run(["createdb", "-h", socket, "-U", "onto", "onto_test"], check=True)
         correction(DATABASE_URL="postgres://onto@localhost/onto_test?host=" + quote(socket, safe=""))
+        subprocess.run(["createdb", "-h", socket, "-U", "onto", "batch"], check=True)
+        with tempfile.TemporaryDirectory() as project:
+            os.chdir(project)
+            try:
+                atomic(DATABASE_URL="postgres://onto@localhost/batch?host=" + quote(socket, safe=""))
+            finally:
+                os.chdir(socket)
         from local import exercise
         subprocess.run(["createdb", "-h", socket, "-U", "onto", "playground"], check=True)
         with tempfile.TemporaryDirectory() as project:
@@ -708,7 +760,7 @@ def postgres():
         subprocess.run(["pg_ctl", "-D", "pg", "stop"], check=True)
 
 
-scenarios = [contract, correction]
+scenarios = [contract, correction, atomic]
 if "--contract" not in sys.argv:
     scenarios += [offline, freshness, google_auth, http_sources, interactive, lineage, discovery, temporal, spreadsheets]
 if "--postgres" in sys.argv:

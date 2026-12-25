@@ -428,8 +428,8 @@ impl Store {
 
     pub async fn history(&self, object: &str, key: &str) -> Result<Vec<Value>> {
         const SQL: &str = "SELECT e.id, CAST(e.ts AS TEXT), e.actor, e.purpose, e.action, e.reason, e.before, e.after,
-                           v.undo, v.cursor, (SELECT cursor FROM onto_versions WHERE kind='snapshot' AND seq<=v.seq ORDER BY seq DESC LIMIT 1)
-                           FROM edits e LEFT JOIN onto_versions v ON v.edit=e.id AND v.covered
+                           b.batch_id, v.undo, v.cursor, (SELECT cursor FROM onto_versions WHERE kind='snapshot' AND seq<=v.seq ORDER BY seq DESC LIMIT 1)
+                           FROM edits e LEFT JOIN onto_batch_edits b ON b.edit=e.id LEFT JOIN onto_versions v ON (v.edit=e.id OR b.batch_id=v.cursor) AND v.covered
                            WHERE e.object = $1 AND e.key = $2 ORDER BY e.id";
         type Edit = (
             i64,
@@ -443,6 +443,7 @@ impl Store {
             Option<String>,
             Option<String>,
             Option<String>,
+            Option<String>,
         );
         let rows: Vec<Edit> = match self {
             Self::Replay(..) | Self::Shared(_) => return Err("explicit history scope required".into()),
@@ -452,9 +453,10 @@ impl Store {
         let mut active = BTreeMap::new();
         let mut history: Vec<_> = rows
             .into_iter()
-            .map(|(id, ts, actor, purpose, action, reason, before, after, undo, version, snapshot)| {
+            .map(|(id, ts, actor, purpose, action, reason, before, after, batch, undo, version, snapshot)| {
                 let mut row = json!({ "id":id, "timestamp":ts, "actor":actor, "purpose":purpose, "action":action,
                     "reason":reason, "before":before, "after":after });
+                if let Some(b) = batch {row["batch_id"]=json!(b);}
                 if let Some(v) = version {
                     row["version"] = json!(v);
                     row["snapshot"] = json!(snapshot);

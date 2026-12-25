@@ -113,7 +113,7 @@ const COMMANDS: &[Command] = &[
         group: "Read and change records",
         name: "act",
         summary: "Record a validated correction without changing the source.",
-        forms: &["<purpose> <Action> <key> <params-json> <reason>"],
+        forms: &["<purpose> <Action> <key> <params-json> <reason>", "<purpose> --batch <steps-json> <reason> [--preview]"],
         example: "local CorrectPrice 1 '{\"price\":125000}' 'Verified price'",
     },
     Command {
