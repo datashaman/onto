@@ -101,3 +101,52 @@ actions:
     output.symlink_to(orders)
     run("build", "Totals", ok=False)
     assert output.is_symlink()
+
+    # Exercise the real AWS client against an isolated conditional HEAD/PUT endpoint.
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    from threading import Thread
+
+    uploads = []
+
+    class Bucket(BaseHTTPRequestHandler):
+        def do_HEAD(self):
+            assert self.path == "/example-bucket/paid.parquet"
+            if not uploads:
+                self.send_error(404)
+                return
+            data, headers = uploads[-1]
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Last-Modified", self.date_time_string())
+            self.send_header("ETag", '"v1"')
+            for key in ("x-amz-meta-onto-object", "x-amz-meta-onto-inputs"):
+                self.send_header(key, headers[key])
+            self.end_headers()
+
+        def do_PUT(self):
+            assert self.path == "/example-bucket/paid.parquet"
+            assert "Credential=writer/" in self.headers["Authorization"]
+            assert self.headers["If-Match" if uploads else "If-None-Match"] == ('"v1"' if uploads else "*")
+            data = self.rfile.read(int(self.headers["Content-Length"]))
+            assert data.startswith(b"PAR1") and self.headers["x-amz-meta-onto-object"] == "Paid"
+            if len(uploads) == 2:
+                self.send_error(412)
+                return
+            uploads.append((data, self.headers))
+            self.send_response(200)
+            self.send_header("ETag", '"v1"')
+            self.end_headers()
+
+    with HTTPServer(("127.0.0.1", 0), Bucket) as server:
+        Thread(target=server.serve_forever, daemon=True).start()
+        os.environ.update(ONTO_BUILD_AWS_ENDPOINT=f"http://127.0.0.1:{server.server_port}",
+                          ONTO_BUILD_AWS_ALLOW_HTTP="true", ONTO_BUILD_AWS_REGION="us-east-1",
+                          ONTO_BUILD_AWS_ACCESS_KEY_ID="writer", ONTO_BUILD_AWS_SECRET_ACCESS_KEY="test")
+        output.unlink()
+        config.write_text(policy.replace("output/paid", "s3://example-bucket/paid"))
+        assert run("build", "Totals").count(": built") == 2
+        assert run("build", "Totals", "--check").count(": fresh") == 2
+        run("build", "Totals", "--full")
+        run("build", "Totals", "--full", ok=False)
+        assert len(uploads) == 2
+        server.shutdown()

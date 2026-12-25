@@ -1,5 +1,6 @@
 //! Operator-only local publications. Normal queries continue to evaluate live SQL.
 use super::*;
+mod s3;
 use datafusion::parquet::{
     arrow::{ArrowWriter, arrow_reader::ParquetRecordBatchReaderBuilder},
     file::metadata::KeyValue,
@@ -25,6 +26,11 @@ pub struct Target {
 
 pub fn validate(o: &mut Ontology) -> Result<()> {
     let mut targets = BTreeSet::new();
+    let sources: Vec<_> = o
+        .objects
+        .values()
+        .filter_map(|ob| ob.source.clone())
+        .collect();
     for (name, ob) in &mut o.objects {
         match ob.publication.take() {
             None => (),
@@ -32,15 +38,25 @@ pub fn validate(o: &mut Ontology) -> Result<()> {
             Some(Publication::Local(Target { target })) => {
                 if o.security.is_some()
                     || ob.sql.is_none()
-                    || !target
-                        .strip_suffix(".parquet")
-                        .is_some_and(|s| s.split('/').all(plain))
                     || !targets.insert(target.to_ascii_lowercase())
                 {
-                    return Err(format!(
-                        "{name}: expected a unique project-relative .parquet target on local SQL"
-                    )
-                    .into());
+                    return Err(
+                        format!("{name}: expected a unique build target on local SQL").into(),
+                    );
+                }
+                if target.starts_with("s3://") {
+                    s3::location(&target)?;
+                    if sources
+                        .iter()
+                        .any(|src| src == &target || src.ends_with('/') && target.starts_with(src))
+                    {
+                        return Err("S3 target overlaps a source".into());
+                    }
+                } else if !target
+                    .strip_suffix(".parquet")
+                    .is_some_and(|s| s.split('/').all(plain))
+                {
+                    return Err("expected project-relative .parquet target".into());
                 }
                 ob.target = Some(target);
             }
@@ -82,6 +98,25 @@ fn order<'a>(o: &'a Ontology, ctx: &SessionContext, root: &'a str) -> Result<Vec
         }
     }
     Ok(result)
+}
+
+enum Sink {
+    File,
+    S3(s3::Upload),
+}
+
+async fn prepare(
+    o: &Ontology,
+    name: &str,
+    target: &str,
+    check: bool,
+) -> Result<(Sink, Option<String>)> {
+    if target.starts_with("s3://") {
+        let (upload, saved) = s3::prepare(name, target).await?;
+        Ok((Sink::S3(upload), saved))
+    } else {
+        Ok((Sink::File, destination(o, name, target, check)?))
+    }
 }
 
 fn destination(o: &Ontology, name: &str, target: &str, check: bool) -> Result<Option<String>> {
@@ -157,7 +192,11 @@ async fn write_file(
     df: DataFrame,
     signature: Option<&str>,
 ) -> Result<tempfile::NamedTempFile> {
-    let mut tmp = tempfile::NamedTempFile::new_in(Path::new(target).parent().unwrap())?;
+    let mut tmp = if target.contains("://") {
+        tempfile::NamedTempFile::new()?
+    } else {
+        tempfile::NamedTempFile::new_in(Path::new(target).parent().unwrap())?
+    };
     let mut stream = df.execute_stream().await?;
     let mut writer = ArrowWriter::try_new(tmp.as_file_mut(), stream.schema(), None)?;
     writer.append_key_value_metadata(KeyValue::new("onto.object".into(), name.to_owned()));
@@ -193,15 +232,16 @@ pub async fn run(o: &Ontology, args: &[&str]) -> Result<()> {
     for &name in &names {
         let ob = &o.objects[name];
         if let Some(target) = &ob.target {
-            let saved = destination(o, name, target, check)?;
+            let (sink, saved) = prepare(o, name, target, check).await?;
             let deps = order(o, &ctx, name)?;
             let before = signature(o, &store, &deps).await?;
-            targets.insert(name, (deps, before, saved));
+            targets.insert(name, (deps, before, saved, sink));
         }
         if ob.source.is_some() {
             inputs.push(name.to_string());
         }
     }
+    let mut staged = vec![];
     let mut stale = BTreeSet::new();
     for (name, df) in
         build_selected(o, Some(&store), &mut BTreeMap::new(), Some(&inputs), false).await?
@@ -213,12 +253,16 @@ pub async fn run(o: &Ontology, args: &[&str]) -> Result<()> {
         let Some(sql) = &ob.sql else { continue };
         let df = project_derived(name, ob, ctx.sql_with_options(sql, read_only()).await?)?;
         if let Some(target) = &ob.target {
-            let (deps, before, saved) = targets.remove(name).unwrap();
+            let (deps, before, saved, sink) = targets.remove(name).unwrap();
             let deterministic = temporal::deterministic(df.logical_plan()).is_ok();
             let reusable =
                 deterministic && before.is_some() && !deps.iter().any(|d| stale.contains(d));
             if !full && reusable && saved == before {
                 println!("{name}: fresh {target}");
+                if !matches!(sink, Sink::File) {
+                    ctx.register_table(name.to_lowercase(), df.into_view())?;
+                    continue;
+                }
             } else {
                 stale.insert(name);
                 if check {
@@ -237,7 +281,25 @@ pub async fn run(o: &Ontology, args: &[&str]) -> Result<()> {
                 {
                     return Err(format!("{name}: inputs changed during build").into());
                 }
-                tmp.persist(target)?;
+                match sink {
+                    Sink::File => {
+                        tmp.persist(target)?;
+                    }
+                    Sink::S3(upload) => {
+                        upload.publish(name, tmp.path(), stamp).await?;
+                        if name != root {
+                            ctx.register_parquet(
+                                name.to_lowercase(),
+                                tmp.path().to_str().ok_or("invalid staging path")?,
+                                ParquetReadOptions::default().file_extension(""),
+                            )
+                            .await?;
+                            staged.push(tmp);
+                        }
+                        println!("{name}: built {target}");
+                        continue;
+                    }
+                }
                 println!("{name}: built {target}");
             }
             ctx.register_parquet(name.to_lowercase(), target, ParquetReadOptions::default())
