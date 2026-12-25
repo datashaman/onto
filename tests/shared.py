@@ -423,6 +423,45 @@ def telemetry():
     assert "onto_requests_in_flight 0" in text
 
 
+def source_acl():
+    sql("ALTER TABLE orders ADD COLUMN readers text")
+    policy = approval_policy().replace("dataset: review", "dataset: acl").replace(
+        "source: postgres://crm/public/orders", "source: postgres://crm/public/orders\n    source_acl: readers"
+    )
+    for key in ("id", "tenant_id", "owner_id", "missing", "null"):
+        reload_policy(policy.replace("source_acl: readers", "source_acl: " + key), False)
+    reload_policy(policy)
+    alice = request("alice")
+    for value in ("NULL", "'[]'", """'["alice",1]'""", """'["Alice","malice"]'"""):
+        sql("UPDATE orders SET readers=" + value)
+        call("alice", alice, "get", "denied", object="Order", key="42")
+    sql("""UPDATE orders SET readers='["alice","eve","priya"]'""")
+    assert json.loads(call("alice", alice, "get", object="Nested", key="7"))["total"] == 100
+    assert read("eve", request("eve"))[0]["amount"] == 100
+    call("alice", alice, "query", "denied", sql='SELECT readers FROM "order"')
+    version = read("alice", alice)[1]
+    aid = send("alice", alice, intent(version, 70000))[0]["approval_id"]
+    review("sam", "approve", aid, 404)
+    sql("""UPDATE orders SET readers='["alice","priya"]'""")
+    assert review("priya", "approve", aid)["status"] == "stale"
+    sql("""UPDATE orders SET readers='["eve"]'""")
+    call("alice", alice, "get", "denied", object="Nested", key="7")
+    send("alice", alice, intent(version), "act_CorrectAmount", "denied")
+    reload_policy(policy.replace("  sales:", "  sales:\n    filters: {Order: {owner_id: subject}}"))
+    call("eve", request("eve"), "get", "denied", object="Order", key="42")
+    sql("ALTER TABLE orders DROP COLUMN readers")
+
+    Path("scoped.json").write_text("".join(
+        json.dumps(dict(tenant_id="north", id=i, name=name, email="x", readers=acl)) + "\n"
+        for i, (name, acl) in enumerate([("Ana", '["alice","eve"]'), ("Other", '["eve"]'),
+                                        ("Invalid", "alice"), ("Mixed", '["alice",42]')])
+    ))
+    reload_policy(yaml.replace("customers.csv", "scoped.json\n    source_acl: readers"))
+    rows = call("alice", request("alice"), "query", sql="SELECT name FROM customer")
+    assert "Ana" in rows and all(name not in rows for name in ("Other", "Invalid", "Mixed")), rows
+    reload_policy(yaml)
+
+
 def exercise():
     c = http.client.HTTPConnection("127.0.0.1", listen, timeout=5)
     c.request("GET", "/.well-known/oauth-protected-resource/mcp")
@@ -1764,6 +1803,8 @@ if __name__ == "__main__":
                 probe("/readyz", 503)
             reload_policy(yaml)
             assert "PASS readyz" in doctor(0, listen)
+            if not upgrade:
+                source_acl()
             exercise()
             if not upgrade:
                 def monitor(name, command, expected):

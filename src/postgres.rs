@@ -231,7 +231,13 @@ pub async fn table(path: &str, ob: &Object, schema_only: bool, predicates: &[(&s
         if !text || !data.fields.contains_key(*key) {
             return Err("scope requires readable text columns".into());
         }
-        conditions.push(format!(r#""{key}"::text COLLATE "C" = ${}"#, i + 1));
+        if ob.source_acl.as_deref() == Some(*key) {
+            conditions.push(format!(r#"(SELECT bool_and(jsonb_typeof(member) = 'string')
+                AND bool_or((member #>> '{{}}') COLLATE "C" = ${}::text)
+                FROM jsonb_array_elements("{key}"::jsonb) AS acl(member))"#, i + 1));
+        } else {
+            conditions.push(format!(r#""{key}"::text COLLATE "C" = ${}"#, i + 1));
+        }
         binds.push(value.to_string());
     }
     let coverage = match (&ob.materialize, fresh) {

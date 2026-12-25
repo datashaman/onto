@@ -94,6 +94,9 @@ pub async fn validate_source(o: &Ontology, name: &str, ob: &Object) -> Result<Da
     let mut columns = Vec::new();
     if o.security.is_some() {
         columns.push((ob.tenant_key.as_deref().ok_or("missing tenant key")?, ""));
+        if let Some(key) = &ob.source_acl {
+            columns.push((key, ""));
+        }
     }
     for purpose in o.purposes.values() {
         if let Some(filters) = purpose.filters.get(name) {

@@ -178,6 +178,7 @@ impl Scope {
         let mut private = vec![];
         if bind {
             private.push(ob.tenant_key.clone().ok_or("missing scope")?);
+            private.extend(ob.source_acl.iter().cloned());
             for p in o.purposes.values() {
                 if let Some(filters) = p.filters.get(name) {
                     private.extend(filters.keys().cloned());
