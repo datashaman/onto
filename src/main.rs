@@ -1811,7 +1811,8 @@ mod tests {
     async fn edit_log_is_append_only() {
         let (_, Store::Postgres(pool)) = setup().await else { unreachable!() };
         assert!(sqlx::query("TRUNCATE edits").execute(&pool).await.is_err());
-        for sql in ["UPDATE edits SET reason = 'rewritten'", "DELETE FROM edits", "TRUNCATE edits, onto_versions, onto_decisions",
+        for sql in ["UPDATE edits SET reason = 'rewritten'", "DELETE FROM edits", "TRUNCATE edits, onto_versions, onto_decisions, onto_batch_edits",
+                    "UPDATE onto_batch_edits SET batch_id = 'rewritten'", "DELETE FROM onto_batch_edits", "TRUNCATE onto_batch_edits",
                     "UPDATE onto_versions SET covered = true", "DELETE FROM onto_versions", "TRUNCATE onto_versions, onto_decisions",
                     "UPDATE onto_decisions SET field = 'rewritten'", "DELETE FROM onto_decisions", "TRUNCATE onto_decisions"] {
             let err = sqlx::query(sql).execute(&pool).await.err().unwrap().to_string();
