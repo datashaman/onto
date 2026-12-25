@@ -168,7 +168,9 @@ def help_checks(binary):
     assert help_text("--version") == f"onto {version}\n"
     overview = help_text()
     assert overview == help_text("-h") == help_text("--help")
-    commands = set(re.findall(r"^onto (\w+)", (ROOT / "docs/reference.md").read_text().split("```")[1], re.M))
+    reference = (ROOT / "docs/reference.md").read_text().split("## CLI reference\n", 1)[1].split("\n## ", 1)[0]
+    commands = set(re.findall(r"^#### onto (\w+)$", reference, re.M))
+    assert commands == set(re.findall(r"^- `onto (\w+)", reference, re.M))
     assert commands == set(re.findall(r"^  (\w+) +", overview, re.M))
     for command in commands:
         body = help_text(command, "-h")

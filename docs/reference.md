@@ -33,67 +33,227 @@ Run `onto` for commands grouped by task. Use `onto --help` or
 does not open data sources. Later argument values such as the key in
 `onto get local Customer --help` are treated as data.
 
-```
-onto auth login google                                # browser login for read-only Sheets
-onto auth status google                               # local readiness only, zero when ready
-onto auth logout google                               # remove the local grant
-onto demo [--interactive [--output <file>]]
-onto doctor [--connect|--preflight]
-onto refresh <object> --tenant <tenant> --month YYYY-MM [--full]
-onto status --promote OBJECT --observation ID [--json] # approve reviewed quality measurements
-onto status [--refresh] [--json] [--check]             # saved or live local source checks
-onto reconcile PURPOSE VIEW [--json] [--check]          # inspect identity candidates
-onto reconcile PURPOSE VIEW --review                   # interactive decision
-onto reconcile PURPOSE VIEW --history ID [--json]
-onto reconcile PURPOSE VIEW --history-pair ANCHOR SOURCE MEMBER [--json]
-onto discover --links [purpose]                         # scan current local data for relationships
-onto drift [--from FILE] [--json] [--check]             # local source schema and impact
-onto drift --baseline FILE                             # new private schema file
-onto drift --from FILE --review                        # connected rename review in Author
-onto author                                            # offline local editor and YAML export
-onto author --assist [--new]                           # optional conversational editor
-onto diff <revision> [--json] [--check]
-onto diff --from <file> [--json] [--check]
-onto inspect <dataset> <tenant> --output <file>
-onto init                                              # read-only synthetic starter
-onto init --playground                                 # synthetic starter with price corrections
-onto init '<Google Sheets URL>'                        # terminal only
-onto init --guided <directory>                         # select files, keys and grants in a terminal
-onto init --guided <./FILE.xlsx|sheets://alias|database> [--schema NAME]
-onto init <directory> [Object=key ...]
-onto init --draft NAME SOURCE [scripted discovery options]
-onto init <./FILE.xlsx|sheets://alias> [--sheet NAME ...] [Object=key ...]
-onto init https://host/path --alias NAME [--auth bearer|api_key|none] [--items FIELD] [--object NAME]
-    [--cursor PARAM FIELD | --offset PARAM LIMIT SIZE | --next FIELD PARAM] [Object=key]
-onto init sqlite://./FILE [--table NAME ...]
-onto init <postgres|mysql|mariadb>://alias --schema NAME [--table NAME ...]
-onto explain <purpose> <Object.field>
-onto compare <left-purpose> <right-purpose> [--json]   # offline local access comparison
-onto test
-onto metrics PURPOSE  # offline JSON catalog of visible measures and grain
-onto test metrics   # local, reads live data using onto.metrics.yaml
-onto snapshot create                                   # print a new baseline version
-onto snapshot list                                     # published snapshots as JSON lines
-onto conflicts <purpose> [<Object> <key>]              # inspect visible source differences
-onto changes <purpose> <Object> <key> --from <version> --to <version> [--impact]
-onto events [--after <cursor>] [--follow]              # private operator feed
-onto history <Object> <key>
-onto projection <check|rebuild>                        # local current edits
-onto audit                                             # local identifier reads as JSON
-onto policies                                          # print the generated Cedar policies
-onto query <purpose> <sql> [justification] [--format table|csv|ndjson] [--at <version>]
-onto get <purpose> <Object> <key> [justification] [--at <version>]
-onto act <purpose> <Action> <key> <params-json> <reason>
-onto mcp <purpose>                                     # MCP server over stdio
-onto serve --local [purpose]                            # local HTTP MCP and explorer
-onto serve                                             # shared HTTP MCP
-onto approvals <list|unsettled>
-onto approvals <show|approve|reject|reconcile|cancel> <approval-id>
-onto history <dataset> <tenant> <Object> <key>         # shared operator history
-onto projection check --all-tenants                    # configured shared dataset
-onto projection <check|rebuild> <dataset> <tenant>     # shared current edits
-onto audit <dataset> <tenant> <request-id-or-receipt-or-approval-id>  # shared operator decisions
-```
+[Get started](#get-started) · [Check access](#check-access) ·
+[Read and change records](#read-and-change-records) · [Check sources](#check-sources) ·
+[Connect and operate](#connect-and-operate)
+
+### Get started
+
+#### onto demo
+
+Try a temporary project without changing your files.
+
+- `onto demo [--interactive [--output <file>]]`
+
+#### onto init
+
+Create a local project or discover data.
+
+- `onto init` — read-only synthetic starter
+- `onto init --playground` — synthetic starter with price corrections
+- `onto init '<Google Sheets URL>'` — terminal only
+- `onto init --guided <directory>` — select files, keys and grants in a terminal
+- `onto init --guided <./FILE.xlsx|sheets://alias|database> [--schema NAME]`
+- `onto init <directory> [Object=key ...]`
+- `onto init --draft NAME SOURCE [scripted discovery options]`
+- `onto init <./FILE.xlsx|sheets://alias> [--sheet NAME ...] [Object=key ...]`
+- `onto init https://host/path --alias NAME [--auth bearer|api_key|none] [--items FIELD] [--object NAME] [--cursor PARAM FIELD | --offset PARAM LIMIT SIZE | --next FIELD PARAM] [Object=key]`
+- `onto init sqlite://./FILE [--table NAME ...]`
+- `onto init <postgres|mysql|mariadb>://alias --schema NAME [--table NAME ...]`
+
+#### onto auth
+
+Manage Google Sheets sign-in.
+
+- `onto auth login google` — browser login for read-only Sheets
+- `onto auth status google` — local readiness only, zero when ready
+- `onto auth logout google` — remove the local grant
+
+#### onto author
+
+Open the local editor and export a draft.
+
+- `onto author` — offline local editor and YAML export
+- `onto author --assist [--new]` — optional conversational editor
+
+#### onto doctor
+
+Check configuration offline, probe connections or preflight a shared candidate.
+
+- `onto doctor [--connect|--preflight]`
+
+### Check access
+
+#### onto test
+
+Run offline policy tests or local metric checks against live data.
+
+- `onto test`
+- `onto test metrics` — local, reads live data using `onto.metrics.yaml`
+
+#### onto metrics
+
+List the measures and grain visible to a purpose as JSON. This runs offline.
+
+- `onto metrics PURPOSE`
+
+#### onto explain
+
+Explain a field grant or denial.
+
+- `onto explain <purpose> <Object.field>`
+
+#### onto policies
+
+Print generated Cedar policies.
+
+- `onto policies` — print the generated Cedar policies
+
+#### onto compare
+
+Compare two purposes offline.
+
+- `onto compare <left-purpose> <right-purpose> [--json]` — offline local access comparison
+
+#### onto diff
+
+Review policy changes against a revision or file.
+
+- `onto diff <revision> [--json] [--check]`
+- `onto diff --from <file> [--json] [--check]`
+
+### Read and change records
+
+#### onto get
+
+Read one record by key.
+
+- `onto get <purpose> <Object> <key> [justification] [--at <version>]`
+
+#### onto query
+
+Run read-only SQL. See [query output](#query-output) for CSV and NDJSON exports.
+
+- `onto query <purpose> <sql> [justification] [--format table|csv|ndjson] [--at <version>]`
+
+#### onto act
+
+Record a validated correction without changing the source.
+
+- `onto act <purpose> <Action> <key> <params-json> <reason>`
+
+#### onto history
+
+Inspect local or tenant-scoped edit history.
+
+- `onto history <Object> <key>`
+- `onto history <dataset> <tenant> <Object> <key>` — shared operator history
+
+#### onto snapshot
+
+Capture data or list recorded versions.
+
+- `onto snapshot create` — print a new baseline version
+- `onto snapshot list` — published snapshots as JSON lines
+
+#### onto changes
+
+Compare one record across versions.
+
+- `onto changes <purpose> <Object> <key> --from <version> --to <version> [--impact]`
+
+#### onto events
+
+Read the private operator event feed.
+
+- `onto events [--after <cursor>] [--follow]`
+
+### Check sources
+
+#### onto refresh
+
+Publish one tenant-month of a PostgreSQL aggregate.
+
+- `onto refresh <object> --tenant <tenant> --month YYYY-MM [--full]`
+
+#### onto status
+
+Show saved checks, refresh or approve a quality baseline.
+
+- `onto status --promote OBJECT --observation ID [--json]` — approve reviewed quality measurements
+- `onto status [--refresh] [--json] [--check]` — saved or live local source checks
+
+#### onto discover
+
+Suggest relationships by scanning current local data.
+
+- `onto discover --links [purpose]`
+
+#### onto drift
+
+Check schema changes or save a baseline.
+
+- `onto drift [--from FILE] [--json] [--check]` — local source schema and impact
+- `onto drift --baseline FILE` — new private schema file
+- `onto drift --from FILE --review` — connected rename review in Author
+
+#### onto conflicts
+
+Review upstream changes under local corrections.
+
+- `onto conflicts <purpose> [<Object> <key>]`
+
+#### onto reconcile
+
+Match identities across sources and review decisions.
+
+- `onto reconcile PURPOSE VIEW [--json] [--check]` — inspect identity candidates
+- `onto reconcile PURPOSE VIEW --review` — interactive decision
+- `onto reconcile PURPOSE VIEW --history ID [--json]`
+- `onto reconcile PURPOSE VIEW --history-pair ANCHOR SOURCE MEMBER [--json]`
+
+### Connect and operate
+
+#### onto serve
+
+Start shared HTTP or use --local for Explorer and MCP.
+
+- `onto serve --local [purpose]` — local HTTP MCP and explorer
+- `onto serve` — shared HTTP MCP
+
+#### onto mcp
+
+Serve one purpose over stdio.
+
+- `onto mcp <purpose>`
+
+#### onto approvals
+
+Inspect or decide shared action requests.
+
+- `onto approvals <list|unsettled>`
+- `onto approvals <show|approve|reject|reconcile|cancel> <approval-id>`
+
+#### onto projection
+
+Verify or rebuild current corrections from edit history.
+
+- `onto projection <check|rebuild>` — local current edits
+- `onto projection check --all-tenants` — configured shared dataset
+- `onto projection <check|rebuild> <dataset> <tenant>` — shared current edits
+
+#### onto audit
+
+Inspect local identifier reads, or a shared decision or receipt.
+
+- `onto audit` — local identifier reads as JSON
+- `onto audit <dataset> <tenant> <request-id-or-receipt-or-approval-id>` — shared operator decisions
+
+#### onto inspect
+
+Export a tenant inspection to a file.
+
+- `onto inspect <dataset> <tenant> --output <file>`
 
 ### Query output
 

@@ -43,4 +43,7 @@ subprocess.run(["mkdocs", "build"], check=True)
 
 
 for link in re.findall(r'href="(docs/[^"]*)"', (pages / "index.html").read_text()):
-    assert (pages / link / "index.html").is_file(), f"Missing documentation page: {link}"
+    route, _, anchor = link.partition("#")
+    page = pages / route / "index.html"
+    assert page.is_file(), f"Missing documentation page: {link}"
+    assert not anchor or f'id="{anchor}"' in page.read_text(), f"Missing section: {link}"
