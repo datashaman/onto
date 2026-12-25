@@ -424,6 +424,11 @@ def telemetry():
 
 
 def source_acl():
+    def scan(code, expected):
+        p = subprocess.run([BIN, "doctor", "--data"], env=env, text=True, capture_output=True, timeout=15)
+        assert p.returncode == code and expected in p.stdout, p
+        assert all(v not in p.stdout + p.stderr for v in ("alice", "private-reader", "secret17")), p
+
     sql("ALTER TABLE orders ADD COLUMN readers text")
     policy = approval_policy().replace("dataset: review", "dataset: acl").replace(
         "source: postgres://crm/public/orders", "source: postgres://crm/public/orders\n    source_acl: readers"
@@ -431,6 +436,10 @@ def source_acl():
     for key in ("id", "tenant_id", "owner_id", "missing", "null"):
         reload_policy(policy.replace("source_acl: readers", "source_acl: " + key), False)
     reload_policy(policy)
+    scan(0, "PASS Order source_acl")
+    sql("""UPDATE orders SET readers=CASE WHEN id=99 THEN 'private-reader' ELSE '["alice",1]' END""")
+    scan(1, "FAIL Order source_acl invalid_rows=3")
+    probe("/readyz", 200)
     alice = request("alice")
     for value in ("NULL", "'[]'", """'["alice",1]'""", """'["Alice","malice"]'"""):
         sql("UPDATE orders SET readers=" + value)
@@ -457,8 +466,11 @@ def source_acl():
                                         ("Invalid", "alice"), ("Mixed", '["alice",42]')])
     ))
     reload_policy(yaml.replace("customers.csv", "scoped.json\n    source_acl: readers"))
+    scan(1, "FAIL Customer source_acl invalid_rows=2")
     rows = call("alice", request("alice"), "query", sql="SELECT name FROM customer")
     assert "Ana" in rows and all(name not in rows for name in ("Other", "Invalid", "Mixed")), rows
+    Path("scoped.json").unlink()
+    scan(1, "FAIL Customer source_acl scan unavailable")
     reload_policy(yaml)
 
 

@@ -65,6 +65,23 @@ pub(crate) async fn read_only(conn: &mut PgConnection) -> Result<sqlx::Transacti
     Ok(tx)
 }
 
+// Trusted operator scan. The identifiers have passed source and private-column validation.
+pub async fn invalid_acls(path: &str, key: &str) -> Result<usize> {
+    let (alias, schema, table) = source(path)?;
+    let mut conn = connection(alias, true).await?;
+    let mut tx = read_only(&mut conn).await?;
+    let sql = format!(r#"SELECT "{key}" FROM "{schema}"."{table}" WHERE "{key}" IS NOT NULL"#);
+    let mut rows = sqlx::query_scalar::<_, String>(AssertSqlSafe(sql)).fetch(&mut *tx);
+    let mut invalid = 0;
+    while let Some(text) = rows.try_next().await? {
+        // PostgreSQL jsonb rejects escaped NUL even inside a JSON string.
+        if security::readers(&text).is_none_or(|ids| ids.iter().any(|id| id.contains('\0'))) {
+            invalid += 1;
+        }
+    }
+    Ok(invalid)
+}
+
 fn column_type(ty: &str) -> DataType {
     match ty {
         "smallint" => DataType::Int16,

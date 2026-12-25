@@ -78,9 +78,9 @@ Open the local editor and export a draft.
 
 #### onto doctor
 
-Check configuration offline, probe connections or preflight a shared candidate.
+Check configuration, probe connections, preflight a shared candidate or scan source ACLs.
 
-- `onto doctor [--connect|--preflight]`
+- `onto doctor [--connect|--preflight|--data]`
 
 ### Check access
 

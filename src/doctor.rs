@@ -83,12 +83,34 @@ async fn probe(addr: std::net::SocketAddr, path: &str) -> Result<&'static str> {
     })
 }
 
+async fn invalid_acls(o: &Ontology, name: &str, ob: &Object, key: &str) -> Result<usize> {
+    let path = ob.source.as_deref().ok_or("missing source")?;
+    if Connector::of(path) == Connector::Postgres {
+        // Check the shared reader privileges and exact column type before reading values.
+        serve::validate_source(o, name, ob).await?;
+        return postgres::invalid_acls(path, key).await;
+    }
+    let ctx = new_ctx();
+    register_source(&ctx, "src", path, ob.json()).await?;
+    let df = ctx.table("src").await?;
+    if !df.schema().field_with_unqualified_name(key)?.data_type().is_string() {
+        return Err("expected text ACL".into());
+    }
+    let mut stream = df.select([cast(col(Column::from_name(key)), DataType::Utf8)])?.execute_stream().await?;
+    let mut invalid = 0;
+    while let Some(batch) = stream.try_next().await? {
+        invalid += batch.column(0).as_string::<i32>().iter().flatten()
+            .filter(|s| security::readers(s).is_none()).count();
+    }
+    Ok(invalid)
+}
+
 pub async fn run(args: &[&str]) -> Result<bool> {
     let preflight = args == ["--preflight"];
     let connect = match args {
         [] => false,
-        ["--connect" | "--preflight"] => true,
-        _ => return Err("usage: onto doctor [--connect|--preflight]".into()),
+        ["--connect" | "--preflight" | "--data"] => true,
+        _ => return Err("usage: onto doctor [--connect|--preflight|--data]".into()),
     };
     let dir = env::var_os("ONTO_DIR").unwrap_or_else(|| ".".into());
     let dir = Path::new(&dir);
@@ -99,6 +121,29 @@ pub async fn run(args: &[&str]) -> Result<bool> {
         println!("FAIL ontology.yaml. Check ONTO_DIR, YAML and policy references.\nSKIP dependent checks");
         return Ok(true);
     };
+    if args == ["--data"] {
+        if o.security.is_none() { return Err("--data requires a shared project".into()); }
+        std::env::set_current_dir(dir)?;
+        let mut checked = false;
+        let mut failed = false;
+        for (name, ob) in &o.objects {
+            let Some(key) = &ob.source_acl else { continue };
+            checked = true;
+            match invalid_acls(&o, name, ob, key).await {
+                Ok(0) => println!("PASS {name} source_acl"),
+                Ok(n) => {
+                    println!("FAIL {name} source_acl invalid_rows={n}");
+                    failed = true;
+                }
+                Err(_) => {
+                    println!("FAIL {name} source_acl scan unavailable");
+                    failed = true;
+                }
+            }
+        }
+        if !checked { println!("SKIP no source_acl columns configured"); }
+        return Ok(failed);
+    }
     if preflight && o.security.is_none() {
         return Err("--preflight requires a shared project".into());
     }

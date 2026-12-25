@@ -100,6 +100,35 @@ For a file snapshot, publish updated rows and permissions together. Check a
 known allowed and denied subject after publishing. `onto diff` compares the
 column configuration only. It cannot detect changes to the list in a row.
 
+## Check reader lists before serving an export
+
+Run `onto doctor --data` against a trusted shared project after each export.
+It reads the configured `source_acl` columns across tenants with source
+credentials, including file and S3 sources. It does not need an OAuth token
+or access to the edit store. Allow time for a full scan. PostgreSQL sends
+the private reader lists to the operator process over the source connection.
+
+```text
+PASS Customer source_acl
+FAIL Order source_acl invalid_rows=3
+```
+
+The command exits 1 for malformed lists or an unavailable scan. It prints
+object names and counts without reader IDs. NULL and empty lists deny
+everyone and pass validation. A project without ACL columns reports SKIP.
+A pass checks list format only. Test real access separately and keep exports
+current.
+
+Monitor this separately from `/readyz`, which can remain green when a bad
+list breaks an aggregate. For a scheduled check using the
+[deployment kit](../deploy/README.md), run the following on a trusted host
+with the project and source credentials configured. Set the timeout to suit
+the export size.
+
+```sh
+deploy/monitor.sh "$OUT" source_acls timeout 600 onto doctor --data
+```
+
 ## Correct a record over HTTP MCP
 
 Call `get` for the base object and key. Keep the returned text and
