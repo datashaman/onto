@@ -437,6 +437,8 @@ def source_acl():
         reload_policy(policy.replace("source_acl: readers", "source_acl: " + key), False)
     reload_policy(policy)
     scan(0, "PASS Order source_acl")
+    explanation = subprocess.check_output([BIN, "explain", "sales", "Nested.total"], env=env, text=True)
+    assert "Order row controls: tenant, source ACL" in explanation and "readers" not in explanation
     sql("""UPDATE orders SET readers=CASE WHEN id=99 THEN 'private-reader' ELSE '["alice",1]' END""")
     scan(1, "FAIL Order source_acl invalid_rows=3")
     probe("/readyz", 200)

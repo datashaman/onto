@@ -165,16 +165,22 @@ pub struct Scope {
     pub filters: BTreeMap<String, BTreeMap<String, String>>,
 }
 
-impl Scope {
-    pub fn predicates<'a>(&'a self, name: &str, ob: &'a Object) -> Result<Vec<(&'a str, &'a str)>> {
-        let mut pairs = vec![(ob.tenant_key.as_deref().ok_or("unscoped source")?, self.identity.tenant.as_str())];
+impl Assignment {
+    pub fn predicates<'a>(&'a self, ob: &'a Object, filters: Option<&'a BTreeMap<String, String>>) -> Result<Vec<(&'a str, &'a str)>> {
+        let mut pairs = vec![(ob.tenant_key.as_deref().ok_or("unscoped source")?, self.tenant.as_str())];
         if let Some(key) = &ob.source_acl {
-            pairs.push((key, &self.identity.subject));
+            pairs.push((key, &self.subject));
         }
-        if let Some(extra) = self.filters.get(name) {
-            pairs.extend(extra.keys().map(|k| (k.as_str(), self.identity.subject.as_str())));
+        if let Some(extra) = filters {
+            pairs.extend(extra.keys().map(|k| (k.as_str(), self.subject.as_str())));
         }
         Ok(pairs)
+    }
+}
+
+impl Scope {
+    pub fn predicates<'a>(&'a self, name: &str, ob: &'a Object) -> Result<Vec<(&'a str, &'a str)>> {
+        self.identity.predicates(ob, self.filters.get(name))
     }
 
     pub async fn latest(&self, name: &str) -> Result<Edits> {
