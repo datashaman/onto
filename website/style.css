@@ -1,20 +1,10 @@
-:root {
-  --ink: #102930;
-  --body: #425a61;
-  --green: #007865;
-  --line: #d4e4df;
-  --ice: #eff8f5;
-}
 * {
   box-sizing: border-box;
 }
 body {
   margin: 0;
   color: var(--ink);
-  font:
-    16px/1.5 'Helvetica Neue',
-    Arial,
-    sans-serif;
+  font: 16px/1.5 var(--font);
   -webkit-font-smoothing: antialiased;
 }
 .wrap {
@@ -35,7 +25,6 @@ input:focus-visible + span {
 }
 .bar,
 nav,
-.brand,
 .repo,
 .actions,
 .button,
@@ -53,13 +42,6 @@ header {
   height: 84px;
   font-size: 15px;
   font-weight: 500;
-}
-.brand {
-  gap: 10px;
-  font-size: 31px;
-  font-weight: 700;
-  letter-spacing: -1.6px;
-  margin-right: auto;
 }
 nav {
   gap: 34px;

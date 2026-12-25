@@ -12,7 +12,8 @@ for directory in (manual, pages):
         shutil.rmtree(directory)
 shutil.copytree("website", pages)
 manual.mkdir(parents=True)
-shutil.copy("website/mark.svg", manual)
+for asset in ("website/mark.svg", "website/brand.css", "docs-theme/docs.css"):
+    shutil.copy(asset, manual)
 
 sources = [Path("README.md"), Path("deploy/README.md"), Path("examples/README.md"),
            *Path("examples").glob("*/README.md"), *Path("docs").rglob("*.md")]
@@ -35,7 +36,7 @@ for src, dest in routes.items():
     output.parent.mkdir(parents=True, exist_ok=True)
     content = re.sub(r"\]\(([^:#)\s]+)(#[^)]*)?\)", rewrite, src.read_text())
     if src == Path("README.md"):
-        content = content.replace("# Onto\n", "# Get started\n", 1)
+        content = content.replace("# Onto\n\n[Onto website](https://datashaman.github.io/onto/)", "# Get started", 1)
     output.write_text(content)
 
 subprocess.run(["mkdocs", "build"], check=True)

@@ -1,0 +1,18 @@
+:root {
+  --font: 'Helvetica Neue', Arial, sans-serif;
+  --ink: #102930;
+  --body: #425a61;
+  --green: #007865;
+  --line: #d4e4df;
+  --ice: #eff8f5;
+}
+.brand {
+  display: flex;
+  align-items: center;
+  color: var(--ink);
+  gap: 10px;
+  font-size: 31px;
+  font-weight: 700;
+  letter-spacing: -1.6px;
+  margin-right: auto;
+}

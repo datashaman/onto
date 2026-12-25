@@ -6,6 +6,7 @@ on:
       - website/**
       - README.md
       - docs/**
+      - docs-theme/**
       - examples/**/README.md
       - deploy/README.md
       - mkdocs.yml

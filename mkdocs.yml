@@ -5,6 +5,7 @@ site_dir: target/pages/docs
 strict: true
 theme:
   name: material
+  custom_dir: docs-theme
   logo: mark.svg
   favicon: mark.svg
   palette:
@@ -13,8 +14,14 @@ theme:
   font: false
   features:
     - navigation.top
+    - navigation.expand
     - content.code.copy
     - search.highlight
+extra_css:
+  - brand.css
+  - docs.css
+extra:
+  generator: false
 markdown_extensions:
   - toc:
       permalink: true

@@ -1,0 +1,18 @@
+<header class="md-header" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Main">
+    <label class="md-header__button md-icon" for="__drawer" aria-label="Open navigation">
+      {% include ".icons/material/menu.svg" %}
+    </label>
+    <a class="brand" href="{{ base_url }}/../">
+      <img src="{{ 'mark.svg' | url }}" width="33" height="37" alt="">Onto
+    </a>
+    <a class="docs-home" href="{{ nav.homepage.url | url }}">Docs</a>
+    <label class="md-header__button md-icon" for="__search" aria-label="Search">
+      {% include ".icons/material/magnify.svg" %}
+    </label>
+    {% include "partials/search.html" %}
+    <a class="github" href="https://github.com/datashaman/onto">
+      {% include ".icons/fontawesome/brands/github.svg" %}GitHub
+    </a>
+  </nav>
+</header>
