@@ -222,7 +222,7 @@ with `_` or `.` skipped (`_SUCCESS`, `.crc`, `_temporary/`), and `key=value` fol
 columns. Filters on those columns skip the other folders. JSON parts can mix plain, `.gz` and `.zst`.
 
 Use filesystem paths for local files. Unknown URL schemes fail validation.
-Parquet and JSON sources can use an `s3://bucket/...` path without embedded credentials. Credentials come from the standard `AWS_*`
+Parquet and JSON sources can use an `s3://bucket/...` path without embedded credentials, query strings or fragments. Use object paths in place of presigned URLs. Credentials come from the standard `AWS_*`
 environment variables (`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`,
 `AWS_REGION`, and `AWS_ENDPOINT` / `AWS_ALLOW_HTTP` for S3-compatible stores). Profiles and SSO in
 `~/.aws/config` are not read; export them first with

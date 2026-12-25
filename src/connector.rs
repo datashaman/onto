@@ -71,9 +71,17 @@ impl Connector {
                 if connector == Self::File && src.contains("://") && !src.starts_with("file://") {
                     return Err(format!("{name}: unsupported source scheme").into());
                 }
+                if src.contains("://")
+                    && (src.contains(['?', '#']) || src.chars().any(char::is_control))
+                {
+                    return Err(format!("{name}: source URLs cannot contain queries, fragments or control characters").into());
+                }
                 if let Some(path) = src.strip_prefix("s3://")
                     && !path.split_once('/').is_some_and(|(bucket, _)| {
-                        !bucket.is_empty() && !bucket.contains(['@', ':', '?', '#'])
+                        !bucket.is_empty()
+                            && bucket
+                                .bytes()
+                                .all(|b| b.is_ascii_alphanumeric() || b".-_".contains(&b))
                     })
                 {
                     return Err(
@@ -86,6 +94,9 @@ impl Connector {
                     || base.ends_with(".json")
                     || src.ends_with('/'))
                 {
+                    if src.contains("://") {
+                        return Err(format!("{name}: unsupported source URL format").into());
+                    }
                     return Err(format!("{name}: source {src:?} must be a .csv, .parquet, .json, .json.gz or .json.zst file, or a folder ending in /").into());
                 }
             }
@@ -149,6 +160,11 @@ fn invalid_locators_fail_offline() {
         "https://sentinel@host/items.json",
         "unknown://sentinel/table/",
         "s3:///items.parquet",
+        "s3://bucket/items.json?X-Amz-Signature=sentinel",
+        "s3://bucket/items.json?token=sentinel.json",
+        "s3://bucket/items#sentinel.parquet",
+        "s3://bad bucket/items.json",
+        "s3://bucket/sentinel.txt",
         "s3://sentinel@bucket/items.json",
         "s3://bucket/items.csv",
         "postgres://sentinel@crm/public/items",
