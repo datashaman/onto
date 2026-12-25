@@ -1738,6 +1738,14 @@ if __name__ == "__main__":
                 all_tenants = [*args, "check", "--all-tenants"]
                 assert monitor("orders_projection", all_tenants, True) > 0
                 assert subprocess.run([*args, "rebuild", "--all-tenants"], env=env, capture_output=True).returncode
+                active = config.read_text()
+                config.write_text(active.replace("sales-prod", "sales-typo"))
+                assert "active policy" in doctor(1, listen)
+                monitor("orders_projection", all_tenants, False)
+                assert "PASS candidate plan" in doctor(0, 0, "--preflight")
+                config.write_text(active + "\n")
+                monitor("projection_north", check, False)
+                config.write_text(active)
                 last = monitor("projection_north", check, True)
                 assert last > 0
                 sql("DELETE FROM onto_current_edits WHERE dataset='sales-prod' AND tenant='north'", "log")

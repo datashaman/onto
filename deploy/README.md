@@ -85,6 +85,11 @@ stale checks. Test by stopping the disposable database and restoring it.
 A failed readiness probe with `onto_ready 1` points to a database or connectivity
 problem. With `onto_ready 0`, inspect drain and reload events.
 
+Shared projection checks and `doctor --connect` require the exact policy bytes
+last activated in the edit store. On a mismatch check the project mount,
+database and reload logs before attempting repair. Use `doctor --preflight`
+to validate a candidate before activation.
+
 For local stores, wrap `onto projection check` without dataset or tenant.
 Integrity checks scan history, so stagger them and adjust timeouts and stale
 thresholds for the store size. A failure may mean the database is unreachable.
