@@ -84,10 +84,56 @@ purposes:""")
     assert read() == "changed"
 
 
+def sqlite_group(binary):
+    config = Path("ontology.yaml")
+    policy = """objects:
+  Orders:
+    sql: SELECT 1 AS id, 10 AS amount
+    key: id
+    properties: {id: {}, amount: {}}
+    materialize: {target: 'sqlite://./group.db#orders', merge: true}
+  Totals:
+    sql: SELECT 1 AS id, sum(amount) AS total FROM Orders
+    key: id
+    properties: {id: {}, total: {}}
+    materialize: {target: 'sqlite://./group.db#totals', replace_partitions: id}
+purposes:
+  dashboard: {reads: [Totals.*]}
+"""
+    def verify(ok=True):
+        p = subprocess.run([binary, "build", "--all", "--verify"], capture_output=True,
+                           env={"PATH": os.environ["PATH"]}, timeout=30)
+        assert (p.returncode == 0) == ok, (p.stdout, p.stderr)
+        return p
+
+    def rows():
+        with sqlite3.connect("group.db") as db:
+            return db.execute("SELECT id, amount, (SELECT total FROM totals) FROM orders ORDER BY id").fetchall()
+
+    config.write_text(policy)
+    verify()
+    assert rows() == [(1, 10, 10)]
+    config.write_text(policy.replace("1 AS id, 10", "2 AS id, 20"))
+    checks = Path("onto.metrics.yaml")
+    checks.write_text("combined: {purpose: dashboard, assert: 'SELECT total = 20 FROM Totals'}")
+    assert b"combined fail" in verify(False).stdout
+    assert rows() == [(1, 10, 10)]
+    checks.write_text("combined: {purpose: dashboard, assert: 'SELECT total = 30 FROM Totals'}")
+    verify()
+    assert rows() == [(1, 10, 30), (2, 20, 30)]
+    checks.unlink()
+    with sqlite3.connect("group.db") as db:
+        db.execute("CREATE INDEX custom ON totals(total)")
+    config.write_text(policy.replace("10 AS amount", "99 AS amount"))
+    assert b"custom indexes" in verify(False).stderr
+    assert rows() == [(1, 10, 30), (2, 20, 30)]
+
+
 if __name__ == "__main__":
     binary = Path(sys.argv[1]).resolve()
     with tempfile.TemporaryDirectory() as tmp:
         os.chdir(tmp)
+        sqlite_group(binary)
         def query(sql):
             with sqlite3.connect("warehouse.db") as db:
                 row = db.execute(sql).fetchone()
