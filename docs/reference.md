@@ -90,6 +90,7 @@ onto serve                                             # shared HTTP MCP
 onto approvals <list|unsettled>
 onto approvals <show|approve|reject|reconcile|cancel> <approval-id>
 onto history <dataset> <tenant> <Object> <key>         # shared operator history
+onto projection check --all-tenants                    # configured shared dataset
 onto projection <check|rebuild> <dataset> <tenant>     # shared current edits
 onto audit <dataset> <tenant> <request-id-or-receipt-or-approval-id>  # shared operator decisions
 ```

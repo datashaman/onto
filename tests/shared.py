@@ -1722,6 +1722,9 @@ if __name__ == "__main__":
                 args = [BIN, "projection"]
                 scope = ["sales-prod", "north"]
                 check = [*args, "check", *scope]
+                all_tenants = [*args, "check", "--all-tenants"]
+                assert monitor("orders_projection", all_tenants, True) > 0
+                assert subprocess.run([*args, "rebuild", "--all-tenants"], env=env, capture_output=True).returncode
                 last = monitor("projection_north", check, True)
                 assert last > 0
                 sql("DELETE FROM onto_current_edits WHERE dataset='sales-prod' AND tenant='north'", "log")
@@ -1732,7 +1735,9 @@ if __name__ == "__main__":
                 subprocess.run([*args, "rebuild", *scope], env=env, check=True)
                 assert monitor("projection_north", check, True) >= last
                 assert sql("SELECT count(*) FROM onto_current_edits WHERE tenant='other'", "log") == "1"
+                monitor("orders_projection", all_tenants, False)
                 sql("DELETE FROM onto_current_edits WHERE tenant='other'", "log")
+                monitor("orders_projection", all_tenants, True)
             reliable_edits()
             approvals()
             sandbox(upgrade)
