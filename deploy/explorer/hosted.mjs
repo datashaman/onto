@@ -70,11 +70,11 @@ async function loadProjects(summary) {
   const {projects}=await projectRequest({operation:'list'});
   savedProjects=projects;
   el('projectList').replaceChildren();
-  for (const {id,name} of projects) {
+  for (const {id,name,shared} of projects) {
     const row=document.createElement('div');
     row.className='bar';
     const open=document.createElement('button'), remove=document.createElement('button');
-    open.textContent=name+' →';
+    open.textContent=(shared?'Shared · ':'Private · ')+name+' →';
     open.onclick=async()=>{
       el('projects').inert=true;
       try {await connect('project:'+id)} finally {el('projects').inert=false}
@@ -90,7 +90,13 @@ async function loadProjects(summary) {
       } catch(error) {projectError(error)}
       finally {el('projects').inert=false}
     };
-    row.append(open,remove);
+    row.append(open);
+    if (!shared) {
+      const edit=document.createElement('button');
+      edit.textContent='Workspaces';
+      edit.onclick=()=>openEditor(id,name).catch(projectError);
+      row.append(edit,remove);
+    }
     el('projectList').append(row);
   }
   projectMessage(summary||(projects.length?'Open a project to explore its data.':'Import a file to explore your own data.'));

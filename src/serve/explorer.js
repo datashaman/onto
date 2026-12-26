@@ -943,8 +943,9 @@ function show(description, tools) {
     "Read-only browser.") + (actions.length ? " Agents can run the actions below directly." : " Agents have read-only access."));
   if (privateProject()) {
     text("purpose",projectName(token.slice(8)));
-    text("endpoint","Private project");
-    text("access","Only you can read these files. Changes to the original files are not synced.");
+    const shared=token.startsWith("project:shared-");
+    text("endpoint",shared?"Shared workspace":"Private project");
+    text("access",shared?"Read-only published view.":"Private owner view. Published workspaces have separate permissions.");
   }
   el("actions").hidden = !actions.length;
   if (actions.length) add("actions", "h2", "Agent actions");
