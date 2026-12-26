@@ -185,6 +185,9 @@ def handle(db, req, issuer, owner, scheduled):
                 stage = "Schema change"
                 if result["ontology"] != ontology:
                     raise Refused("Schema changed. Import a new project and review its permissions.")
+                stage = "Reconciliation"
+                views = db.execute("select policy,spec from spaces where project=?", (key,))
+                workspaces.verify(files, ((policy, json.loads(spec)) for policy, spec in views), worker)
             except Exception as error:
                 failure = error
                 outcome = stage + " failed" if stage != "Schema change" else stage

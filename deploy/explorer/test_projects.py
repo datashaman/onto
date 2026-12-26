@@ -125,6 +125,44 @@ class Projects(unittest.TestCase):
         reply = call("read", "bob", id=item["id"], tool="describe", args={})
         self.assertEqual(json.loads(reply["result"]["content"][0]["text"])["objects"]["Sales"]["metrics"]["total"], metric)
 
+    @patch("users.directory")
+    def test_reconciliation(self, directory):
+        directory.return_value.return_value = [dict(id="bob", enabled=True)]
+        def call(op, who="alice", **kw):
+            return projects.projects("issuer", who, dict(operation=op, **kw))
+        def orders(amount):
+            return create("Orders.csv", f"id,region,amount\n1,east,{amount}\n2,west,20\n".encode())
+        key = projects.projects("issuer", "alice", orders(5))["id"]
+        output = call("create", name="Revenue", transform=dict(input=key, object="Totals", key="id",
+                      sql="SELECT id, region, CAST(amount AS BIGINT) AS amount FROM Orders"))["id"]
+        spec = dict(members=["bob"], purpose="report", column="region", value="east",
+                    reads=["Totals.id","Totals.amount"])
+        sql = "SELECT SUM(amount) AS actual, CAST(5 AS BIGINT) AS expected FROM Totals"
+        def publish(query, **kw):
+            call("publish", id=output, name="Revenue", spec=dict(spec, reconcile=query), **kw)
+        for invalid in [sql.replace("5","25"), "SELECT amount FROM Totals", "SELECT region,region FROM Totals"]:
+            with self.assertRaisesRegex(projects.Refused, "Reconciliation"):
+                publish(invalid)
+        self.assertEqual(call("list","bob")["projects"], [])
+        publish(sql)
+        space, = call("edit", id=output)["workspaces"]
+        with self.assertRaises(projects.Refused):
+            publish(sql.replace("5","6"), workspace=space["id"], version=space["version"])
+        item, = call("list","bob")["projects"]
+        self.assertTrue(item["verified"])
+        self.assertNotIn("reconcile", item)
+        path = projects.ROOT / (projects.workspaces.identity("issuer","alice") + ".sqlite")
+        with projects.closing(projects.sqlite3.connect(path)) as db, db:
+            db.execute("update projects set files=? where id=?", (json.dumps(orders(99)["files"]),key))
+        with self.assertRaisesRegex(projects.Refused,"Reconciliation"):
+            call("refresh", id=output)
+        reply = call("read","bob",id=item["id"],tool="query",args=dict(sql="SELECT amount FROM Totals",format="json"))
+        self.assertEqual(json.loads(reply["result"]["content"][0]["text"]), [dict(amount=5)])
+        self.assertEqual(reply["warning"], "Refresh failed")
+        self.assertEqual(next(p for p in call("list")["projects"] if p["id"]==output)["history"][0]["outcome"], "Reconciliation failed")
+        call("unpublish", id=output, workspace=space["id"], version=space["version"])
+        call("refresh", id=output)
+
     def test_connections(self):
         import sources
         registry = projects.ROOT / "sources.json"

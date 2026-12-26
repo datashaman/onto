@@ -105,6 +105,18 @@ def setup(db):
         version text, unique(project,name))""")
 
 
+def verify(files, views, run):
+    checks = []
+    for policy, spec in views:
+        sql = spec.get("reconcile", "")
+        if not isinstance(sql, str) or len(sql) > 16384:
+            raise Refused("Use a reconciliation query of up to 16384 characters.")
+        if sql:
+            checks.append((policy, spec["purpose"], sql))
+    if checks and run(dict(files=files, checks=checks)).get("verified") is not True:
+        raise Refused("Reconciliation did not complete.")
+
+
 def edit(db, issuer, req, run):
     key = req["id"]
     project = db.execute("select ontology,files from projects where id=?", (key,)).fetchone()
@@ -117,7 +129,8 @@ def edit(db, issuer, req, run):
         return dict(objects=schema(raw), workspaces=spaces)
     with db:
         db.execute("begin immediate")
-        if not db.execute("select 1 from projects where id=? and ontology=?", (key,raw)).fetchone():
+        current = db.execute("select files from projects where id=? and ontology=?", (key,raw)).fetchone()
+        if not current or current[0] != files:
             raise Refused("Project changed. Reopen the editor.")
         space = req.get("workspace")
         previous = {}
@@ -141,8 +154,10 @@ def edit(db, issuer, req, run):
             raise Refused("Workspace definition too large.")
         policy = compile_policy(raw, spec)
         audience = members(issuer, spec["members"], previous)
+        files = json.loads(files)
+        verify(files, [(policy, spec)], run)
         try:
-            result = run(dict(files=json.loads(files), ontology=policy, purpose=spec["purpose"], tool="describe", args={}))
+            result = run(dict(files=files, ontology=policy, purpose=spec["purpose"], tool="describe", args={}))
         except Refused:
             if spec.get("metrics"):
                 raise Refused("Model validation failed. Check metric definitions, unique grain fields and IANA timezones.")
@@ -180,15 +195,17 @@ def shared(root, viewer, req, run):
                     "select s.id,s.name,s.spec,s.audience,p.name,p.id from spaces s join projects p on p.id=s.project"):
                 if viewer not in json.loads(audience).values():
                     continue
-                purpose = json.loads(spec)["purpose"]
+                model = json.loads(spec)
+                purpose = model["purpose"]
                 if listing:
-                    items.append(dict(id="shared-"+i, name=f"{project} / {name} · {purpose}", shared=True, **freshness(db, key)))
+                    items.append(dict(id="shared-"+i, name=f"{project} / {name} · {purpose}", shared=True, verified=bool(model.get("reconcile")), **freshness(db, key)))
                 elif req["id"] == "shared-"+i:
                     row = db.execute("""select p.files,s.policy,s.audience,s.spec from spaces s
                                         join projects p on p.id=s.project where s.id=?""", (i,)).fetchone()
                     if not row or viewer not in json.loads(row[2]).values():
                         raise Refused("Workspace unavailable")
                     info = freshness(db, key)
+                    info["verified"] = bool(json.loads(row[3]).get("reconcile"))
                     return dict(**info, **run(dict(files=json.loads(row[0]), ontology=row[1], purpose=json.loads(row[3])["purpose"],
                                     tool=req["tool"], args=req["args"])))
     if listing:
