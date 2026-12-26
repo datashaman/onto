@@ -3522,6 +3522,7 @@ name = "onto"
 version = "1.26.0"
 dependencies = [
  "async-trait",
+ "aws-lc-rs",
  "base64 0.22.1",
  "cedar-policy",
  "chrono",

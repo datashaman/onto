@@ -73,7 +73,7 @@ fn failed_save_and_late_refresh_preserve_current_login() -> Result<()> {
 }
 
 // A one-use token endpoint. Production callers always use Google's fixed URL.
-async fn provider(status: u16, body: Value) -> Result<String> {
+pub(super) async fn provider(status: u16, body: Value) -> Result<String> {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let url = format!("http://{}/token", listener.local_addr()?);
@@ -98,7 +98,12 @@ async fn provider(status: u16, body: Value) -> Result<String> {
                     continue;
                 }
                 assert!(head.starts_with("POST /token ") && !head.contains("private"));
-                assert!(form.contains("client_secret=private"));
+                if form.contains("assertion=") {
+                    assert!(form.starts_with("grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Ajwt-bearer&assertion="));
+                    assert!(!form.contains("client_secret"));
+                } else {
+                    assert!(form.contains("client_secret=private"));
+                }
                 break;
             }
         }
