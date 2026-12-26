@@ -35,6 +35,9 @@ def google_auth():
     client.chmod(0o600)
     error = run("auth", "login", "google", fail=True, **env)
     assert "Desktop app" in error and "private-example" not in error
+    error = run("init", "sheets://sales", SALES_SPREADSHEET_ID="doc",
+                SALES_SHEETS_ACCESS_TOKEN_FILE="relative", fail=True, HOME=str(home))
+    assert "SALES_SHEETS_ACCESS_TOKEN_FILE" in error and "google-client.json" not in error
     for token in ["", "bad value", "bad\nvalue"]:
         error = run("init", "sheets://sales", SALES_SPREADSHEET_ID="doc", SALES_ACCESS_TOKEN=token,
                     HOME=str(home), fail=True)

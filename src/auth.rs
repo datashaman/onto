@@ -10,6 +10,7 @@ use std::{
 };
 use tokio::sync::Mutex;
 mod browser;
+pub mod headless;
 #[cfg(test)]
 mod tests;
 
@@ -373,11 +374,14 @@ pub async fn reject<T>(token: &str) -> Result<T> {
     Err(LOGIN.into())
 }
 
-pub fn external(var: &str) -> Result<Option<String>> {
+pub async fn external(var: &str) -> Result<Option<String>> {
     let name = format!("{var}_ACCESS_TOKEN");
     match std::env::var(&name) {
         Ok(s) if valid(&s) => Ok(Some(s)),
-        Err(std::env::VarError::NotPresent) => Ok(None),
+        Err(std::env::VarError::NotPresent) => match headless::resolve(&format!("{var}_SHEETS_ACCESS_TOKEN")).await? {
+            Some(s) if !valid(&s) => Err(format!("check {name} provider").into()),
+            token => Ok(token),
+        },
         _ => Err(format!("set {name} to a valid read-only token or unset it for Google login").into()),
     }
 }

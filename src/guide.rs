@@ -201,7 +201,7 @@ pub async fn run(input: &str, args: &[&str]) -> Result<()> {
             if std::env::var_os(&var).is_some() {
                 println!("{var} overrides saved Google login.")
             } else {
-                println!("Using saved Google login. If needed, run onto auth login google.")
+                println!("Using operator credentials or saved Google login.")
             }
         }
         tables = sheet::guided(&source, gid.as_deref()).await?;

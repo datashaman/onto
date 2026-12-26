@@ -98,6 +98,11 @@ def exercise(project):
     run(*init, *cursor, SHOP_ACCESS_TOKEN="", fail=True)
     run(*init, *cursor, ONTO_TEST_CA=str(project / "wrong-cert"), fail=True)
     assert not calls
+    mounted = project / "token"
+    mounted.write_text("secret\n")
+    mounted.chmod(0o600)
+    env.pop("SHOP_ACCESS_TOKEN")
+    env["SHOP_HTTP_ACCESS_TOKEN_FILE"] = str(mounted)
     for mode, options, count, auth in [
         ("single", ["--auth", "none"], 1, (None, None)),
         ("next", ["--auth", "api_key", "--items", "data", "--next", "next_cursor", "after"], 2, (None, "secret")),
@@ -108,6 +113,8 @@ def exercise(project):
         assert len(calls) == count and all(c[1:] == auth for c in calls), calls
         config.unlink()
         Path("onto.tests.yaml").unlink()
+    env.pop("SHOP_HTTP_ACCESS_TOKEN_FILE")
+    env["SHOP_ACCESS_TOKEN"] = "secret"
     for mode in ["bytes", "badlink", "missing", "rows", "invalid", "loop", "many", "duplicate", "truncated", "fail", 302, 401, 403, 429]:
         calls.clear()
         run(*init, *(["--items", "data", "--next", "next_cursor", "after"] if mode == "badlink" else cursor), fail=True)

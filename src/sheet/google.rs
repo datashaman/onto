@@ -172,7 +172,7 @@ pub(super) async fn read(alias: &str, selection: &Selection<'_>) -> Result<Vec<T
         .filter(|s| valid_id(s))
         .ok_or_else(|| format!("set {var}_SPREADSHEET_ID to a document ID"))?;
     let url = reqwest::Url::parse(&format!("https://sheets.googleapis.com/v4/spreadsheets/{id}"))?;
-    if let Some(token) = auth::external(&var)? {
+    if let Some(token) = auth::external(&var).await? {
         return document(alias, selection, &id, &token, url).await;
     }
     let token = auth::saved(None).await.map_err(|e| format!("{e}. Alternatively set {var}_ACCESS_TOKEN"))?;
