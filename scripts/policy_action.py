@@ -12,7 +12,7 @@ import sys
 import tarfile
 import tempfile
 
-URL = "https://github.com/datashaman/onto/releases/download/v1.34.0/onto-linux-x86_64.tar.gz"
+URL = "https://github.com/datashaman/onto/releases/download/v1.35.0/onto-linux-x86_64.tar.gz"
 
 
 def download(directory):
