@@ -101,6 +101,23 @@ async fn command(spec: &str) -> Result<Access> {
     })
 }
 
+pub async fn sheets(var: &str) -> Result<Option<String>> {
+    let base = format!("{var}_SHEETS_ACCESS_TOKEN");
+    let name = format!("{var}_SERVICE_ACCOUNT_FILE");
+    let Some(path) = std::env::var_os(&name) else {
+        return resolve(&base).await;
+    };
+    if ["FILE", "COMMAND"]
+        .iter()
+        .any(|kind| std::env::var_os(format!("{base}_{kind}")).is_some())
+    {
+        return Err(format!("choose one credential provider for {var}").into());
+    }
+    let data =
+        read(Path::new(&path)).map_err(|_| format!("check {name} path, owner and permissions"))?;
+    cached(&name, &data, service::token(&data)).await.map(Some)
+}
+
 pub async fn resolve(base: &str) -> Result<Option<String>> {
     let name = format!("{base}_FILE");
     let cmd = format!("{base}_COMMAND");

@@ -10,6 +10,7 @@ use std::{
 };
 use tokio::sync::Mutex;
 mod browser;
+mod service;
 pub mod headless;
 #[cfg(test)]
 mod tests;
@@ -174,53 +175,57 @@ impl Desktop {
     async fn exchange(&self, endpoint: &str, params: &[(&str, &str)]) -> Result<Option<Reply>> {
         let mut form = vec![("client_id", self.id.as_str()), ("client_secret", self.secret.as_str())];
         form.extend_from_slice(params);
-        let failed = "Google token request failed. Check connectivity and client setup";
-        let client = reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .no_proxy()
-            .retry(reqwest::retry::never())
-            .timeout(Duration::from_secs(15))
-            .build()
-            .map_err(|_| failed)?;
-        let mut res = client.post(endpoint).form(&form).send().await.map_err(|_| failed)?;
-        let mut buf = vec![];
-        while let Some(chunk) = res.chunk().await.map_err(|_| failed)? {
-            if buf.len() + chunk.len() > 65536 {
-                return Err(INVALID.into());
-            }
-            buf.extend_from_slice(&chunk);
-        }
-        let serve::Unique(v) = serde_json::from_slice(&buf).map_err(|_| INVALID)?;
-        if res.status() == 400 && v["error"] == "invalid_grant" {
-            return Ok(None);
-        }
-        if res.status() != 200 {
-            return Err(failed.into());
-        }
-        let login = params.contains(&("grant_type", "authorization_code"));
-        if !v["token_type"]
-            .as_str()
-            .is_some_and(|s| s.eq_ignore_ascii_case("bearer"))
-            || ((login || v.get("scope").is_some()) && v["scope"] != SCOPE)
-        {
+        exchange(endpoint, &form).await
+    }
+}
+
+async fn exchange(endpoint: &str, params: &[(&str, &str)]) -> Result<Option<Reply>> {
+    let failed = "Google token request failed. Check connectivity and client setup";
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .no_proxy()
+        .retry(reqwest::retry::never())
+        .timeout(Duration::from_secs(15))
+        .build()
+        .map_err(|_| failed)?;
+    let mut res = client.post(endpoint).form(params).send().await.map_err(|_| failed)?;
+    let mut buf = vec![];
+    while let Some(chunk) = res.chunk().await.map_err(|_| failed)? {
+        if buf.len() + chunk.len() > 65536 {
             return Err(INVALID.into());
         }
-        let token = |k: &str| v[k].as_str().filter(|s| valid(s)).map(String::from).ok_or(INVALID);
-        let refresh = if login || v.get("refresh_token").is_some() {
-            Some(token("refresh_token")?)
-        } else {
-            None
-        };
-        let ttl = v["expires_in"].as_u64().filter(|n| *n > 0).ok_or(INVALID)?;
-        let expires = Instant::now().checked_add(Duration::from_secs(ttl)).ok_or(INVALID)?;
-        Ok(Some(Reply {
-            access: Access {
-                token: token("access_token")?,
-                expires,
-            },
-            refresh,
-        }))
+        buf.extend_from_slice(&chunk);
     }
+    let serve::Unique(v) = serde_json::from_slice(&buf).map_err(|_| INVALID)?;
+    if res.status() == 400 && v["error"] == "invalid_grant" {
+        return Ok(None);
+    }
+    if res.status() != 200 {
+        return Err(failed.into());
+    }
+    let login = params.contains(&("grant_type", "authorization_code"));
+    if !v["token_type"]
+        .as_str()
+        .is_some_and(|s| s.eq_ignore_ascii_case("bearer"))
+        || ((login || v.get("scope").is_some()) && v["scope"] != SCOPE)
+    {
+        return Err(INVALID.into());
+    }
+    let token = |k: &str| v[k].as_str().filter(|s| valid(s)).map(String::from).ok_or(INVALID);
+    let refresh = if login || v.get("refresh_token").is_some() {
+        Some(token("refresh_token")?)
+    } else {
+        None
+    };
+    let ttl = v["expires_in"].as_u64().filter(|n| *n > 0).ok_or(INVALID)?;
+    let expires = Instant::now().checked_add(Duration::from_secs(ttl)).ok_or(INVALID)?;
+    Ok(Some(Reply {
+        access: Access {
+            token: token("access_token")?,
+            expires,
+        },
+        refresh,
+    }))
 }
 
 pub async fn run(cmd: &str) -> Result<()> {
@@ -378,7 +383,7 @@ pub async fn external(var: &str) -> Result<Option<String>> {
     let name = format!("{var}_ACCESS_TOKEN");
     match std::env::var(&name) {
         Ok(s) if valid(&s) => Ok(Some(s)),
-        Err(std::env::VarError::NotPresent) => match headless::resolve(&format!("{var}_SHEETS_ACCESS_TOKEN")).await? {
+        Err(std::env::VarError::NotPresent) => match headless::sheets(var).await? {
             Some(s) if !valid(&s) => Err(format!("check {name} provider").into()),
             token => Ok(token),
         },
