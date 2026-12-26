@@ -39,6 +39,14 @@ def run(req):
             source = "./data/" + name
         (Path("data") / name).write_bytes(raw)
     config = Path("ontology.yaml")
+    if "checks" in req:
+        for policy, purpose, sql in req["checks"]:
+            config.write_text(policy)
+            Path("onto.metrics.yaml").write_text(json.dumps({"reference":dict(purpose=purpose, reconcile=sql)}))
+            check = subprocess.run(["onto", "test", "metrics"], stdout=subprocess.DEVNULL)
+            if check.returncode:
+                return dict(error="Reconciliation failed. Check the query, permissions and exact totals.")
+        return dict(verified=True)
     if "ontology" in req:
         config.write_text(req["ontology"])
         if "sql" in req:
