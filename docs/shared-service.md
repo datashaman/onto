@@ -495,3 +495,75 @@ reconciliation policies require offline review. Back up the project, Keycloak
 database, operator configuration and `private/admin.sqlite` together.
 This SQLite file holds managed IDs and console history. The shared data
 access audit remains in PostgreSQL.
+
+## Private file projects
+
+Sign in to [hosted Explorer](https://onto.datashaman.com/explore) and
+choose **New project** under **Private projects**. You can import data
+without a shared workspace assignment. Use only files you are authorized
+to store on this host. The public demo accepts no uploads.
+
+1. Give the project a name. Choose up to ten CSV, Parquet or JSON files,
+   or one Excel workbook (`.xlsx`). The combined limit is 8 MiB.
+2. Select **Import files**. Onto discovers objects, columns and keys.
+   Review the import report for skipped columns and suggested links.
+   If the key is ambiguous, open **Choose keys manually** and enter
+   `Orders=id Customers=code`, using the actual object and column names.
+3. Open the saved project. Browse records or run SQL against the discovered
+   objects. For example, with `Orders.csv` containing `id` and `amount`,
+   try `SELECT SUM(amount) AS total FROM Orders`.
+4. Use **Switch workspace** to return to the chooser. Reopen the project
+   after signing in again or choose **Delete** to remove its files and
+   ontology from active storage. Deletion does not erase previous backups.
+
+Use short, distinct file names such as `Orders.csv`. Start with a letter or
+underscore and use only letters, digits and underscores before the extension.
+JSON accepts an array of objects or one object per line. Excel uses visible
+worksheets with supported names and includes hidden rows and columns. Review
+the workbook before uploading. Formula, mixed-type and unsupported columns
+can be skipped. Each object needs a stable, nonblank, unique key.
+
+Each account can save ten projects. Only the uploading account can open
+its projects through Explorer. All discovered fields are included. Fields
+tagged as identifiers require a reason. Automatic tagging can miss sensitive
+values. Uploaded files are static copies. To replace data, import a new
+project and delete the previous one when ready. The browser supports
+read-only exploration. These projects have no shared grants, corrections,
+external MCP endpoint or live source connections.
+
+### Enable private projects on a host
+
+Start with the [console deployment](#enable-the-console-on-a-compose-host).
+Keep uploads disabled until the operator has configured storage, quotas
+and backups. Enabling uploads allows every signed-in Explorer account with
+a valid Onto token to store files. Keep account creation restricted.
+
+Run these commands as root from the matching source release on the Linux
+Compose host. The worker image uses the locally built `onto:1.30.0` engine.
+Rebuild the worker when upgrading the engine.
+
+```sh
+install -d -m700 /opt/onto/projects
+install -m644 deploy/explorer/{admin,users,projects}.py /opt/onto/admin/
+install -m644 deploy/explorer/onto-projects* /etc/systemd/system/
+docker build -f deploy/explorer/Project.Dockerfile -t onto-project:1.30.0 deploy/explorer
+systemctl daemon-reload
+systemctl enable --now onto-projects.socket
+```
+
+Set `ONTO_PROJECTS=1` in the Explorer Compose environment and rebuild Explorer
+with the console override. The proxy must accept 12 MiB JSON requests at
+`/explore/projects` to allow for base64 encoding. Disable body logging.
+
+The socket service verifies the access token on every operation and selects
+a private SQLite file using the issuer and immutable user ID. Back up
+`/opt/onto/projects` using SQLite's backup API and restrict access to host
+operators. Each database stores the source files, ontology and up to 10,000
+successful operations with project ID and timestamp. It excludes SQL text,
+results and reasons. The worker's local edit store is temporary. The shared
+service's PostgreSQL audit covers shared workspaces only.
+
+The host passes one project's input to each disposable worker over stdin.
+Workers have no network, host mounts or OAuth credentials. Each gets one CPU,
+768 MiB memory, 96 MiB temporary space and a 40-second timeout. A compressed
+file can exceed those limits after expansion. Split large files before import.

@@ -81,6 +81,11 @@ a temporary SQLite database. It ignores your project and service settings.
 
 ## Use your own data
 
+With a hosted account, [import a private project](docs/shared-service.md#private-file-projects)
+from Explorer. You can browse your files and query them with SQL.
+
+### Start locally
+
 Start in an empty project directory with CSV, newline-delimited JSON or
 Parquet files in a `data` subdirectory.
 
