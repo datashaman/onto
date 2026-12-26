@@ -1,0 +1,135 @@
+// Loopback-only backend for the browser. OAuth credentials never enter Explorer.
+import * as oidc from 'openid-client';
+import { randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import { pathToFileURL } from 'node:url';
+
+const files = new Map([
+  ['/explore', ['text/html', 'index.html']],
+  ['/explore/app.js', ['text/javascript', 'app.js']],
+  ['/explore/app.css', ['text/css', 'app.css']],
+]);
+const tools = new Set(['describe', 'query', 'get', 'list_runs', 'get_run']);
+const cookie = (sid, age) => `__Host-onto=${sid}; Secure; HttpOnly; SameSite=Lax; Path=/; Max-Age=${age}`;
+
+export function explorer(config, origin, upstream, assets) {
+  const pending = new Map(), sessions = new Map();
+  const sweep = setInterval(()=>{prune(pending);prune(sessions)},60000).unref();
+  const callback = origin + '/explore/callback';
+  function prune(map) {
+    for (const [key, value] of map) if (value.until <= Date.now()) map.delete(key);
+  }
+  async function route(req, res) {
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('Content-Security-Policy', "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'");
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    const end = (status, data='') => res.writeHead(status).end(data);
+    const redirect = location => res.writeHead(303, {location}).end();
+    const url = new URL(req.url, origin);
+    if (url.origin !== origin) return end(400);
+    const path = url.pathname;
+    const get = req.method === 'GET';
+    if (get && files.has(path)) {
+      const [type, file] = files.get(path);
+      res.setHeader('Content-Type', type + '; charset=utf-8');
+      return end(200, assets.get(file));
+    }
+    if (!get && req.headers.origin !== origin) return end(403);
+    const sid = req.headers.cookie?.match(/(?:^|; *)__Host-onto=([a-f0-9-]+)(?:;|$)/)?.[1];
+    prune(pending);
+    prune(sessions);
+    if (get && path === '/explore/login') {
+      if (sessions.has(sid)) return redirect('/explore');
+      if (pending.size >= 512) return end(429);
+      const key = randomUUID();
+      const expectedState = oidc.randomState(), expectedNonce = oidc.randomNonce();
+      const pkceCodeVerifier = oidc.randomPKCECodeVerifier();
+      const code_challenge = await oidc.calculatePKCECodeChallenge(pkceCodeVerifier);
+      pending.set(key, {until:Date.now()+300000, checks:{expectedState, expectedNonce, pkceCodeVerifier}});
+      res.setHeader('Set-Cookie', cookie(key, 300));
+      return redirect(oidc.buildAuthorizationUrl(config, {redirect_uri:callback, scope:'openid onto:use',
+        code_challenge, code_challenge_method:'S256', state:expectedState, nonce:expectedNonce, prompt:'login'}).href);
+    }
+    if (get && path === '/explore/callback') {
+      const login = pending.get(sid);
+      if (!login) return redirect('/explore?failed');
+      pending.delete(sid);
+      if (sessions.size >= 512) return end(429);
+      let tokens;
+      try { tokens = await oidc.authorizationCodeGrant(config, url, login.checks); }
+      catch { return redirect('/explore?failed'); }
+      const key = randomUUID();
+      sessions.set(key, {tokens, until:Date.now()+28800000});
+      res.setHeader('Set-Cookie', cookie(key, 28800));
+      return redirect('/explore');
+    }
+    const session = sessions.get(sid);
+    if (path === '/explore/logout' && req.method === 'POST') {
+      sessions.delete(sid);
+      res.setHeader('Set-Cookie', cookie('',0));
+      if (session?.tokens.refresh_token) {
+        await oidc.tokenRevocation(config, session.tokens.refresh_token).catch(()=>{});
+      }
+      return end(204);
+    }
+    if (!session) return end(401);
+    const headers = new Headers();
+    let body, endpoint;
+    if (get && path === '/explore/workspaces') {
+      endpoint = '/workspaces';
+    } else if (path === '/explore/mcp' && ['POST','DELETE'].includes(req.method)) {
+      endpoint = '/mcp';
+      const workspace = req.headers['onto-workspace'];
+      if (!workspace || !/^[a-zA-Z0-9_-]{1,64}$/.test(workspace)) return end(400);
+      headers.set('Onto-Workspace',workspace);
+      if (req.headers['mcp-session-id']) headers.set('Mcp-Session-Id',req.headers['mcp-session-id']);
+      if (req.method === 'POST') {
+        if (req.headers['content-type'] !== 'application/json') return end(415);
+        let raw='';
+        req.setEncoding('utf8');
+        for await (const chunk of req) {
+          raw+=chunk;
+          if (raw.length>65536) return end(413);
+        }
+        let rpc;
+        try { rpc=JSON.parse(raw); } catch { return end(400); }
+        if (!['initialize','notifications/initialized','tools/list'].includes(rpc?.method)
+            && !(rpc?.method==='tools/call' && tools.has(rpc.params?.name))) return end(403);
+        body=JSON.stringify(rpc);
+        headers.set('Content-Type','application/json');
+      }
+    } else return end(404);
+    if ((session.tokens.expiresIn() ?? Infinity) < 60) {
+      try {
+        session.refresh ??= oidc.refreshTokenGrant(config,session.tokens.refresh_token);
+        const fresh = await session.refresh;
+        if (!fresh.refresh_token) fresh.refresh_token=session.tokens.refresh_token;
+        session.tokens=fresh;
+      } catch {
+        sessions.delete(sid);
+        return end(401);
+      } finally { session.refresh=null; }
+    }
+    if (!sessions.has(sid)) return end(401);
+    headers.set('Authorization','Bearer '+session.tokens.access_token);
+    const result=await fetch(upstream+endpoint,{method:req.method, headers, body,
+      redirect:'error',signal:AbortSignal.timeout(30000)});
+    if (result.status===401) sessions.delete(sid);
+    const id=result.headers.get('Mcp-Session-Id');
+    if (id) res.setHeader('Mcp-Session-Id',id);
+    res.setHeader('Content-Type','application/json');
+    end(result.status,Buffer.from(await result.arrayBuffer()));
+  }
+  return createServer({requestTimeout:15000},(req,res)=>route(req,res).catch(()=>res.writeHead(502).end()))
+    .once('close',()=>clearInterval(sweep));
+}
+
+if (import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const {ORIGIN, ISSUER, CLIENT_ID, CLIENT_SECRET_FILE} = process.env;
+  if (new URL(ORIGIN).origin !== ORIGIN || !ORIGIN.startsWith('https://')) throw Error('Expected HTTPS origin');
+  const config=await oidc.discovery(new URL(ISSUER),CLIENT_ID,readFileSync(CLIENT_SECRET_FILE,'utf8').trim());
+  const assets=new Map([...files.values()].map(([,file])=>[file,readFileSync(file)]));
+  explorer(config,ORIGIN,'http://127.0.0.1:8080',assets).listen(8280,'127.0.0.1');
+}

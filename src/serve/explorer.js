@@ -8,20 +8,24 @@ if (temporary) {
   document.querySelector("#login h1").textContent = "Temporary preview";
   document.querySelector("#login p").textContent = "Paste the private token listed by onto init.";
 }
+const hosted = document.body.dataset.hosted === "true";
+const mcpPath = hosted ? "/explore/mcp" : "/mcp";
+const credentials = () => hosted ? {"Onto-Workspace":token} : {Authorization:"Bearer " + token};
 let token, session, catalog, sequence = 0, attempt = 0;
 
 
 async function rpc(method, params = {}) {
-  const headers = {"Content-Type":"application/json", Authorization:"Bearer " + token};
+  const headers = {"Content-Type":"application/json", ...credentials()};
   if (session) headers["Mcp-Session-Id"] = session;
   const request = {jsonrpc:"2.0", method, params};
   if (!method.startsWith("notifications/")) request.id = ++sequence;
-  const response = await fetch("/mcp", {
+  const response = await fetch(mcpPath, {
     method:"POST", headers, body:JSON.stringify(request), redirect:"error", cache:"no-store"
   });
-  if (response.status === 401 || response.status === 403) throw new Error("Access refused. Reconnect with the current token.");
+  if (hosted && response.status === 401) { location.replace("/explore"); throw Error("Session expired."); }
+  if (response.status === 401 || response.status === 403) throw new Error(hosted ? "Access refused. Check your workspace assignment." : "Access refused. Reconnect with the current token.");
   if (response.status === 429) throw new Error("Server busy. Try again in a moment.");
-  if (!response.ok) throw new Error("Request failed. Check the local server.");
+  if (!response.ok) throw new Error("Request failed. Check the server.");
   if (method === "initialize") session = response.headers.get("Mcp-Session-Id");
   if (response.status === 202) return;
   const {result, error} = await response.json();
@@ -76,7 +80,7 @@ async function read(tool, args, display) {
       return;
     }
     if (error.message.startsWith("Access refused")) return failure(error);
-    text("notice", error instanceof TypeError ? "Cannot reach Onto. Check the local server." : error.message);
+    text("notice", error instanceof TypeError ? "Cannot reach Onto. Check the server." : error.message);
     el("retry").hidden = !["records","detail","conflicts","incoming"].includes(view.mode);
   }
 }
@@ -910,7 +914,7 @@ el("reloadRuns").onclick = () => loadJournal();
 
 function show(description, tools) {
   catalog = description.objects;
-  text("purpose", description.purpose);
+  text("purpose", hosted ? token + " · " + description.purpose : description.purpose);
   text("endpoint", location.origin + "/mcp");
   const names = Object.keys(catalog).sort();
   for (const name of names) object.add(new Option(name, name));
@@ -926,7 +930,7 @@ function show(description, tools) {
     if (!preview || !toolsByName.has("confirm_" + name)) return [];
     return [{name, ...description.actions[tool.name], properties:preview.inputSchema.properties}];
   });
-  text("access", description.edit_store + " · " + (editable.length ? "Preview and confirm edits on eligible records." :
+  text("access", (description.edit_store || "Shared PostgreSQL") + " · " + (editable.length ? "Preview and confirm edits on eligible records." :
     "Read-only browser.") + (actions.length ? " Agents can run the actions below directly." : " Agents have read-only access."));
   el("actions").hidden = !actions.length;
   if (actions.length) add("actions", "h2", "Agent actions");
@@ -953,7 +957,8 @@ function reset(forget = true) {
   statusRequest++;
   el("freshness").hidden = el("refreshStatus").hidden = true;
   text("observation","");
-  if (forget) {
+  if (hosted) el("connection").hidden = true;
+  if (forget && !hosted) {
     try { sessionStorage.removeItem(tokenKey); } catch { /* Storage blocked. */ }
   }
   clearRead();
@@ -979,14 +984,14 @@ function reset(forget = true) {
 }
 
 function failure(error) {
-  const message = error instanceof TypeError ? "Cannot reach Onto. Check the terminal and reconnect." : error.message;
+  const message = error instanceof TypeError ? "Cannot reach Onto. Check the connection and reconnect." : error.message;
   if (error instanceof TypeError || message.startsWith("Access refused")) reset();
   text("status", message);
 }
 
 async function connect(credential) {
   token = credential;
-  el("token").value = "";
+  if (!hosted) el("token").value = "";
   const button = el("login").querySelector("button");
   button.disabled = true;
   try {
@@ -1001,7 +1006,9 @@ async function connect(credential) {
       await rpc("notifications/initialized");
       const description = JSON.parse(await call("describe", {}));
       show(description, (await rpc("tools/list")).tools);
+      if (hosted) showConnection(token);
     }
+    if (hosted) return;
     try { sessionStorage.setItem(tokenKey, token); }
     catch { text("status", "Tab storage unavailable. Refreshing will require your token again."); }
   } catch (error) { reset(); failure(error); }
@@ -1014,14 +1021,15 @@ el("login").onsubmit = event => {
 };
 
 window.addEventListener("pageshow", () => {
+  if (hosted) return;
   let saved;
   try { saved = sessionStorage.getItem(tokenKey); } catch { return; }
   if (saved && !token) connect(saved);
 });
 
 function disconnect(forget) {
-  if (session) fetch("/mcp", {method:"DELETE", redirect:"error", keepalive:true,
-    headers:{Authorization:"Bearer " + token, "Mcp-Session-Id":session}}).catch(() => {});
+  if (session) fetch(mcpPath, {method:"DELETE", redirect:"error", keepalive:true,
+    headers:{...credentials(), "Mcp-Session-Id":session}}).catch(() => {});
   reset(forget);
 }
 el("disconnect").onclick = () => disconnect(true);
