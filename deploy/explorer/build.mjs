@@ -18,12 +18,16 @@ const html=read('index.html').replaceAll('Local explorer','Explorer')
 <p id="projectStatus" role="status"></p>
 <form id="upload" hidden>
 <label>Project name<input id="projectName" required maxlength="64" placeholder="Monthly sales"></label>
+<label>Source<select id="source"><option value="">Upload files</option></select></label>
+<p id="sourceNote"></p>
+<div id="fileOptions">
 <label>Data files<input type="file" multiple required id="files" accept=".csv,.json,.parquet,.xlsx"></label>
 <p>Up to 10 CSV, JSON or Parquet files, or one Excel workbook. 8 MiB total. Excel includes hidden rows and columns.</p>
 <details id="advanced"><summary>Choose keys manually</summary>
 <label>Object and unique column<input id="keys" placeholder="Orders=id Customers=code"></label>
 <p>Use file names without extensions or Excel sheet names. Separate pairs with spaces.</p></details>
-<p>Files stay on this server until you delete the project. Your private workspace includes all discovered fields. You choose what to publish.</p>
+</div>
+<p>Imported data stays on this server until you delete the project. Your private workspace includes all discovered fields. You choose what to publish.</p>
 <button class="primary">Import files</button> <button type="button" id="cancelUpload">Cancel</button>
 </form>
 <div id="projectList"></div>
