@@ -1,0 +1,15 @@
+[Service]
+WorkingDirectory=/opt/onto
+EnvironmentFile=/etc/onto-admin.env
+ExecStart=/usr/bin/python3 -B /opt/onto/admin/projects.py
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+RuntimeMaxSec=80
+MemoryMax=256M
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/opt/onto/projects
+PrivateTmp=yes
+ProtectHome=yes

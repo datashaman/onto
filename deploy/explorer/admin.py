@@ -26,7 +26,7 @@ class Refused(Exception):
     pass
 
 
-def authorize(token, security):
+def authenticate(token, security):
     data = urlencode(dict(token=token, client_id=(PRIVATE / "client_id").read_text().strip(),
                           client_secret=(PRIVATE / "client_secret").read_text().strip())).encode()
     with urlopen(os.environ["ISSUER"] + "/protocol/openid-connect/token/introspect", data, timeout=10) as r:
@@ -37,7 +37,14 @@ def authorize(token, security):
             and claims.get("client_id") == CLIENT and security["resource"] in (aud if isinstance(aud, list) else [aud])
             and claims.get("exp", 0) > time.time() >= claims.get("nbf", 0)
             and "onto:use" in claims.get("scope", "").split()
-            and subject and subject in os.environ["ADMIN_SUBJECTS"].split()):
+            and isinstance(subject, str) and subject):
+        raise Refused("Access denied")
+    return subject
+
+
+def authorize(token, security):
+    subject = authenticate(token, security)
+    if subject not in os.environ["ADMIN_SUBJECTS"].split():
         raise Refused("Access denied")
     return subject
 
