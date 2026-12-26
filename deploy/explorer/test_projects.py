@@ -37,7 +37,9 @@ class Projects(unittest.TestCase):
         def call(req, who="alice"):
             return projects.projects("issuer", who, req)
         key = call(create("Orders.csv", b"id,amount\n1,450\n"))["id"]
-        self.assertEqual(call(dict(operation="list"))["projects"], [dict(id=key, name="Inventory")])
+        item, = call(dict(operation="list"))["projects"]
+        self.assertEqual((item["id"], item["name"]), (key, "Inventory"))
+        self.assertTrue(item["sourceAt"])
         self.assertEqual(call(dict(operation="list"), "bob")["projects"], [])
         query = dict(operation="read", id=key, tool="query", args=dict(sql="SELECT amount FROM Orders", format="json"))
         self.assertIn("450", call(query)["result"]["content"][0]["text"])
@@ -126,11 +128,29 @@ class Projects(unittest.TestCase):
         with patch.object(projects, "worker", run):
             key = call("create", name="Copy", connection="sales", url="browser")["id"]
             self.assertNotIn("private-url", str(call("list")))
+            derived = call("create", name="Summary", transform=dict(input=key, object="Totals", key="id",
+                           sql="SELECT id, amount FROM Orders"))["id"]
+            def summary():
+                return next(p for p in call("list")["projects"] if p["id"] == derived)
             raw = b'{"id":1,"amount":200}'
             call("refresh", id=key)
+            self.assertEqual(summary()["warning"], "Newer input available")
+            call("refresh", id=derived)
+            self.assertIsNone(summary()["warning"])
             raw = b'{"id":1,"other":300}'
             with self.assertRaises(projects.Refused):
                 call("refresh", id=key)
+            self.assertEqual(summary()["warning"], "Upstream refresh failed")
+            call("refresh", id=derived)
+            self.assertEqual(summary()["history"][0]["outcome"], "Stale input")
+            with patch("users.directory") as directory:
+                directory.return_value.return_value = [dict(id="bob", enabled=True)]
+                call("publish", name="Report", id=derived, spec=dict(members=["bob"], purpose="sales", reads=["Totals.id"]))
+            shared, = call("list", "bob")["projects"]
+            self.assertEqual(shared["warning"], "Upstream refresh failed")
+            self.assertEqual(shared["sourceAt"], summary()["sourceAt"])
+            self.assertFalse({"history", "connection", "transform"} & shared.keys())
+            self.assertEqual(call("list")["projects"][0]["history"][0]["outcome"], "Schema change")
             registry.unlink()
             with self.assertRaises(projects.Refused):
                 call("refresh", id=key)
@@ -174,11 +194,24 @@ class Projects(unittest.TestCase):
         due(b"id,amount\n1,bad\n")
         refresh.run("issuer")
         self.assertEqual(output()["status"], "Failed")
+        event = output()["history"][0]
+        self.assertEqual((event["trigger"], event["outcome"]), ("Scheduled", "SQL calculation failed"))
         self.assertIn("50", read())
         call("schedule", id=out, hours=0)
         self.assertNotIn("due",output())
         call("delete", id=out)
         call("delete", id=key)
+
+    @patch("users.directory")
+    def test_unavailable_owner(self, directory):
+        import refresh
+        directory.return_value.side_effect = lambda path: [dict(id=u, enabled=True) for u in ("a","b")] if "first=0&" in path else []
+        for u in ("a","b"):
+            (projects.ROOT / (projects.workspaces.identity("issuer",u)+".sqlite")).touch()
+        with patch.object(refresh, "refresh_owner", side_effect=[projects.sqlite3.OperationalError("private"), None]) as run, patch("sys.stderr") as log:
+            refresh.run("issuer")
+            self.assertEqual(run.call_args.args[1], "b")
+            self.assertNotIn("private", str(log.write.call_args_list))
 
     def test_connector_plans(self):
         import source_worker

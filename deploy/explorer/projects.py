@@ -87,7 +87,24 @@ def discover(data, recipe):
     return files, result
 
 
-def handle(db, req, issuer, owner):
+def snapshot(db, key, source=None, failure=None):
+    if failure:
+        db.execute("update snapshots set warning=? where project=?", ("Refresh failed", key))
+    elif source:
+        db.execute("""insert or replace into snapshots
+                      select ?,origin,current_timestamp,
+                      case when warning='Refresh failed' then 'Upstream refresh failed' else warning end
+                      from snapshots where project=?""", (key, source))
+    else:
+        db.execute("insert or replace into snapshots values(?,current_timestamp,current_timestamp,null)", (key,))
+    db.execute("""with recursive dependents(id) as (
+        select project from transforms where input=?
+        union select project from transforms join dependents on input=dependents.id)
+        update snapshots set warning=? where project in dependents""",
+        (key, "Upstream refresh failed" if failure else "Newer input available"))
+
+
+def handle(db, req, issuer, owner, scheduled):
     op = req["operation"]
     if op in ("edit", "publish", "unpublish"):
         return workspaces.edit(db, issuer, req, worker)
@@ -103,6 +120,11 @@ def handle(db, req, issuer, owner):
                 item.update(connection=alias, refreshed=at)
             if source:
                 item.update(transform=dict(input=source, sql=sql, object=obj, key=key), refreshed=built)
+            item.update(workspaces.freshness(db, k))
+            if alias or source:
+                item["history"] = [dict(time=time, trigger=trigger, outcome=outcome)
+                                   for time, trigger, outcome in db.execute(
+                    "select time,trigger_kind,outcome from refresh_history where project=? order by rowid desc", (k,))]
             if hours:
                 item.update(hours=hours, due=due, status=status)
             items.append(item)
@@ -132,6 +154,7 @@ def handle(db, req, issuer, owner):
                 db.execute("insert into connections(project,alias) values(?,?)", (key, alias))
             if recipe:
                 db.execute("insert into transforms(project,input,sql,object,key) values(?,?,?,?,?)", (key,*recipe))
+            snapshot(db, key, recipe[0] if recipe else None)
         return dict(id=key, summary=result["summary"])
     key = req["id"]
     if op in ("refresh", "schedule"):
@@ -153,20 +176,40 @@ def handle(db, req, issuer, owner):
                 return {}
             ontology, alias, *fields = row
             recipe = None if alias else fields
-            data = transform(db, recipe) if recipe else sources.fetch(issuer, owner, alias, worker)
-            files, result = discover(data, recipe)
-            if result["ontology"] != ontology:
-                raise Refused("Schema changed. Import a new project and review its permissions.")
-            db.execute("update projects set files=? where id=?", (json.dumps(files),key))
-            table = "connections" if alias else "transforms"
-            db.execute(f"update {table} set refreshed=current_timestamp where project=?", (key,))
-            db.execute("update schedules set status='Succeeded' where project=?", (key,))
+            failure = None
+            stage = "SQL calculation" if recipe else "Source import"
+            try:
+                data = transform(db, recipe) if recipe else sources.fetch(issuer, owner, alias, worker)
+                stage = "Discovery"
+                files, result = discover(data, recipe)
+                stage = "Schema change"
+                if result["ontology"] != ontology:
+                    raise Refused("Schema changed. Import a new project and review its permissions.")
+            except Exception as error:
+                failure = error
+                outcome = stage + " failed" if stage != "Schema change" else stage
+                snapshot(db, key, failure=True)
+            else:
+                db.execute("update projects set files=? where id=?", (json.dumps(files),key))
+                table = "connections" if alias else "transforms"
+                db.execute(f"update {table} set refreshed=current_timestamp where project=?", (key,))
+                snapshot(db, key, recipe[0] if recipe else None)
+                outcome = "Stale input" if workspaces.freshness(db, key).get("warning") else "Succeeded"
+            db.execute("update schedules set status=? where project=?", ("Failed" if failure else outcome,key))
+            db.execute("insert into refresh_history(project,trigger_kind,outcome) values(?,?,?)",
+                       (key, "Scheduled" if scheduled else "Manual", outcome))
+            db.execute("""delete from refresh_history where rowid in
+                       (select rowid from refresh_history where project=? order by rowid desc limit -1 offset 20)""", (key,))
+        if failure:
+            raise failure
         return {}
     if op == "delete":
         with db:
             db.execute("begin immediate")
             if db.execute("select 1 from transforms where input=?", (key,)).fetchone():
                 raise Refused("Delete dependent SQL projects first.")
+            db.execute("delete from snapshots where project=?", (key,))
+            db.execute("delete from refresh_history where project=?", (key,))
             db.execute("delete from schedules where project=?", (key,))
             db.execute("delete from transforms where project=?", (key,))
             db.execute("delete from connections where project=?", (key,))
@@ -184,7 +227,7 @@ def handle(db, req, issuer, owner):
     return worker(dict(files=json.loads(row[0]), ontology=row[1], tool=req["tool"], args=req["args"]))
 
 
-def projects(issuer, subject, req):
+def projects(issuer, subject, req, *, scheduled=False):
     owner = workspaces.identity(issuer, subject)
     with closing(sqlite3.connect(ROOT / (owner + ".sqlite"), timeout=10)) as db:
         db.execute("pragma secure_delete=on")
@@ -195,7 +238,18 @@ def projects(issuer, subject, req):
                       object text,key text,refreshed text default current_timestamp)""")
         db.execute("create table if not exists schedules(project text primary key,hours integer,due text,status text)")
         workspaces.setup(db)
-        result = handle(db, req, issuer, owner)
+        if not db.execute("select 1 from sqlite_master where name='snapshots'").fetchone():
+            with db:
+                db.execute("begin immediate")
+                db.execute("create table if not exists snapshots(project text primary key,origin text,built text,warning text)")
+                db.execute("""create table if not exists refresh_history(
+                              project text,time text default current_timestamp,trigger_kind text,outcome text)""")
+                db.execute("""insert or ignore into snapshots select id,c.refreshed,coalesce(t.refreshed,c.refreshed),
+                              case when s.status='Failed' then 'Refresh failed'
+                                   when t.project is not null then 'Input version unknown' end
+                              from projects left join transforms t on t.project=id
+                              left join connections c on c.project=id left join schedules s on s.project=id""")
+        result = handle(db, req, issuer, owner, scheduled)
         op = req["operation"]
         if op != "list":
             with db:
