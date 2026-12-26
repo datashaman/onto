@@ -572,6 +572,34 @@ cannot use another owner's shared workspace as input. Results must contain
 at least one row and fit in 8 MiB of newline-delimited JSON. To change the
 query, create another project. Delete dependent results before their input.
 
+### Define a metric for workspace members
+
+Open **Workspaces** beside your project. Select the field holding the
+measure and the fields that identify one row. Under **Metrics**, choose
+the measure and click **Define metric**. For example, for daily revenue
+per store, use these settings.
+
+| Setting | Example |
+| --- | --- |
+| Measure | `Sales.total` |
+| Owner and unit | Finance, EUR |
+| Calculation and inclusion rules | Sum paid orders after discounts, excluding cancelled orders |
+| Rollup | `sum` |
+| One row per | `day` and `store_id` |
+| Time field, period and timezone | `day`, day, Europe/Paris |
+
+Choose **All time** when there is no window. Leave the grain empty for a
+single total. For rates or distinct counts that cannot be added together,
+choose `none` for rollup. A window requires a time field in the grain and
+an IANA timezone. Measures and grain fields must be readable without
+identifier justification.
+
+Publish the workspace. Members see the definition with the field in
+Explorer. The definition documents the calculation performed by the source
+or saved SQL. Changing the definition does not recalculate the value.
+Edit or remove the metric and republish to change what members see.
+Other workspaces keep their own definitions.
+
 ### Refresh automatically
 
 Connected and SQL projects start in **Manual** mode. Select **Hourly** or
@@ -691,14 +719,14 @@ and backups. Enabling uploads allows every signed-in Explorer account with
 a valid Onto token to store files. Keep account creation restricted.
 
 Run these commands as root from the matching source release on the Linux
-Compose host. The worker image uses the locally built `onto:1.34.0` engine.
+Compose host. The worker image uses the locally built `onto:1.35.0` engine.
 Rebuild the worker when upgrading the engine.
 
 ```sh
 install -d -m700 /opt/onto/projects
 install -m644 deploy/explorer/{admin,users,projects,workspaces,sources,refresh}.py /opt/onto/admin/
 install -m644 deploy/explorer/onto-projects* /etc/systemd/system/
-docker build -f deploy/explorer/Project.Dockerfile -t onto-project:1.34.0 deploy/explorer
+docker build -f deploy/explorer/Project.Dockerfile -t onto-project:1.35.0 deploy/explorer
 systemctl daemon-reload
 systemctl enable --now onto-projects.socket onto-projects-refresh.timer
 ```
