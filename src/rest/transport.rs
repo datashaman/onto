@@ -68,7 +68,7 @@ pub(super) struct Endpoint {
 }
 
 impl Endpoint {
-    pub fn load(alias: &str, auth: &str) -> Result<Self> {
+    pub async fn load(alias: &str, auth: &str) -> Result<Self> {
         let url = endpoint(&std::env::var(format!("{alias}_HTTP_URL")).map_err(|_| format!("set {alias}_HTTP_URL"))?)?;
         let auth = match auth {
             "none" => None,
@@ -79,8 +79,13 @@ impl Endpoint {
                     _ => return Err("invalid HTTP auth".into()),
                 };
                 let var = format!("{alias}_{suffix}");
-                let secret = std::env::var(&var)
-                    .ok()
+                let secret = match std::env::var(&var) {
+                    Ok(value) => Some(value),
+                    Err(std::env::VarError::NotPresent) => {
+                        auth::headless::resolve(&format!("{alias}_HTTP_{suffix}")).await?
+                    }
+                    Err(_) => None,
+                }
                     .filter(|v| !v.trim().is_empty() && !v.chars().any(char::is_control))
                     .ok_or_else(|| format!("check {var}"))?;
                 let mut value = header::HeaderValue::from_str(&format!("{prefix}{secret}"))

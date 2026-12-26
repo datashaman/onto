@@ -188,7 +188,7 @@ impl Remote {
         if force {
             state.cache = None;
         }
-        let endpoint = Endpoint::load(&self.alias, &c.auth)?;
+        let endpoint = Endpoint::load(&self.alias, &c.auth).await?;
         if let Some(cache) = &state.cache
             && cache.until > Instant::now()
             && cache.identity == endpoint.identity
@@ -258,7 +258,7 @@ pub async fn metadata(ob: &Object, budget: &mut Budget) -> Result<Table> {
     let remote = ob.remote.as_ref().ok_or("missing binding")?;
     let c = ob.http.as_ref().unwrap();
     let mut state = remote.state.lock().await;
-    let endpoint = Endpoint::load(&remote.alias, &c.auth)?;
+    let endpoint = Endpoint::load(&remote.alias, &c.auth).await?;
     let rows = tokio::time::timeout(DEADLINE, endpoint.fetch(c, budget, &mut state)).await??;
     table(rows, None)
 }
@@ -356,7 +356,7 @@ pub async fn discover(input: &str, mut args: &[&str]) -> Result<BTreeMap<String,
     };
     let config: Config = serde_json::from_value(opts.clone())?;
     config.check()?;
-    let endpoint = Endpoint::load(&alias.to_ascii_uppercase(), &config.auth)?;
+    let endpoint = Endpoint::load(&alias.to_ascii_uppercase(), &config.auth).await?;
     if endpoint.url != url {
         return Err("endpoint does not match alias HTTP_URL".into());
     }
