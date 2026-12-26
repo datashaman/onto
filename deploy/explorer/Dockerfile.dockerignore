@@ -6,3 +6,4 @@
 !src/serve/graph.js
 !src/serve/explorer.js
 !src/serve/identities.js
+!deploy/explorer/admin.html

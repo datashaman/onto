@@ -1,0 +1,6 @@
+services:
+  explorer:
+    environment:
+      ADMIN_SUBJECTS: ${ADMIN_SUBJECTS:?space-separated operator IDs}
+    group_add: ["${ADMIN_GID:?onto-admin group ID}"]
+    volumes: ["/run/onto-admin:/run/onto-admin:ro"]

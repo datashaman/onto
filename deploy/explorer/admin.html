@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Onto · Administration</title>
+<link rel="stylesheet" href="/explore/app.css">
+<script type="module" src="/explore/admin.js"></script>
+</head>
+<body id="console">
+<header><div class="bar"><strong>Onto</strong><span>Administration</span>
+<a href="/explore">Back to Explorer</a></div></header>
+<main>
+<h1>People and access</h1>
+<p id="message" role="status">Loading accounts…</p>
+<div id="panel" hidden>
+<div class="columns">
+<aside>
+<small>PEOPLE</small>
+<label>User<select id="people"></select></label>
+<div id="account" class="bar"><button id="reset">Reset password</button><button id="disable">Disable</button></div>
+<hr>
+<form id="create"><label>New username<input id="username" required maxlength="64" pattern="[a-z0-9][a-z0-9_.@\-]{0,63}" autocomplete="off"></label>
+<button class="primary">Create user</button></form>
+</aside>
+<article>
+<small id="state"></small>
+<h2 id="title"></h2>
+<div id="grants"></div>
+<form id="assign" hidden>
+<div class="bar">
+<label>Workspace<select id="spaces"></select></label>
+<label id="new">New workspace name<input id="label" pattern="[a-zA-Z0-9_\-]{1,64}" maxlength="64" required></label>
+<label>Tenant<select id="tenant" required></select></label>
+<label>Purpose<select id="purpose" required></select></label>
+</div>
+<section><h2>Review permissions</h2><div id="preview"></div></section>
+<button class="primary" id="save">Save assignment</button>
+</form>
+</article>
+</div>
+<article><small>ADMINISTRATION</small><h2>Recent changes</h2>
+<p>Last 50 operations in UTC. Open a change to see the operator and assignment details.</p>
+<div id="history"></div></article>
+</div>
+<dialog aria-labelledby="issued"><h2 id="issued">Temporary password</h2>
+<p>Share privately. The user must change this at first sign-in.</p>
+<label>One-time display<input id="password" readonly autocomplete="off"></label>
+<form method="dialog"><button class="primary">Done</button></form></dialog>
+</main>
+</body>
+</html>
