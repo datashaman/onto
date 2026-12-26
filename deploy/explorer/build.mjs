@@ -64,6 +64,9 @@ const html=read('index.html').replaceAll('Local explorer','Explorer')
 <p>Use the same column on every included object. Leave both blank to share all rows.</p>
 <div class="pair"><label>Column<input id="tenantColumn" placeholder="region"></label>
 <label>Keep rows equal to<input id="tenantValue" placeholder="north"></label></div>
+<h2>Reconciliation</h2>
+<label>Reference check SQL (optional)<textarea id="reconcile" rows="4" maxlength="16384" placeholder="SELECT SUM(amount) AS actual, CAST(500 AS BIGINT) AS expected FROM Orders"></textarea></label>
+<p>Return one row with two equal integers or decimals of the same type. Use an independent reference for the same population. This check runs with the workspace permissions and tenant filter before publication and every refresh. A mismatch keeps the previous project data for all workspaces.</p>
 <section id="review" aria-live="polite"></section>
 <p role="alert" id="editError"></p>
 <div class="bar"><button class="primary" id="publishButton">Publish workspace</button>
