@@ -406,3 +406,92 @@ remove the assignment, reload and verify the old session is refused.
 Run `python3 deploy/explorer/users.py disable casey` to disable the user
 and end their Keycloak sessions. Use `reset casey` to issue a temporary
 replacement password.
+
+### Administer hosted Explorer
+
+Open **Administration** from the Explorer header after signing in as an
+operator. The console is optional. Only subjects explicitly configured on
+the host have access. Workspace membership never grants administrator rights.
+
+1. Enter a lowercase username under **People** and select **Create user**.
+   Share the temporary password privately. Closing the dialog clears it.
+   If delivery fails, select the account and use **Reset password**.
+2. Select the person, choose a workspace, then choose a purpose. To create a
+   workspace, choose **Create workspace…**, enter its name and pick an existing
+   tenant. The name identifies one tenant. Each member can have a different
+   purpose.
+3. Review the fields, row filters, quality checks, actions and reviews before
+   confirming. Explorer only reads data. A direct MCP client needs its own
+   token and remains subject to the policy and source restrictions.
+4. Select **Assign workspace**. The server validates the policy and reloads
+   it. This ends current MCP sessions. Reconnect clients and reload Explorer.
+5. To change a purpose, select the same person and workspace and save the new
+   purpose. **Revoke** removes one membership. A workspace exists from its
+   first assignment until you remove its last member. To rename one, create
+   the new assignments and revoke the old ones.
+
+**Disable** ends Keycloak sessions and leaves grants in the policy. Revoke
+them as well when offboarding someone. Resetting a password also signs the
+person out. Protected administrator accounts require the host operator.
+**Recent changes** shows the last 50 console operations including failed
+attempts that reached the save step. Expand a row for the operator ID and
+assignment changes. Check the actual account and policy before retrying an
+interrupted operation. Keycloak and the policy file have separate commits.
+
+#### Enable the console on a Compose host
+
+The [operator service](../deploy/explorer/admin.py) targets the Linux
+deployment kit under `/opt/onto` with systemd, Python 3.11+, PyYAML 6,
+Docker Compose and loopback metrics on port 8080. It runs privileged host
+commands to validate and reload the policy. Install only reviewed, root-owned
+code and keep the Compose project, secrets and systemd units root-controlled.
+The browser container has no Docker socket. Keep its control socket private.
+
+Use a dedicated realm for Explorer users. Configure Keycloak to return the
+immutable user subject in both the ID token and introspection. Check the
+`sub` mapper if the realm lacks the basic scope. Use the same management
+client as the operator helper above. The service reads the existing
+introspection credentials from `private/client_id` and `private/client_secret`.
+Create a root-only `/etc/onto-admin.env` with the following settings.
+
+```sh
+ISSUER=http://127.0.0.1:8180/realms/onto
+MANAGER_ID=onto-user-manager
+MANAGER_SECRET_FILE=/opt/onto/private/user-manager
+ADMIN_SUBJECTS="replace-with-operator-uuid"
+EXPLORER_CLIENT=explorer
+```
+
+Use space-separated UUIDs for multiple operators. Only accounts created in
+the console are managed by default. To enroll existing ordinary accounts,
+set `MANAGED_SUBJECTS` to their space-separated UUIDs. This authorizes
+password resets and disabling those accounts. Never enroll privileged or
+service identities. The operator list takes precedence.
+
+From the source checkout, install the socket and its handler as root.
+
+```sh
+groupadd --system onto-admin
+install -d /opt/onto/admin
+install -m644 deploy/explorer/admin.py deploy/explorer/users.py /opt/onto/admin/
+install -m644 deploy/explorer/onto-admin* /etc/systemd/system/
+systemctl daemon-reload
+systemctl enable --now onto-admin.socket
+```
+
+Set `ADMIN_SUBJECTS` to the same value in the Explorer environment and
+`ADMIN_GID` to the numeric ID from `getent group onto-admin`. Include
+[the console override](../deploy/explorer/admin.compose.yaml) whenever
+starting Explorer. Use the same project name and environment as before.
+
+```sh
+docker compose -f deploy/explorer/compose.yaml -f deploy/explorer/admin.compose.yaml up -d --build
+```
+
+Use a block list for `security.assignments` in `project/ontology.yaml`.
+Keep at least one assignment. The console rewrites that list, so keep comments
+outside it. Coordinate manual edits with the operator. Projects with
+reconciliation policies require offline review. Back up the project, Keycloak
+database, operator configuration and `private/admin.sqlite` together.
+This SQLite file holds managed IDs and console history. The shared data
+access audit remains in PostgreSQL.
