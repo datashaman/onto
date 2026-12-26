@@ -1,7 +1,7 @@
 """Authenticated private projects. Only the disposable worker parses user files."""
 import base64
 from contextlib import closing
-import hashlib
+import workspaces
 import json
 from pathlib import Path
 import re
@@ -23,7 +23,7 @@ def worker(payload):
     # No bind mounts, network, credentials or shared cache. Bound stdout before decoding it.
     cmd = ["docker", "run", "--rm", "-i", "--network=none", "--read-only", "--cap-drop=ALL",
            "--security-opt=no-new-privileges", "--pids-limit=64", "--memory=768m", "--cpus=1",
-           "--log-driver=none", "--tmpfs=/tmp:rw,noexec,nosuid,size=96m", "onto-project:1.30.0"]
+           "--log-driver=none", "--tmpfs=/tmp:rw,noexec,nosuid,size=96m", "onto-project:1.31.0"]
     with tempfile.TemporaryFile() as out:
         result = subprocess.run(cmd, input=json.dumps(payload).encode(), stdout=out,
                                 stderr=subprocess.DEVNULL, timeout=60)
@@ -56,10 +56,12 @@ def upload(req):
     return files, keys
 
 
-def handle(db, req):
+def handle(db, req, issuer, owner):
     op = req["operation"]
+    if op in ("edit", "publish", "unpublish"):
+        return workspaces.edit(db, issuer, req, worker)
     if op == "list":
-        return dict(projects=[dict(id=k, name=n) for k, n in db.execute("select id,name from projects order by name")])
+        return dict(projects=[dict(id=k, name=n) for k, n in db.execute("select id,name from projects order by name")] + workspaces.shared(ROOT, owner, req, worker))
     if op == "create":
         name = req["name"].strip()
         if not name.isprintable() or not 1 <= len(name) <= 64:
@@ -78,11 +80,14 @@ def handle(db, req):
     key = req["id"]
     if op == "delete":
         with db:
+            db.execute("delete from spaces where project=?", (key,))
             if db.execute("delete from projects where id=?", (key,)).rowcount != 1:
                 raise Refused("Project unavailable")
         return {}
     if op != "read" or req["tool"] not in ("describe", "query", "get") or len(json.dumps(req["args"])) > 65536:
         raise Refused("Read-only project")
+    if key.startswith("shared-"):
+        return workspaces.shared(ROOT, owner, req, worker)
     row = db.execute("select files,ontology from projects where id=?", (key,)).fetchone()
     if not row:
         raise Refused("Project unavailable")
@@ -90,12 +95,13 @@ def handle(db, req):
 
 
 def projects(issuer, subject, req):
-    owner = hashlib.sha256(json.dumps([issuer, subject]).encode()).hexdigest()
+    owner = workspaces.identity(issuer, subject)
     with closing(sqlite3.connect(ROOT / (owner + ".sqlite"), timeout=10)) as db:
         db.execute("pragma secure_delete=on")
         db.execute("create table if not exists projects(id text primary key,name text unique,files text,ontology text)")
         db.execute("create table if not exists activity(time text default current_timestamp, project text, operation text)")
-        result = handle(db, req)
+        workspaces.setup(db)
+        result = handle(db, req, issuer, owner)
         op = req["operation"]
         if op != "list":
             with db:

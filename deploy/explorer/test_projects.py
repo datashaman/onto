@@ -65,3 +65,39 @@ class Projects(unittest.TestCase):
                     create("x.csv", b"x", ["--guided"]), create("x.csv", b"x" * (projects.LIMIT + 1))]:
             with self.assertRaises(projects.Refused):
                 projects.upload(req)
+
+    @patch("workspaces.users.directory")
+    def test_publish_and_revoke(self, directory):
+        directory.return_value.return_value = [dict(id="bob", enabled=True)]
+        def call(req, who="alice"):
+            return projects.projects("issuer", who, req)
+        upload = create("Orders.csv", b"id,region,amount,private,buyer_id\n1,east,450,secret,4\n2,west,900,hidden,5\n", ["Orders=id"])
+        upload["files"].update(create("Buyers.csv", b"id,region,name\n4,east,May\n5,west,Lee\n")["files"])
+        key = call(upload)["id"]
+        spec = dict(members=["bob"], purpose="sales", column="region", value="east", reads=["Orders.id", "Orders.amount", "Orders.buyer_id", "Buyers.id", "Buyers.name"],
+                    links=[dict(source="Orders", via="buyer_id", target="Buyers", label="buyer")])
+        publish = dict(operation="publish", id=key, name="East", spec=spec)
+        call(publish)
+        item, = call(dict(operation="list"), "bob")["projects"]
+        read = dict(operation="read", id=item["id"], tool="query", args=dict(sql="SELECT * FROM Orders", format="json"))
+        result = call(read, "bob")["result"]["content"][0]["text"]
+        self.assertIn("450", result)
+        for value in ("900", "secret", "hidden"):
+            self.assertNotIn(value, result)
+        def get(value):
+            return call(dict(read, tool="get", args=dict(object="Orders", key=value)), "bob")["result"]
+        self.assertIn("May", get("1")["content"][0]["text"])
+        self.assertTrue(get("2")["isError"])
+        raw = call(dict(read, args=dict(sql="select * from onto_input_0", format="json")), "bob")
+        self.assertEqual(json.loads(raw["result"]["content"][0]["text"]), [])
+        with self.assertRaises(projects.Refused):
+            call(dict(operation="edit", id=key), "bob")
+        for operation in ("edit","delete","read"):
+            with self.assertRaises(projects.Refused):
+                call(dict(read, operation=operation), "eve")
+        with self.assertRaises(projects.Refused):
+            call(dict(publish, spec=dict(spec, column="missing")))
+        space, = call(dict(operation="edit", id=key))["workspaces"]
+        call(dict(operation="unpublish", id=key, workspace=space["id"], version=space["version"]))
+        with self.assertRaises(projects.Refused):
+            call(read, "bob")
