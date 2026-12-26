@@ -150,6 +150,8 @@ class Projects(unittest.TestCase):
             self.assertEqual(shared["warning"], "Upstream refresh failed")
             self.assertEqual(shared["sourceAt"], summary()["sourceAt"])
             self.assertFalse({"history", "connection", "transform"} & shared.keys())
+            read = call("read", "bob", id=shared["id"], tool="describe", args={})
+            self.assertEqual(read["warning"], shared["warning"])
             self.assertEqual(call("list")["projects"][0]["history"][0]["outcome"], "Schema change")
             registry.unlink()
             with self.assertRaises(projects.Refused):

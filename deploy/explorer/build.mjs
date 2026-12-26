@@ -101,7 +101,7 @@ body:has(#projects:not([hidden])) #login {margin:3vh auto;max-width:540px;box-sh
 #projects p {font-size:14px;margin:10px 0;white-space:pre-wrap}
 #projectList .bar {margin-top:14px;border-top:1px solid #d7dfd8;padding-top:12px}
 #projectList button:first-child {text-align:left;overflow-wrap:anywhere;flex:1}
-#projectList button:last-child,#projectStatus.error {color:#923415}
+#projectList button:last-child,#projectList .stale,#projectStatus.error {color:#923415}
 #sqlOptions {border:0;padding:0;margin:16px 0;min-width:0}
 #projectList pre {white-space:pre-wrap;overflow-wrap:anywhere}
 #upload {margin:12px 0 20px}
