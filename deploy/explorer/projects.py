@@ -24,7 +24,7 @@ def worker(payload, *, connector=False):
     # Only host-approved imports have network access. Never forward a browser payload to that worker.
     cmd = ["docker", "run", "--rm", "-i", "--network=bridge" if connector else "--network=none", "--read-only", "--cap-drop=ALL",
            "--security-opt=no-new-privileges", "--pids-limit=64", "--memory=768m", "--cpus=1",
-           "--log-driver=none", "--tmpfs=/tmp:rw,noexec,nosuid,size=96m", "onto-project:1.33.0"]
+           "--log-driver=none", "--tmpfs=/tmp:rw,noexec,nosuid,size=96m", "onto-project:1.34.0"]
     if connector:
         cmd[4:4] = ["--entrypoint", "timeout"]
         cmd.extend(["-k", "2", "35", "python3", "-B", "/source_worker.py"])
