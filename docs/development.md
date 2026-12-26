@@ -80,7 +80,8 @@ Rust tests exercise OAuth with synthetic responses and an in-memory credential s
 On macOS, `cargo test` also writes, reopens and removes a synthetic entry
 under a unique service name in the unlocked Keychain. The macOS packaging
 job runs this test against a temporary keychain before uploading artifacts.
-On Linux with an unlocked desktop keyring, run
+Linux CI runs the same test on every PR and on `main` using a temporary GNOME
+Keyring in a private D-Bus session. To run it locally on Linux with an unlocked desktop keyring, use
 `cargo test --locked auth::tests::native_round_trip -- --ignored --exact`.
 Use [the Google authentication release gates](specs/google-auth.md#release-gates)
 to check the native store and browser with both packaged binaries. Keep live grants out of CI. Before release, repeat the
