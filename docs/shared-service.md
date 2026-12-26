@@ -550,6 +550,42 @@ To accept a different layout, import a new project and review its grants.
 Removing a connection stops future imports and refreshes. Previously saved
 copies and published workspaces remain accessible until removed.
 
+### Materialize a SQL result
+
+Choose **New project** and select **SQL from** one of your own projects.
+Enter a read-only query against its saved objects. For example, with an
+uploaded `Orders.csv` containing `id` and `amount`, try
+
+```sql
+SELECT id, CAST(amount AS BIGINT) * 2 AS total FROM Orders
+```
+
+Use `Results` as the output object and `id` as the unique key. Choose
+**Materialize project**. The new private project holds the result and
+the saved SQL. Do not include secrets in SQL. Shared workspace members
+cannot inspect the recipe. If the input ontology contains identifier fields,
+all result fields require justification because SQL can rename columns.
+Review the fields before publishing a workspace.
+
+Queries run offline against one project and may join its objects. They
+cannot use another owner's shared workspace as input. Results must contain
+at least one row and fit in 8 MiB of newline-delimited JSON. To change the
+query, create another project. Delete dependent results before their input.
+
+### Refresh automatically
+
+Connected and SQL projects start in **Manual** mode. Select **Hourly** or
+**Daily** to schedule replacements. Explorer shows the next due time in
+UTC. The host checks every five minutes and processes due projects in
+creation order for each enabled account. A SQL refresh reads the last
+saved input, even if its own connection failed to refresh. Schedule the
+input too if you need fresh source data.
+
+Failed refreshes keep the last successful snapshot. Choose **Refresh**
+to diagnose a failure. The next scheduled run retries automatically.
+Choose **Manual** to stop future runs. Removing a connection blocks new
+source reads but leaves its saved snapshots available for SQL.
+
 ### Register a connection
 
 On the Compose host, create `/opt/onto/private/sources.json` as a root-owned
@@ -640,16 +676,16 @@ and backups. Enabling uploads allows every signed-in Explorer account with
 a valid Onto token to store files. Keep account creation restricted.
 
 Run these commands as root from the matching source release on the Linux
-Compose host. The worker image uses the locally built `onto:1.32.0` engine.
+Compose host. The worker image uses the locally built `onto:1.33.0` engine.
 Rebuild the worker when upgrading the engine.
 
 ```sh
 install -d -m700 /opt/onto/projects
-install -m644 deploy/explorer/{admin,users,projects,workspaces,sources}.py /opt/onto/admin/
+install -m644 deploy/explorer/{admin,users,projects,workspaces,sources,refresh}.py /opt/onto/admin/
 install -m644 deploy/explorer/onto-projects* /etc/systemd/system/
-docker build -f deploy/explorer/Project.Dockerfile -t onto-project:1.32.0 deploy/explorer
+docker build -f deploy/explorer/Project.Dockerfile -t onto-project:1.33.0 deploy/explorer
 systemctl daemon-reload
-systemctl enable --now onto-projects.socket
+systemctl enable --now onto-projects.socket onto-projects-refresh.timer
 ```
 
 Set `ONTO_PROJECTS=1` in the Explorer Compose environment and rebuild Explorer
@@ -661,8 +697,8 @@ a private SQLite file using the issuer and immutable user ID. The host
 checks workspace memberships across these files when listing or opening shared views. Back up
 `/opt/onto/projects` using SQLite's backup API and restrict access to host
 operators. Each database stores the source files, ontology and up to 10,000
-successful operations with project ID and timestamp. It excludes SQL text,
-results and reasons. The worker's local edit store is temporary. The shared
+successful operations with project ID and timestamp. The activity log excludes SQL text,
+results and reasons. Backups include saved SQL recipes and their results. The worker's local edit store is temporary. The shared
 service's PostgreSQL audit covers shared workspaces only.
 
 The host passes one project's input to each disposable worker over stdin.
