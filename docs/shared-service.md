@@ -9,8 +9,7 @@ silent overwrites and retry keys to prevent duplicate corrections.
 
 1. Copy the [sales example](specs/security.md#configuration-contract) into
    `ontology.yaml`. Set the public resource URL ending in `/mcp`, issuer,
-   introspection endpoint and assignments. Each subject and client pair
-   gets one tenant and purpose. Keep the dataset ID stable across restarts.
+   introspection endpoint and assignments. Each assignment selects one tenant and purpose. Use [named workspaces](#named-workspaces) for multiple assignments per subject and client. Keep the dataset ID stable across restarts.
 2. Give every source a private text `tenant_key`. Keys must be unique within
    a tenant. Map composite PostgreSQL keys manually. To restrict orders to
    their owner, add `filters: { Order: { owner_id: subject } }` under the purpose.
@@ -316,3 +315,94 @@ when switching. The server rechecks the assignment on each request. A workspace
 is a selector for an existing grant. Tenant filters still enforce row isolation.
 Include `workspace` in row policy tests for named grants. To revoke a grant,
 remove the assignment and activate the reviewed policy as usual.
+
+## Sign in to hosted Explorer
+
+Open `/explore` on your team's Onto host. Choose **Sign in**, complete the
+Keycloak prompts, select a workspace and choose **Open workspace**. If the
+list is empty, ask your operator to check the subject and client ID on your
+assignment. **Switch workspace** closes the current MCP session and clears
+the view. The browser can browse, query and follow links. Shared edits and
+reviews still go through authorized clients.
+
+Expand **Connect an MCP client** for the URL and headers for the selected
+workspace. Register that client separately with your issuer and give it its
+own assignment. Use the access token issued to that client. A typical
+request uses these headers.
+
+```http
+Authorization: Bearer <access token>
+Onto-Workspace: east
+```
+
+The Explorer session survives page reloads for up to eight hours. It ends
+earlier if the service restarts or the provider refuses renewal. **Sign out**
+removes the server session and clears its cookie. Other applications using
+the identity provider may still be signed in. Explorer requires a fresh
+login on the next visit.
+
+### Deploy the browser service
+
+Use the optional [Explorer Compose file](../deploy/explorer/compose.yaml)
+on the Linux host running the shared server. Keep Onto on loopback port
+8080 and Explorer on loopback port 8280. The browser service sends bearer
+tokens to the local shared listener. Never expose the local-user server.
+
+1. Create a confidential OpenID Connect client in Keycloak, for example
+   `explorer`. Enable standard flow with PKCE S256. Turn off direct access grants
+   and service accounts. Set the exact redirect URI to
+   `https://onto.example.org/explore/callback`. Request `openid onto:use`.
+   Include the exact MCP resource URL and the introspection client in the
+   access token audiences. Check that introspection returns the user subject,
+   client ID, issuer, expiry and scope.
+2. Keep the client secret outside the checkout in a private directory.
+   Allow the container's UID 1000 to read the mounted file. Keep the user
+   manager credentials separate from both runtime services.
+3. Serve the [Explorer routes](../deploy/explorer/Caddyfile) behind HTTPS.
+   Proxy `/explore` and `/explore/*` to the browser service without rewriting
+   paths. Preserve Origin and cookies. Disable caching and redact OAuth
+   callbacks, cookies and authorization headers from logs. The issuer must
+   allow discovery, browser login, token exchange and revocation. Keep the
+   Keycloak admin API private.
+4. From the tagged repository root, run the following with your own URLs.
+
+```sh
+export ORIGIN=https://onto.example.org
+export ISSUER=https://identity.example.org/realms/onto
+export CLIENT_ID=explorer
+export CLIENT_SECRET_FILE=/srv/onto/private/explorer
+docker compose -p onto-browser -f deploy/explorer/compose.yaml up --build -d
+```
+
+The service uses one in-memory session store. Run one instance. Allow the
+proxy to forward `Onto-Workspace` and `Mcp-Session-Id` on MCP requests.
+No browser cookie authenticates a direct call to `/mcp`.
+
+### Manage users and purposes
+
+Use Keycloak's admin console or the optional [operator helper](../deploy/explorer/users.py).
+The helper requires a separate confidential service account authorized
+to manage users in the target realm. Give it the Keycloak admin API
+audience and the realm management role for managing users. Run it on a
+trusted host. The create and reset commands print a temporary password.
+Deliver it privately and keep it out of logs.
+
+```sh
+export ISSUER=https://identity.example.org/realms/onto
+export MANAGER_ID=onto-user-manager
+export MANAGER_SECRET_FILE=/srv/onto/private/user-manager
+python3 deploy/explorer/users.py create casey
+python3 deploy/explorer/users.py list
+```
+
+Copy the immutable user ID from the list into `subject` in the
+[named workspace](#named-workspaces) example. Choose an existing purpose,
+validate the policy and reload the shared service. Creating a login grants
+no data access by itself. Test that the user sees only their assigned
+workspaces and that switching starts a new session.
+
+For a purpose change, update the assignment and reload. To remove access,
+remove the assignment, reload and verify the old session is refused.
+Run `python3 deploy/explorer/users.py disable casey` to disable the user
+and end their Keycloak sessions. Use `reset casey` to issue a temporary
+replacement password.

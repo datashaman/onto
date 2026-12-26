@@ -95,7 +95,7 @@ granted by default. Review the plan, save and let Onto run the policy tests.
 
 Choose **y** to open Explorer. Paste the token from the private file named
 in the terminal. Stop with Ctrl-C and reopen with `onto serve --local local`.
-Keep this server on your machine. For teams, see the [shared service](docs/shared-service.md).
+Keep this server on your machine. For teams, see the [shared service](docs/shared-service.md) and [hosted Explorer](docs/shared-service.md#sign-in-to-hosted-explorer).
 
 For scripts, `onto init ./data` creates a project with all reads denied.
 [Review the grants and policy tests](docs/usage.md#grant-read-access) before serving.
