@@ -600,6 +600,41 @@ or saved SQL. Changing the definition does not recalculate the value.
 Edit or remove the metric and republish to change what members see.
 Other workspaces keep their own definitions.
 
+### Verify a workspace total before publishing
+
+In **Workspaces**, add one optional **Reference check SQL** query under
+**Reconciliation**. Compare the aggregate with an independently confirmed
+value for the same dates, units and population. For example, if Finance
+confirmed 500 cents in paid orders for a closed period, use
+
+```sql
+SELECT SUM(CAST(amount_cents AS BIGINT)) AS actual,
+       CAST(500 AS BIGINT) AS expected
+FROM Orders
+WHERE status = 'paid' AND month_id = '2026-01'
+```
+
+Use a fixed value only for a closed period. For a changing total, select
+the expected amount from a separate reference object in the same project.
+The query runs offline under the workspace purpose and tenant filter.
+Only select fields members can read without justification. Members see
+the outcome. The owner can inspect and change the saved SQL.
+
+The same rules as `onto test metrics` apply. Return exactly one row and
+two equal, non-null integers or decimals of the same type, including
+precision and scale. A mismatch, query error or timeout blocks publication.
+An existing workspace keeps its previous definition and permissions.
+
+Every manual or scheduled refresh checks the candidate snapshot against
+all published reference checks before replacing the project's data. If
+any check fails, all workspaces keep the previous data. Look in **Refresh
+history** for the failure category. A passing check applies to the saved
+snapshot and can appear alongside a stale-input warning.
+
+Clear the query and republish to remove a check. Unpublishing also removes
+it and always allows revocation. Existing workspaces have no reference
+check until their owner adds one.
+
 ### Refresh automatically
 
 Connected and SQL projects start in **Manual** mode. Select **Hourly** or
@@ -719,14 +754,14 @@ and backups. Enabling uploads allows every signed-in Explorer account with
 a valid Onto token to store files. Keep account creation restricted.
 
 Run these commands as root from the matching source release on the Linux
-Compose host. The worker image uses the locally built `onto:1.35.0` engine.
+Compose host. The worker image uses the locally built `onto:1.36.0` engine.
 Rebuild the worker when upgrading the engine.
 
 ```sh
 install -d -m700 /opt/onto/projects
 install -m644 deploy/explorer/{admin,users,projects,workspaces,sources,refresh}.py /opt/onto/admin/
 install -m644 deploy/explorer/onto-projects* /etc/systemd/system/
-docker build -f deploy/explorer/Project.Dockerfile -t onto-project:1.35.0 deploy/explorer
+docker build -f deploy/explorer/Project.Dockerfile -t onto-project:1.36.0 deploy/explorer
 systemctl daemon-reload
 systemctl enable --now onto-projects.socket onto-projects-refresh.timer
 ```

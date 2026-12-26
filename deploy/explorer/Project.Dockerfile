@@ -1,4 +1,4 @@
-ARG ENGINE=onto:1.35.0
+ARG ENGINE=onto:1.36.0
 FROM ${ENGINE} AS engine
 FROM python:3.13-slim-trixie
 COPY --from=engine /usr/local/bin/onto /usr/local/bin/onto
