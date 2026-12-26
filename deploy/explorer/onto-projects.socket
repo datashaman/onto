@@ -1,0 +1,9 @@
+[Socket]
+ListenStream=/run/onto-admin/projects
+SocketMode=0660
+SocketGroup=onto-admin
+Accept=yes
+MaxConnections=4
+
+[Install]
+WantedBy=sockets.target

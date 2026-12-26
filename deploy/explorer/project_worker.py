@@ -1,0 +1,64 @@
+"""Run once inside an offline container with a disposable working directory."""
+import base64
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+INIT = dict(protocolVersion="2025-11-25", capabilities={}, clientInfo=dict(name="projects", version="1"))
+
+
+def rpc(tool, args):
+    with subprocess.Popen(["onto", "mcp", "local"], stdin=subprocess.PIPE, stdout=subprocess.PIPE) as proc:
+        def send(method, params, seq=None):
+            msg = dict(jsonrpc="2.0", method=method, params=params)
+            if seq:
+                msg["id"] = seq
+            proc.stdin.write(json.dumps(msg).encode() + b"\n")
+            proc.stdin.flush()
+            if seq:
+                return json.loads(proc.stdout.readline(1500000))["result"]
+        try:
+            send("initialize", INIT, 1)
+            send("notifications/initialized", {})
+            return send("tools/call", dict(name=tool, arguments=args), 2)
+        finally:
+            proc.kill()
+
+
+def run(req):
+    Path("data").mkdir()
+    source = "./data"
+    for name, content in req["files"].items():
+        raw = base64.b64decode(content, validate=True)
+        if name.endswith(".json") and raw.lstrip().startswith(b"["):
+            raw = b"\n".join(json.dumps(row, ensure_ascii=False).encode() for row in json.loads(raw))
+        if name.endswith(".xlsx"):
+            source = "./data/" + name
+        (Path("data") / name).write_bytes(raw)
+    config = Path("ontology.yaml")
+    if "ontology" in req:
+        config.write_text(req["ontology"])
+        return dict(result=rpc(req["tool"], req["args"]))
+    init = subprocess.run(["onto", "init", source, *req["keys"]], capture_output=True, text=True)
+    report = init.stdout + init.stderr
+    if init.returncode or (source == "./data" and "Skipped " in init.stderr):
+        return dict(error="Discovery failed. Check headers and unique keys.\n" + report[:1800])
+    # Only an owner can call these three read tools. Keep identifier tags and require reasons.
+    policy = config.read_text()
+    suffix = "purposes:\n  local:\n    reads: []\nactions: {}\n"
+    if not policy.endswith(suffix):
+        return dict(error="Unexpected generated policy")
+    policy = policy[:-len(suffix)] + suffix.replace("[]", '["*"]')
+    config.write_text(policy)
+    if rpc("describe", {}).get("isError"):
+        return dict(error="Cannot open generated project")
+    return dict(ontology=policy, summary=report.split("Created ontology.yaml")[0][:2000])
+
+
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory() as folder:
+        os.chdir(folder)
+        print(json.dumps(run(json.load(sys.stdin))))
