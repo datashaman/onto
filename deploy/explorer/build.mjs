@@ -20,6 +20,12 @@ const html=read('index.html').replaceAll('Local explorer','Explorer')
 <label>Project name<input id="projectName" required maxlength="64" placeholder="Monthly sales"></label>
 <label>Source<select id="source"><option value="">Upload files</option></select></label>
 <p id="sourceNote"></p>
+<fieldset id="sqlOptions" hidden disabled>
+<legend>Materialize a query</legend>
+<label>Read-only SQL<textarea id="transformSql" rows="5" maxlength="16384" required placeholder="SELECT id, CAST(amount AS BIGINT) * 2 AS total FROM Orders"></textarea></label>
+<label>Output object<input id="outputObject" required value="Results" maxlength="64"></label>
+<label>Unique key column<input id="outputKey" required value="id" maxlength="64"></label>
+</fieldset>
 <div id="fileOptions">
 <label>Data files<input type="file" multiple required id="files" accept=".csv,.json,.parquet,.xlsx"></label>
 <p>Up to 10 CSV, JSON or Parquet files, or one Excel workbook. 8 MiB total. Excel includes hidden rows and columns.</p>
@@ -28,7 +34,7 @@ const html=read('index.html').replaceAll('Local explorer','Explorer')
 <p>Use file names without extensions or Excel sheet names. Separate pairs with spaces.</p></details>
 </div>
 <p>Imported data stays on this server until you delete the project. Your private workspace includes all discovered fields. You choose what to publish.</p>
-<button class="primary">Import files</button> <button type="button" id="cancelUpload">Cancel</button>
+<button class="primary" id="saveProject">Import files</button> <button type="button" id="cancelUpload">Cancel</button>
 </form>
 <div id="projectList"></div>
 </section>
@@ -96,6 +102,8 @@ body:has(#projects:not([hidden])) #login {margin:3vh auto;max-width:540px;box-sh
 #projectList .bar {margin-top:14px;border-top:1px solid #d7dfd8;padding-top:12px}
 #projectList button:first-child {text-align:left;overflow-wrap:anywhere;flex:1}
 #projectList button:last-child,#projectStatus.error {color:#923415}
+#sqlOptions {border:0;padding:0;margin:16px 0;min-width:0}
+#projectList pre {white-space:pre-wrap;overflow-wrap:anywhere}
 #upload {margin:12px 0 20px}
 #advanced {margin:16px 0}
 `);

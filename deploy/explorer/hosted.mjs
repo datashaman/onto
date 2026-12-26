@@ -71,16 +71,20 @@ async function loadProjects(summary) {
   const source=el('source');
   source.replaceChildren(new Option('Upload files',''));
   for (const [alias,kind] of Object.entries(connections)) source.add(new Option(alias+' · '+kind,alias));
+  for (const p of projects) if (!p.shared) source.add(new Option('SQL from '+p.name,'sql:'+p.id));
   source.onchange=()=>{
+    const sql=source.value.startsWith('sql:');
+    el('sqlOptions').hidden=el('sqlOptions').disabled=!sql;
+    text('saveProject',sql?'Materialize project':source.value?'Import snapshot':'Import files');
     const connected=!!source.value;
     el('fileOptions').hidden=el('files').disabled=connected;
-    text('sourceNote',connected?'Import a private copy. Refresh replaces it for you and all published workspaces.':
-      source.options.length===1?'Ask your operator to enable PostgreSQL, MySQL, S3 or Google Sheets for your account.':'');
+    text('sourceNote',sql?'Run against the saved snapshot. SQL is stored with this private result. Return at least one row and at most 8 MiB.':connected?'Import a private copy. Refresh replaces it for you and all published workspaces.':
+      Object.keys(connections).length===0?'Ask your operator to enable PostgreSQL, MySQL, S3 or Google Sheets for your account.':'');
   };
   source.onchange();
   savedProjects=projects;
   el('projectList').replaceChildren();
-  for (const {id,name,shared,connection,refreshed} of projects) {
+  for (const {id,name,shared,connection,refreshed,transform,hours=0,due,status} of projects) {
     const row=document.createElement('div');
     row.className='bar';
     const open=document.createElement('button'), remove=document.createElement('button');
@@ -106,12 +110,13 @@ async function loadProjects(summary) {
       edit.textContent='Workspaces';
       edit.onclick=()=>openEditor(id,name).catch(projectError);
       row.append(edit);
-      if (connection) {
+      if (connection || transform) {
+        const input=transform?projectName(transform.input):connection;
         const refresh=document.createElement('button');
         refresh.textContent='Refresh';
-        refresh.disabled=!Object.hasOwn(connections,connection);
+        refresh.disabled=!!connection&&!Object.hasOwn(connections,connection);
         refresh.onclick=async()=>{
-          if (!confirm('Replace '+name+' from '+connection+'? Members of published workspaces will see refreshed data.')) return;
+          if (!confirm('Replace '+name+' from '+input+'? Members of published workspaces will see refreshed data.')) return;
           el('projects').inert=true;
           projectMessage('Refreshing '+name+'…');
           try {
@@ -121,8 +126,42 @@ async function loadProjects(summary) {
           finally {el('projects').inert=false}
         };
         row.append(refresh);
-        const note=document.createElement('p');
-        note.textContent=connection+' · Last import '+refreshed+' UTC'+(refresh.disabled?' · Connection unavailable':'');
+        const note=document.createElement('div');
+        const info=document.createElement('p');
+        info.textContent=input+' · Last refresh '+refreshed+' UTC'+(refresh.disabled?' · Connection unavailable':'');
+        note.append(info);
+        if (transform) {
+          const details=document.createElement('details'), title=document.createElement('summary'), sql=document.createElement('pre');
+          title.textContent='Saved SQL · '+transform.object+' · Key '+transform.key;
+          sql.textContent=transform.sql;
+          details.append(title,sql);
+          note.append(details);
+        }
+        const label=document.createElement('label'), schedule=document.createElement('select');
+        label.textContent='Refresh '+name;
+        for (const [value,title] of [[0,'Manual'],[1,'Hourly'],[24,'Daily']]) schedule.add(new Option(title,value));
+        schedule.value=String(hours);
+        schedule.onchange=async()=>{
+          const next=Number(schedule.value);
+          if (next && !confirm('Automatically replace '+name+' for you and all published workspaces?')) {
+            schedule.value=String(hours);
+            return;
+          }
+          el('projects').inert=true;
+          try {
+            await projectRequest({operation:'schedule',id,hours:next});
+            await loadProjects('Refresh schedule saved.');
+          } catch(error) {schedule.value=String(hours);projectError(error)}
+          finally {el('projects').inert=false}
+        };
+        label.append(schedule);
+        note.append(label);
+        if (due) {
+          const when=document.createElement('p');
+          when.textContent=status+' · Next refresh due '+due+' UTC';
+          if (status==='Failed') when.textContent+=' · Previous data kept. Refresh manually to diagnose.';
+          note.append(when);
+        }
         row.afterNote=note;
       }
       row.append(remove);
@@ -160,7 +199,9 @@ el('upload').onsubmit=async event=>{
       });
     }
     const keys=el('keys').value.trim().split(/\s+/).filter(Boolean);
-    const reply=await projectRequest({operation:'create',name:el('projectName').value,...(connection?{connection}:{files,keys})});
+    const data=connection.startsWith('sql:')?{transform:{input:connection.slice(4),sql:el('transformSql').value.trim(),
+      object:el('outputObject').value.trim(),key:el('outputKey').value.trim()}}:connection?{connection}:{files,keys};
+    const reply=await projectRequest({operation:'create',name:el('projectName').value,...data});
     toggleUpload(false);
     await loadProjects('Project saved. '+reply.summary);
   } catch(error) {projectError(error);el('advanced').open=true}
