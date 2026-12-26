@@ -50,6 +50,12 @@ const html=read('index.html').replaceAll('Local explorer','Explorer')
 <h2>Objects and permissions</h2>
 <p>Select readable fields. Include each object's key. Identifier fields require a reason to read.</p>
 <div id="columns"></div>
+<h2>Metrics</h2>
+<p>Document how a value was calculated. Members see these definitions alongside the fields. Select readable, non-identifier fields above for the measure and its grain.</p>
+<div id="metricDefinitions"></div>
+<div class="bar"><label>Measure<select id="metricField"></select></label>
+<button type="button" id="addMetric">Define metric</button></div>
+<p role="status" id="metricHint"></p>
 <h2>Relationships</h2>
 <p>Link a field to another object's key. Both must be readable.</p>
 <div id="relationships"></div>
