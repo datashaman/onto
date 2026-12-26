@@ -2,6 +2,7 @@
 import base64
 from contextlib import closing
 import workspaces
+import sources
 import json
 from pathlib import Path
 import re
@@ -19,15 +20,18 @@ LIMIT = 8 * 1024 * 1024
 MAX_PACKET = 12 * 1024 * 1024
 
 
-def worker(payload):
-    # No bind mounts, network, credentials or shared cache. Bound stdout before decoding it.
-    cmd = ["docker", "run", "--rm", "-i", "--network=none", "--read-only", "--cap-drop=ALL",
+def worker(payload, *, connector=False):
+    # Only host-approved imports have network access. Never forward a browser payload to that worker.
+    cmd = ["docker", "run", "--rm", "-i", "--network=bridge" if connector else "--network=none", "--read-only", "--cap-drop=ALL",
            "--security-opt=no-new-privileges", "--pids-limit=64", "--memory=768m", "--cpus=1",
-           "--log-driver=none", "--tmpfs=/tmp:rw,noexec,nosuid,size=96m", "onto-project:1.31.0"]
+           "--log-driver=none", "--tmpfs=/tmp:rw,noexec,nosuid,size=96m", "onto-project:1.32.0"]
+    if connector:
+        cmd[4:4] = ["--entrypoint", "timeout"]
+        cmd.extend(["-k", "2", "35", "python3", "-B", "/source_worker.py"])
     with tempfile.TemporaryFile() as out:
         result = subprocess.run(cmd, input=json.dumps(payload).encode(), stdout=out,
                                 stderr=subprocess.DEVNULL, timeout=60)
-        if result.returncode or out.tell() > 2 * 1024 * 1024:
+        if result.returncode or out.tell() > (MAX_PACKET if connector else 2 * 1024 * 1024):
             raise Refused("Could not process this request. Check file formats or request fewer rows.")
         out.seek(0)
         reply = json.load(out)
@@ -61,12 +65,17 @@ def handle(db, req, issuer, owner):
     if op in ("edit", "publish", "unpublish"):
         return workspaces.edit(db, issuer, req, worker)
     if op == "list":
-        return dict(projects=[dict(id=k, name=n) for k, n in db.execute("select id,name from projects order by name")] + workspaces.shared(ROOT, owner, req, worker))
+        catalog = sources.available(issuer, owner)
+        items = [dict(id=k, name=n, **(dict(connection=alias, refreshed=at) if alias else {}))
+                 for k,n,alias,at in db.execute("select id,name,alias,refreshed from projects left join connections on project=id order by name")]
+        return dict(connections={k:v["kind"] for k,v in catalog.items()},
+                    projects=items + workspaces.shared(ROOT, owner, req, worker))
     if op == "create":
         name = req["name"].strip()
         if not name.isprintable() or not 1 <= len(name) <= 64:
             raise Refused("Choose a project name of up to 64 characters.")
-        files, keys = upload(req)
+        alias = req.get("connection")
+        files, keys = upload(sources.fetch(issuer, owner, alias, worker) if alias else req)
         with db:
             db.execute("begin immediate")
             if db.execute("select count(*) from projects").fetchone()[0] >= 10:
@@ -76,10 +85,27 @@ def handle(db, req, issuer, owner):
             result = worker(dict(files=files, keys=keys))
             key = uuid.uuid4().hex
             db.execute("insert into projects values(?,?,?,?)", (key, name, json.dumps(files), result["ontology"]))
+            if alias:
+                db.execute("insert into connections(project,alias) values(?,?)", (key, alias))
         return dict(id=key, summary=result["summary"])
     key = req["id"]
+    if op == "refresh":
+        row = db.execute("select alias,ontology from projects join connections on project=id where id=?", (key,)).fetchone()
+        if not row:
+            raise Refused("Connected project unavailable")
+        files, keys = upload(sources.fetch(issuer, owner, row[0], worker))
+        candidate = worker(dict(files=files, keys=keys))
+        if candidate["ontology"] != row[1]:
+            raise Refused("Schema changed. Import a new project and review its permissions.")
+        with db:
+            if db.execute("update projects set files=? where id=? and ontology=?",
+                          (json.dumps(files),key,row[1])).rowcount != 1:
+                raise Refused("Project changed")
+            db.execute("update connections set refreshed=current_timestamp where project=?", (key,))
+        return {}
     if op == "delete":
         with db:
+            db.execute("delete from connections where project=?", (key,))
             db.execute("delete from spaces where project=?", (key,))
             if db.execute("delete from projects where id=?", (key,)).rowcount != 1:
                 raise Refused("Project unavailable")
@@ -100,6 +126,7 @@ def projects(issuer, subject, req):
         db.execute("pragma secure_delete=on")
         db.execute("create table if not exists projects(id text primary key,name text unique,files text,ontology text)")
         db.execute("create table if not exists activity(time text default current_timestamp, project text, operation text)")
+        db.execute("create table if not exists connections(project text primary key,alias text,refreshed text default current_timestamp)")
         workspaces.setup(db)
         result = handle(db, req, issuer, owner)
         op = req["operation"]

@@ -101,3 +101,58 @@ class Projects(unittest.TestCase):
         call(dict(operation="unpublish", id=key, workspace=space["id"], version=space["version"]))
         with self.assertRaises(projects.Refused):
             call(read, "bob")
+
+    def test_connections(self):
+        import sources
+        registry = projects.ROOT / "sources.json"
+        self.enterContext(patch.object(sources, "REGISTRY", registry))
+        registry.write_text(json.dumps({"sales":dict(kind="postgres", subjects=["alice"], object="Orders",
+                                                    key="id", url="private-url")}))
+        registry.chmod(0o600)
+        def call(op, who="alice", **kw):
+            return projects.projects("issuer", who, dict(operation=op, **kw))
+        self.assertEqual(call("list")["connections"], {"sales":"postgres"})
+        self.assertEqual(call("list", "bob")["connections"], {})
+        with self.assertRaises(projects.Refused):
+            call("create", "bob", name="Copy", connection="sales")
+        offline = projects.worker
+        raw = b'{"id":1,"amount":100}'
+        def run(payload, connector=False):
+            if not connector:
+                return offline(payload)
+            self.assertEqual(payload["url"], "private-url")
+            self.assertNotIn("subjects", payload)
+            return dict(files={"Orders.json":base64.b64encode(raw).decode()})
+        with patch.object(projects, "worker", run):
+            key = call("create", name="Copy", connection="sales", url="browser")["id"]
+            self.assertNotIn("private-url", str(call("list")))
+            raw = b'{"id":1,"amount":200}'
+            call("refresh", id=key)
+            raw = b'{"id":1,"other":300}'
+            with self.assertRaises(projects.Refused):
+                call("refresh", id=key)
+            registry.unlink()
+            with self.assertRaises(projects.Refused):
+                call("refresh", id=key)
+            self.assertIn("200", str(call("read", id=key, tool="get", args=dict(object="Orders",key="1"))))
+
+    def test_connector_plans(self):
+        import source_worker
+        current = Path.cwd()
+        os.chdir(projects.ROOT)
+        try:
+            base = dict(object="orders", key="id", fields=["id","price"], schema="shop")
+            env = {}
+            def plan(kind, **extra):
+                return source_worker.prepare(dict(base,kind=kind,**extra), env)
+            with self.assertRaises(ValueError):
+                plan("postgres", url="postgres://db/shop")
+            self.assertEqual(plan("postgres", url="postgres://db/shop?sslmode=verify-full")[0], "postgres://source")
+            self.assertEqual(plan("mysql", url="mysql://db/shop")[0], "mysql://source")
+            self.assertEqual(plan("sheets", spreadsheet="doc",account={})[-1], "orders=id")
+            self.assertEqual(Path("account.json").stat().st_mode & 0o777, 0o600)
+            self.assertIsNone(plan("s3",url="s3://example/orders.parquet",AWS_REGION="test",
+                                   AWS_ACCESS_KEY_ID="key",AWS_SECRET_ACCESS_KEY="private"))
+            self.assertNotIn("private",Path("ontology.yaml").read_text())
+        finally:
+            os.chdir(current)
