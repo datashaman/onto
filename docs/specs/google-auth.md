@@ -109,8 +109,9 @@ CLI reads, action validation, stdio MCP, local HTTP MCP and Explorer.
 1. If `<ALIAS>_ACCESS_TOKEN` is present, use it exclusively. Reject empty or
    malformed values. On failure give external refresh guidance. Never consult
    saved credentials or switch identities after an error.
-2. Otherwise use the saved login matching the installed client. If absent,
-   explain both ways to authenticate. Only explicit login opens a browser.
+2. Otherwise resolve the configured [headless provider](../usage.md#run-without-a-desktop-keyring)
+   for this alias. Fail closed if multiple providers are set or one fails.
+   With no provider, use the saved login matching the installed client. Only explicit login opens a browser.
    Never make this grant available to REST aliases or shared serving.
 3. Keep refresh tokens in macOS Keychain or Linux Secret Service. Keep access
    tokens in process memory only. Bind the saved grant to the client ID and a
@@ -143,7 +144,7 @@ parameters, browser URLs or provider error bodies in project files, logs,
 audit events, lineage, MCP errors, HTML or diagnostics. Preserve existing
 identifier masking, audit checks, tab identity and local corrections.
 
-Defer multiple saved accounts, bundled OAuth clients, service accounts, Drive
+Defer multiple saved accounts, bundled OAuth clients, Drive
 browsing, upstream writes, Google MCP access, snapshots and shared deployment.
 No changes to source YAML, existing grants or the edit database are required.
 
