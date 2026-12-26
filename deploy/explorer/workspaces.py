@@ -143,6 +143,15 @@ def edit(db, issuer, req, run):
     return {}
 
 
+def freshness(db, key):
+    if not db.execute("select 1 from sqlite_master where name='snapshots'").fetchone():
+        return dict(warning="Snapshot age unknown")
+    row = db.execute("select origin,built,warning from snapshots where project=?", (key,)).fetchone()
+    if not row:
+        return dict(warning="Snapshot age unknown")
+    return dict(sourceAt=row[0], calculatedAt=row[1], warning=row[2])
+
+
 def shared(root, viewer, req, run):
     listing = req["operation"] == "list"
     items = []
@@ -151,13 +160,13 @@ def shared(root, viewer, req, run):
         with closing(sqlite3.connect(path, timeout=5)) as db:
             if not db.execute("select 1 from sqlite_master where name='spaces'").fetchone():
                 continue
-            for i, name, spec, audience, project in db.execute(
-                    "select s.id,s.name,s.spec,s.audience,p.name from spaces s join projects p on p.id=s.project"):
+            for i, name, spec, audience, project, key in db.execute(
+                    "select s.id,s.name,s.spec,s.audience,p.name,p.id from spaces s join projects p on p.id=s.project"):
                 if viewer not in json.loads(audience).values():
                     continue
                 purpose = json.loads(spec)["purpose"]
                 if listing:
-                    items.append(dict(id="shared-"+i, name=f"{project} / {name} · {purpose}", shared=True))
+                    items.append(dict(id="shared-"+i, name=f"{project} / {name} · {purpose}", shared=True, **freshness(db, key)))
                 elif req["id"] == "shared-"+i:
                     row = db.execute("""select p.files,s.policy,s.audience,s.spec from spaces s
                                         join projects p on p.id=s.project where s.id=?""", (i,)).fetchone()
