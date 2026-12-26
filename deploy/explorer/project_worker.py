@@ -10,8 +10,8 @@ import tempfile
 INIT = dict(protocolVersion="2025-11-25", capabilities={}, clientInfo=dict(name="projects", version="1"))
 
 
-def rpc(tool, args):
-    with subprocess.Popen(["onto", "mcp", "local"], stdin=subprocess.PIPE, stdout=subprocess.PIPE) as proc:
+def rpc(tool, args, purpose="local"):
+    with subprocess.Popen(["onto", "mcp", purpose], stdin=subprocess.PIPE, stdout=subprocess.PIPE) as proc:
         def send(method, params, seq=None):
             msg = dict(jsonrpc="2.0", method=method, params=params)
             if seq:
@@ -41,7 +41,7 @@ def run(req):
     config = Path("ontology.yaml")
     if "ontology" in req:
         config.write_text(req["ontology"])
-        return dict(result=rpc(req["tool"], req["args"]))
+        return dict(result=rpc(req["tool"], req["args"], req.get("purpose", "local")))
     init = subprocess.run(["onto", "init", source, *req["keys"]], capture_output=True, text=True)
     report = init.stdout + init.stderr
     if init.returncode or (source == "./data" and "Skipped " in init.stderr):
