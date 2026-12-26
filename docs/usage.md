@@ -923,7 +923,7 @@ unreferenced copies. Never delete individual files from the store.
 ## Read REST collections
 
 Start in an empty directory. Choose a read-only account and put its bearer token
-in `SHOP_ACCESS_TOKEN` through your secret manager. Bind the endpoint separately.
+in `SHOP_ACCESS_TOKEN` through your secret manager. For rotating credentials, see [headless providers](#run-without-a-desktop-keyring). Bind the endpoint separately.
 For an API returning `{"data":[{"id":"001","amount":120}],"next_cursor":null}`, run
 
 ```sh
@@ -1044,7 +1044,7 @@ onto doctor --connect
 
 - **Headless use.** Set `SALES_ACCESS_TOKEN` through a secret manager. A
   present variable always overrides the saved login, even if empty or expired.
-  Renew external tokens yourself and restart Onto. No keyring is needed.
+  Renew direct tokens yourself and restart Onto, or use [a rotating provider or service account](#run-without-a-desktop-keyring).
 - **Access fails.** Check the alias, document ID, viewer permissions and
   Sheets API enablement. Use `onto doctor --connect` in a trusted project.
   Onto refreshes saved access on demand. If Google rejects the grant, sign
@@ -1097,6 +1097,76 @@ uses live reads and supports edit history. Projects containing remote sheets
 cannot capture snapshots or review upstream changes. For Excel,
 [recorded versions](#recorded-versions) include the **whole workbook**,
 even hidden and unselected tabs. Keep snapshot backups private.
+
+## Run without a desktop keyring
+
+For a scheduled import, set credentials in the operator's environment. No desktop,
+D-Bus or systemd service is required. A project can request a configured alias,
+so run only trusted projects with access to those aliases. Keep provider settings
+and secrets outside the project. Use different aliases for different accounts.
+
+| Credential | Direct value | Mounted file | Credential command |
+|---|---|---|---|
+| Sheets bearer | `SALES_ACCESS_TOKEN` | `SALES_SHEETS_ACCESS_TOKEN_FILE` | `SALES_SHEETS_ACCESS_TOKEN_COMMAND` |
+| REST bearer | `SHOP_ACCESS_TOKEN` | `SHOP_HTTP_ACCESS_TOKEN_FILE` | `SHOP_HTTP_ACCESS_TOKEN_COMMAND` |
+| REST API key | `SHOP_API_KEY` | `SHOP_HTTP_API_KEY_FILE` | `SHOP_HTTP_API_KEY_COMMAND` |
+
+The direct value wins even when empty or invalid. Otherwise configure **one**
+provider per credential. A failed provider stops the read. Sheets uses the saved
+desktop login only when no external provider is configured.
+
+### Mount a rotating secret
+
+Point the file variable to an absolute path in a trusted directory. Use a
+regular UTF-8 file of at most 64 KiB owned by the process user or root, readable
+by the process with no group or other permissions (typically 0400 or 0600).
+Mounts using symlinks are supported. Onto checks the opened file and rereads
+it on each credential lookup, removing trailing line endings. Rotate by replacing
+the file atomically. The operator is responsible for issuing fresh tokens.
+
+```sh
+export SHOP_HTTP_URL=https://api.example.com/orders
+export SHOP_HTTP_ACCESS_TOKEN_FILE=/run/secrets/orders-token
+onto doctor --connect
+```
+
+### Ask a helper for short-lived credentials
+
+For workload identity or a secret manager, supply a JSON argument array.
+Use an absolute executable path and fixed arguments. Onto runs the helper
+directly from `/` with the operator environment, closed stdin and discarded
+stderr. Never put secrets in arguments. Keep the executable and its configuration
+outside writable project directories.
+
+```sh
+export SALES_SHEETS_ACCESS_TOKEN_COMMAND='["/usr/local/bin/issue-token","sales"]'
+```
+
+Exit successfully within 15 seconds and print only a JSON object like
+`{"access_token":"example","expires_in":3600}` to stdout (64 KiB maximum).
+Use the same fields for an API key. Return a nonempty printable ASCII value
+without spaces and a positive integer lifetime in seconds. Onto shares a
+cached credential across concurrent reads in the process and requests another
+on the next lookup with 60 seconds or less remaining.
+
+### Read Sheets as a Google service account
+
+Enable the Sheets API and share the spreadsheet with the service account's
+email address as a viewer. Prefer a short-lived token helper where available.
+For a [Google service account key](https://developers.google.com/identity/protocols/oauth2/service-account),
+mount the JSON file under the same private file rules.
+
+```sh
+export SALES_SPREADSHEET_ID='<document-id>'
+export SALES_SERVICE_ACCOUNT_FILE=/run/secrets/sheets-reader.json
+onto init sheets://sales
+```
+
+Onto requests only the Sheets read-only scope from Google's fixed token
+endpoint. It rereads the key file and refreshes cached access on key changes
+or within 60 seconds of expiry. It never impersonates a user. Desktop login,
+status and logout manage only the saved desktop account. Revoke service
+account keys through Google.
 
 ## Read SQLite, MySQL and MariaDB
 
