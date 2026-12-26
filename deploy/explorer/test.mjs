@@ -35,6 +35,7 @@ test('browser login, workspace isolation, token renewal and logout',async t=>{
     const id_token=payload+'.'+createSign('RSA-SHA256').update(payload).sign(privateKey,'base64url');
     return Response.json({id_token,access_token:'original',refresh_token:'refresh',expires_in:10,token_type:'Bearer'});
   };
+  process.env.ONTO_PROJECTS='1';
   const admins=[];
   let changes=0;
   const base=await listen(explorer(config,origin,upstream,new Map(),admins,async(token,body,channel)=>{
@@ -43,7 +44,7 @@ test('browser login, workspace isolation, token renewal and logout',async t=>{
     if (channel==='projects') return {projects:[]};
     changes++;
     return {users:[]};
-  },true));
+  }));
   let cookie='';
   async function send(path,body,from=origin){
     return fetch(base+'/explore/'+path,{redirect:'manual',method:body?'POST':'GET',body,

@@ -26,7 +26,7 @@ const files = new Map([
 const tools = new Set(['describe', 'query', 'get', 'list_runs', 'get_run']);
 const cookie = (sid, age) => `__Host-onto=${sid}; Secure; HttpOnly; SameSite=Lax; Path=/; Max-Age=${age}`;
 
-export function explorer(config, origin, upstream, assets, admins=[], manage=control, projects=false) {
+export function explorer(config, origin, upstream, assets, admins=[], manage=control, projects=process.env.ONTO_PROJECTS==='1') {
   let uploads=0;
   const pending = new Map(), sessions = new Map();
   const sweep = setInterval(()=>{prune(pending);prune(sessions)},60000).unref();
@@ -98,16 +98,15 @@ export function explorer(config, origin, upstream, assets, admins=[], manage=con
       if (req.headers['content-type']!=='application/json') return end(415);
       if (uploads>=2) return end(429);
       uploads++;
-      try {
-        const chunks=[];
-        let bytes=0;
-        for await (const chunk of req) {
-          bytes+=chunk.length;
-          if (bytes>12*1024*1024) return end(413);
-          chunks.push(chunk);
-        }
-        try {body=JSON.parse(Buffer.concat(chunks).toString())} catch {return end(400)}
-      } finally {uploads--}
+      res.once('close',()=>{uploads--});
+      const chunks=[];
+      let bytes=0;
+      for await (const chunk of req) {
+        bytes+=chunk.length;
+        if (bytes>12*1024*1024) return end(413);
+        chunks.push(chunk);
+      }
+      try {body=JSON.parse(Buffer.concat(chunks).toString())} catch {return end(400)}
     } else if (path === '/explore/admin/api' && req.method === 'POST') {
       if (!admin) return end(403);
       if (req.headers['content-type'] !== 'application/json') return end(415);
@@ -179,5 +178,5 @@ if (import.meta.url === pathToFileURL(process.argv[1]).href) {
   if (new URL(ORIGIN).origin !== ORIGIN || !ORIGIN.startsWith('https://')) throw Error('Expected HTTPS origin');
   const config=await oidc.discovery(new URL(ISSUER),CLIENT_ID,readFileSync(CLIENT_SECRET_FILE,'utf8').trim());
   const assets=new Map([...files.values()].map(([,file])=>[file,readFileSync(file)]));
-  explorer(config,ORIGIN,'http://127.0.0.1:8080',assets,(process.env.ADMIN_SUBJECTS||'').split(/\s+/).filter(Boolean),process.env.ONTO_PROJECTS==='1').listen(8280,'127.0.0.1');
+  explorer(config,ORIGIN,'http://127.0.0.1:8080',assets,(process.env.ADMIN_SUBJECTS||'').split(/\s+/).filter(Boolean)).listen(8280,'127.0.0.1');
 }
