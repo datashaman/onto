@@ -1,6 +1,7 @@
 """Exercise release decisions without publishing or accessing credentials."""
 
 import os
+import re
 from pathlib import Path
 import tempfile
 import unittest
@@ -10,6 +11,13 @@ from scripts import release
 
 
 class ReleaseTests(unittest.TestCase):
+    def test_upgrade_baseline_is_a_supported_snapshot_reader(self):
+        root = Path(__file__).resolve().parents[1]
+        build = (root / ".github/workflows/build.yml").read_text()
+        baseline, = re.findall(r"releases/download/v([0-9.]+)/\$ARCHIVE", build)
+        capture = (root / "src/temporal/capture.rs").read_text()
+        self.assertIn(f'"{baseline}"', capture.split("matches!(m.reader.as_str(),", 1)[1].split(")", 1)[0])
+
     @patch("scripts.release.api")
     def test_reuse_only_verified_main_artifacts(self, api):
         run = dict(
