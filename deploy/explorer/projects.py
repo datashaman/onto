@@ -24,14 +24,14 @@ def worker(payload, *, connector=False):
     # Only host-approved imports have network access. Never forward a browser payload to that worker.
     cmd = ["docker", "run", "--rm", "-i", "--network=bridge" if connector else "--network=none", "--read-only", "--cap-drop=ALL",
            "--security-opt=no-new-privileges", "--pids-limit=64", "--memory=768m", "--cpus=1",
-           "--log-driver=none", "--tmpfs=/tmp:rw,noexec,nosuid,size=96m", "onto-project:1.32.0"]
+           "--log-driver=none", "--tmpfs=/tmp:rw,noexec,nosuid,size=96m", "onto-project:1.33.0"]
     if connector:
         cmd[4:4] = ["--entrypoint", "timeout"]
         cmd.extend(["-k", "2", "35", "python3", "-B", "/source_worker.py"])
     with tempfile.TemporaryFile() as out:
         result = subprocess.run(cmd, input=json.dumps(payload).encode(), stdout=out,
                                 stderr=subprocess.DEVNULL, timeout=60)
-        if result.returncode or out.tell() > (MAX_PACKET if connector else 2 * 1024 * 1024):
+        if result.returncode or out.tell() > (MAX_PACKET if connector or "sql" in payload else 2 * 1024 * 1024):
             raise Refused("Could not process this request. Check file formats or request fewer rows.")
         out.seek(0)
         reply = json.load(out)
@@ -60,14 +60,52 @@ def upload(req):
     return files, keys
 
 
+def transform(db, recipe):
+    source, sql, name, key = recipe
+    if not all(re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,63}", field) for field in (name, key)):
+        raise Refused("Choose a simple object name and key column.")
+    if not isinstance(sql, str) or not 1 <= len(sql) <= 16384 or sql.lstrip().startswith("-"):
+        raise Refused("Use a read-only query up to 16384 characters.")
+    row = db.execute("select files,ontology from projects where id=?", (source,)).fetchone()
+    if not row:
+        raise Refused("Input project unavailable.")
+    result = worker(dict(files=json.loads(row[0]), ontology=row[1], sql=sql, object=name))
+    sensitive = any(obj["identifiers"] for obj in workspaces.schema(row[1]).values())
+    return dict(files=result["files"], keys=[name+"="+key], sensitive=sensitive)
+
+
+def discover(data, recipe):
+    files, keys = upload(data)
+    result = worker(dict(files=files, keys=keys))
+    if recipe and data["sensitive"]:
+        # SQL can rename identifiers. Protect every output column without guessing lineage.
+        policy = yaml.safe_load(result["ontology"])
+        for obj in policy["objects"].values():
+            for field in obj["properties"].values():
+                field["tags"] = ["identifier"]
+        result["ontology"] = json.dumps(policy)
+    return files, result
+
+
 def handle(db, req, issuer, owner):
     op = req["operation"]
     if op in ("edit", "publish", "unpublish"):
         return workspaces.edit(db, issuer, req, worker)
     if op == "list":
         catalog = sources.available(issuer, owner)
-        items = [dict(id=k, name=n, **(dict(connection=alias, refreshed=at) if alias else {}))
-                 for k,n,alias,at in db.execute("select id,name,alias,refreshed from projects left join connections on project=id order by name")]
+        items = []
+        for k, n, alias, at, source, sql, obj, key, built, hours, due, status in db.execute("""
+                select id,name,alias,c.refreshed,input,sql,object,t.key,t.refreshed,hours,due,status
+                from projects left join connections c on c.project=id
+                left join transforms t on t.project=id left join schedules s on s.project=id order by name"""):
+            item = dict(id=k, name=n)
+            if alias:
+                item.update(connection=alias, refreshed=at)
+            if source:
+                item.update(transform=dict(input=source, sql=sql, object=obj, key=key), refreshed=built)
+            if hours:
+                item.update(hours=hours, due=due, status=status)
+            items.append(item)
         return dict(connections={k:v["kind"] for k,v in catalog.items()},
                     projects=items + workspaces.shared(ROOT, owner, req, worker))
     if op == "create":
@@ -75,36 +113,62 @@ def handle(db, req, issuer, owner):
         if not name.isprintable() or not 1 <= len(name) <= 64:
             raise Refused("Choose a project name of up to 64 characters.")
         alias = req.get("connection")
-        files, keys = upload(sources.fetch(issuer, owner, alias, worker) if alias else req)
+        recipe = None
+        if "transform" in req:
+            if alias:
+                raise Refused("Choose one input.")
+            recipe = tuple(req["transform"][k] for k in ("input", "sql", "object", "key"))
         with db:
             db.execute("begin immediate")
             if db.execute("select count(*) from projects").fetchone()[0] >= 10:
                 raise Refused("Delete a project before adding another. Limit 10.")
             if db.execute("select 1 from projects where name=?", (name,)).fetchone():
                 raise Refused("Choose a different project name.")
-            result = worker(dict(files=files, keys=keys))
+            data = transform(db, recipe) if recipe else sources.fetch(issuer, owner, alias, worker) if alias else req
+            files, result = discover(data, recipe)
             key = uuid.uuid4().hex
             db.execute("insert into projects values(?,?,?,?)", (key, name, json.dumps(files), result["ontology"]))
             if alias:
                 db.execute("insert into connections(project,alias) values(?,?)", (key, alias))
+            if recipe:
+                db.execute("insert into transforms(project,input,sql,object,key) values(?,?,?,?,?)", (key,*recipe))
         return dict(id=key, summary=result["summary"])
     key = req["id"]
-    if op == "refresh":
-        row = db.execute("select alias,ontology from projects join connections on project=id where id=?", (key,)).fetchone()
-        if not row:
-            raise Refused("Connected project unavailable")
-        files, keys = upload(sources.fetch(issuer, owner, row[0], worker))
-        candidate = worker(dict(files=files, keys=keys))
-        if candidate["ontology"] != row[1]:
-            raise Refused("Schema changed. Import a new project and review its permissions.")
+    if op in ("refresh", "schedule"):
         with db:
-            if db.execute("update projects set files=? where id=? and ontology=?",
-                          (json.dumps(files),key,row[1])).rowcount != 1:
-                raise Refused("Project changed")
-            db.execute("update connections set refreshed=current_timestamp where project=?", (key,))
+            db.execute("begin immediate")
+            row = db.execute("""select ontology,alias,input,sql,object,t.key from projects
+                left join connections c on c.project=id left join transforms t on t.project=id
+                where id=? and (alias is not null or input is not null)""", (key,)).fetchone()
+            if not row:
+                raise Refused("Refresh unavailable.")
+            if op == "schedule":
+                hours = req["hours"]
+                if type(hours) is not int or hours not in (0, 1, 24):
+                    raise Refused("Choose manual, hourly or daily.")
+                db.execute("delete from schedules where project=?", (key,))
+                if hours:
+                    db.execute("insert into schedules values(?,?,datetime('now',?), 'Waiting')",
+                               (key, hours, f"+{hours} hours"))
+                return {}
+            ontology, alias, *fields = row
+            recipe = None if alias else fields
+            data = transform(db, recipe) if recipe else sources.fetch(issuer, owner, alias, worker)
+            files, result = discover(data, recipe)
+            if result["ontology"] != ontology:
+                raise Refused("Schema changed. Import a new project and review its permissions.")
+            db.execute("update projects set files=? where id=?", (json.dumps(files),key))
+            table = "connections" if alias else "transforms"
+            db.execute(f"update {table} set refreshed=current_timestamp where project=?", (key,))
+            db.execute("update schedules set status='Succeeded' where project=?", (key,))
         return {}
     if op == "delete":
         with db:
+            db.execute("begin immediate")
+            if db.execute("select 1 from transforms where input=?", (key,)).fetchone():
+                raise Refused("Delete dependent SQL projects first.")
+            db.execute("delete from schedules where project=?", (key,))
+            db.execute("delete from transforms where project=?", (key,))
             db.execute("delete from connections where project=?", (key,))
             db.execute("delete from spaces where project=?", (key,))
             if db.execute("delete from projects where id=?", (key,)).rowcount != 1:
@@ -127,6 +191,9 @@ def projects(issuer, subject, req):
         db.execute("create table if not exists projects(id text primary key,name text unique,files text,ontology text)")
         db.execute("create table if not exists activity(time text default current_timestamp, project text, operation text)")
         db.execute("create table if not exists connections(project text primary key,alias text,refreshed text default current_timestamp)")
+        db.execute("""create table if not exists transforms(project text primary key,input text,sql text,
+                      object text,key text,refreshed text default current_timestamp)""")
+        db.execute("create table if not exists schedules(project text primary key,hours integer,due text,status text)")
         workspaces.setup(db)
         result = handle(db, req, issuer, owner)
         op = req["operation"]
