@@ -6,8 +6,8 @@ import { readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { pathToFileURL } from 'node:url';
 
-export async function control(token,request) {
-  const socket=createConnection('/run/onto-admin/control');
+export async function control(token,request,channel="control") {
+  const socket=createConnection('/run/onto-admin/'+channel);
   socket.setTimeout(125000,()=>socket.destroy(new Error('Administration timed out')));
   socket.setEncoding('utf8');
   socket.write(JSON.stringify({token,request})+'\n');
@@ -26,7 +26,8 @@ const files = new Map([
 const tools = new Set(['describe', 'query', 'get', 'list_runs', 'get_run']);
 const cookie = (sid, age) => `__Host-onto=${sid}; Secure; HttpOnly; SameSite=Lax; Path=/; Max-Age=${age}`;
 
-export function explorer(config, origin, upstream, assets, admins=[], manage=control) {
+export function explorer(config, origin, upstream, assets, admins=[], manage=control, projects=process.env.ONTO_PROJECTS==='1') {
+  let uploads=0;
   const pending = new Map(), sessions = new Map();
   const sweep = setInterval(()=>{prune(pending);prune(sessions)},60000).unref();
   const callback = origin + '/explore/callback';
@@ -92,7 +93,21 @@ export function explorer(config, origin, upstream, assets, admins=[], manage=con
     const headers = new Headers();
     let body, endpoint;
     const admin=admins.includes(session.subject);
-    if (path === '/explore/admin/api' && req.method === 'POST') {
+    const project=projects && path==='/explore/projects' && req.method==='POST';
+    if (project) {
+      if (req.headers['content-type']!=='application/json') return end(415);
+      if (uploads>=2) return end(429);
+      uploads++;
+      res.once('close',()=>{uploads--});
+      const chunks=[];
+      let bytes=0;
+      for await (const chunk of req) {
+        bytes+=chunk.length;
+        if (bytes>12*1024*1024) return end(413);
+        chunks.push(chunk);
+      }
+      try {body=JSON.parse(Buffer.concat(chunks).toString())} catch {return end(400)}
+    } else if (path === '/explore/admin/api' && req.method === 'POST') {
       if (!admin) return end(403);
       if (req.headers['content-type'] !== 'application/json') return end(415);
       let raw='';
@@ -103,6 +118,7 @@ export function explorer(config, origin, upstream, assets, admins=[], manage=con
       }
       try {body=JSON.parse(raw)} catch {return end(400)}
     } else if (get && path === '/explore/workspaces') {
+      if (projects) res.setHeader('Onto-Projects','1');
       if (admin) res.setHeader('Onto-Admin','1');
       endpoint = '/workspaces';
     } else if (path === '/explore/mcp' && ['POST','DELETE'].includes(req.method)) {
@@ -140,7 +156,7 @@ export function explorer(config, origin, upstream, assets, admins=[], manage=con
     }
     if (!sessions.has(sid)) return end(401);
     if (!endpoint) {
-      const reply=await manage(session.tokens.access_token,body);
+      const reply=await manage(session.tokens.access_token,body,project?'projects':'control');
       res.setHeader('Content-Type','application/json');
       return end(reply.error ? 400 : 200,JSON.stringify(reply));
     }

@@ -35,11 +35,13 @@ test('browser login, workspace isolation, token renewal and logout',async t=>{
     const id_token=payload+'.'+createSign('RSA-SHA256').update(payload).sign(privateKey,'base64url');
     return Response.json({id_token,access_token:'original',refresh_token:'refresh',expires_in:10,token_type:'Bearer'});
   };
+  process.env.ONTO_PROJECTS='1';
   const admins=[];
   let changes=0;
-  const base=await listen(explorer(config,origin,upstream,new Map(),admins,async(token,body)=>{
+  const base=await listen(explorer(config,origin,upstream,new Map(),admins,async(token,body,channel)=>{
     assert.equal(token,'renewed');
     assert.deepEqual(body,{operation:'list'});
+    if (channel==='projects') return {projects:[]};
     changes++;
     return {users:[]};
   }));
@@ -65,6 +67,8 @@ test('browser login, workspace isolation, token renewal and logout',async t=>{
   assert.equal((await send(path)).headers.get('location'),'/explore?failed');
   cookie=callback.headers.get('set-cookie').split(';')[0];
   assert.equal((await send('admin/api',list)).status,403);
+  assert.equal((await send('projects',list,'https://other.example')).status,403);
+  assert.deepEqual(await (await send('projects',list)).json(),{projects:[]});
   admins.push('casey');
   assert.equal((await send('admin/api',list,'https://other.example')).status,403);
   assert.equal((await send('admin/api','x'.repeat(4097))).status,413);
@@ -75,6 +79,7 @@ test('browser login, workspace isolation, token renewal and logout',async t=>{
   assert.equal((await send('mcp',query)).headers.get('Mcp-Session-Id'),'session');
   assert.equal((await send('logout','{}')).status,204);
   assert.ok(revoked);
+  assert.equal((await send('projects',list)).status,401);
   assert.equal((await send('admin/api',list)).status,401);
   assert.equal(changes,1);
   assert.equal((await send('mcp',query)).status,401);

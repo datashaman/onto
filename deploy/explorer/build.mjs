@@ -12,6 +12,22 @@ const html=read('index.html').replaceAll('Local explorer','Explorer')
 <select id="token" required></select>
 <button class="primary">Open workspace →</button>
 </form>
+<section id="projects" hidden>
+<small>ONLY YOU</small>
+<div class="bar"><h2>Private projects</h2><button id="newProject">New project</button></div>
+<p id="projectStatus" role="status"></p>
+<form id="upload" hidden>
+<label>Project name<input id="projectName" required maxlength="64" placeholder="Monthly sales"></label>
+<label>Data files<input type="file" multiple required id="files" accept=".csv,.json,.parquet,.xlsx"></label>
+<p>Up to 10 CSV, JSON or Parquet files, or one Excel workbook. 8 MiB total. Excel includes hidden rows and columns.</p>
+<details id="advanced"><summary>Choose keys manually</summary>
+<label>Object and unique column<input id="keys" placeholder="Orders=id Customers=code"></label>
+<p>Use file names without extensions or Excel sheet names. Separate pairs with spaces.</p></details>
+<p>Files stay on this server until you delete the project. Only your account can explore them. All discovered fields are included.</p>
+<button class="primary">Import files</button> <button type="button" id="cancelUpload">Cancel</button>
+</form>
+<div id="projectList"></div>
+</section>
 <section id="signin" hidden><small>ONTO EXPLORER</small><h1>Sign in to Explorer</h1>
 <p>Use your organization’s account to open a private workspace.</p>
 <a class="primary" href="/explore/login">Sign in →</a></section>
@@ -41,4 +57,16 @@ appendFileSync('app.css',`
 #console dialog::backdrop {background:#102a2480}
 #console #disable,#console .danger,#message.error {color:#9d341c}
 @media(max-width:760px){#console .columns{grid-template-columns:1fr;gap:0}}
+`);
+appendFileSync('app.css',`
+#projects {background:white;border:1px solid #d7dfd8;border-radius:16px;max-width:540px;margin:4vh auto;padding:clamp(18px,3vw,32px);overflow-wrap:anywhere}
+body:has(#workspace:not([hidden])) #projects {display:none}
+body:has(#projects:not([hidden])) #login {margin:3vh auto;max-width:540px;box-shadow:none}
+#projects .bar {justify-content:space-between}
+#projects p {font-size:14px;margin:10px 0;white-space:pre-wrap}
+#projectList .bar {margin-top:14px;border-top:1px solid #d7dfd8;padding-top:12px}
+#projectList button:first-child {text-align:left;overflow-wrap:anywhere;flex:1}
+#projectList button:last-child,#projectStatus.error {color:#923415}
+#upload {margin:12px 0 20px}
+#advanced {margin:16px 0}
 `);

@@ -37,7 +37,16 @@ async function rpc(method, params = {}) {
   return result;
 }
 
+function privateProject() {
+  return hosted && token?.startsWith("project:");
+}
+
 async function call(name, args) {
+  if (privateProject()) {
+    const {result}=await projectRequest({operation:"read",id:token.slice(8),tool:name,args});
+    if (result.isError) throw Error("Read unavailable. Check the fields, key, SQL and justification.");
+    return result.content[0].text;
+  }
   const result = await rpc("tools/call", {name, arguments:args});
   return result.content[0].text;
 }
@@ -932,6 +941,11 @@ function show(description, tools) {
   });
   text("access", (description.edit_store || "Shared PostgreSQL") + " · " + (editable.length ? "Preview and confirm edits on eligible records." :
     "Read-only browser.") + (actions.length ? " Agents can run the actions below directly." : " Agents have read-only access."));
+  if (privateProject()) {
+    text("purpose",projectName(token.slice(8)));
+    text("endpoint","Private project");
+    text("access","Only you can read these files. Changes to the original files are not synced.");
+  }
   el("actions").hidden = !actions.length;
   if (actions.length) add("actions", "h2", "Agent actions");
   for (const tool of actions) add("actions", "p", tool.name + " · Required inputs: " + tool.inputSchema.required.join(", "));
@@ -978,7 +992,7 @@ function reset(forget = true) {
   for (const id of ["fields","table","object","links","actions","purpose","access","keylabel","result"]) text(id, "");
   el("read").reset();
   el("login").reset();
-  el("login").hidden = false;
+  el("login").hidden = hosted && !el("token").options.length;
   el("workspace").hidden = el("disconnect").hidden = true;
   el("token").focus();
 }
@@ -994,8 +1008,11 @@ async function connect(credential) {
   if (!hosted) el("token").value = "";
   const button = el("login").querySelector("button");
   button.disabled = true;
+  if (hosted) el("projects").inert = true;
   try {
-    if (temporary) {
+    if (privateProject()) {
+      show(JSON.parse(await call("describe",{})),[]);
+    } else if (temporary) {
       const response = await fetch("/preview", {headers:{Authorization:"Bearer "+token},redirect:"error"});
       if (!response.ok) throw new Error("Access refused. Reconnect with the current token.");
       show({objects:await response.json(),purpose:"Temporary preview"}, []);
@@ -1012,7 +1029,7 @@ async function connect(credential) {
     try { sessionStorage.setItem(tokenKey, token); }
     catch { text("status", "Tab storage unavailable. Refreshing will require your token again."); }
   } catch (error) { reset(); failure(error); }
-  finally { button.disabled = false; }
+  finally { button.disabled = false; if (hosted) el("projects").inert = false; }
 }
 
 el("login").onsubmit = event => {
