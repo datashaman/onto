@@ -103,6 +103,7 @@ async function openEditor(id,name) {
       identifiers:boxes.filter(b=>b.tag.checked).map(b=>b.field),
       metrics:Object.fromEntries([...metrics.children].map(row=>[row.path,row.definition()])),
       links:[...el('relationships').children].map(row=>row.definition()),
+      reconcile:el('reconcile').value.trim(),
       column:el('tenantColumn').value.trim(),value:el('tenantValue').value.trim()
     };
   }
@@ -118,6 +119,9 @@ async function openEditor(id,name) {
     const summary=document.createElement('p');
     summary.textContent=[s.column||s.value?s.column+' = '+s.value:'All rows',s.members.join(', ')||'No members',s.purpose||'Choose a purpose'].join(' · ');
     el('review').append(summary);
+    const check=document.createElement('p');
+    check.textContent=s.reconcile?'Reference check required':selected()?.spec.reconcile?'Removing the reference check':'No reference check';
+    el('review').append(check);
     for (const [field,m] of Object.entries(s.metrics)) {
       const detail=document.createElement('p');
       detail.textContent=[field,m.owner,m.unit,m.rollup,m.grain.join(', ')||'Single total',m.inclusion].join(' · ');
@@ -129,6 +133,7 @@ async function openEditor(id,name) {
     el('spaceName').value=w?.name||'';
     el('spacePurpose').value=s?.purpose||'';
     el('members').value=s?.members.join(', ')||'';
+    el('reconcile').value=s?.reconcile||'';
     el('tenantColumn').value=s?.column||'';
     el('tenantValue').value=s?.value||'';
     el('unpublish').hidden=!w;
@@ -162,7 +167,8 @@ async function openEditor(id,name) {
     const question=operation==='publish'
       ?'Publish '+title+' to '+model.members.join(', ')+' with '+model.reads.length+' fields and '+(model.column?model.column+' = '+model.value:'all rows')+'?'
       :'Revoke access for everyone in '+w.name+'?';
-    if (!confirm(question)) return;
+    const removing=operation==='publish' && w?.spec.reconcile && !model.reconcile;
+    if (!confirm(removing?'Remove the reference check? '+question:question)) return;
     form.inert=true;
     text('editError','');
     try {

@@ -48,9 +48,10 @@ let savedProjects=[];
 function projectName(id) {
   return savedProjects.find(p=>p.id===id)?.name || 'Private project';
 }
-function freshnessLabel({sourceAt,calculatedAt,warning}) {
+function freshnessLabel({sourceAt,calculatedAt,warning,verified}) {
   const parts=[sourceAt?'Source snapshot '+sourceAt+' UTC':'Source time unknown'];
   if (calculatedAt && calculatedAt!==sourceAt) parts.push('Calculated '+calculatedAt+' UTC');
+  if (verified!==undefined) parts.push(verified?'Reference check passed':'No reference check');
   if (warning) parts.unshift('Check freshness — '+warning);
   return parts.join(' · ');
 }
@@ -65,8 +66,8 @@ async function projectRequest(request) {
   if (!res.ok) throw Error(reply.error);
   if (request.operation==='read' && token==='project:'+request.id) {
     const project=savedProjects.find(p=>p.id===request.id);
-    const {sourceAt,calculatedAt,warning}=reply;
-    if (project) Object.assign(project,{sourceAt,calculatedAt,warning});
+    const {sourceAt,calculatedAt,warning,verified}=reply;
+    if (project) Object.assign(project,{sourceAt,calculatedAt,warning,verified});
     text('purpose',projectName(request.id)+' · '+freshnessLabel(reply));
   }
   return reply;
