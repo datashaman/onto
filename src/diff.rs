@@ -381,7 +381,7 @@ fn assignments(out: &mut Report, a: &security::Security, b: &security::Security)
     let index = |s: &security::Security| {
         s.assignments
             .iter()
-            .map(|v| ((v.subject.clone(), v.client_id.clone()), (v.tenant.clone(), v.purpose.clone())))
+            .map(|v| ((v.subject.clone(), v.client_id.clone(), v.workspace.clone()), (v.tenant.clone(), v.purpose.clone())))
             .collect::<BTreeMap<_, _>>()
     };
     let (old, new) = (index(a), index(b));

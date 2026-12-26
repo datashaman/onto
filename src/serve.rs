@@ -219,7 +219,7 @@ impl Shared {
         })
     }
 
-    async fn authenticate(&self, req: &HttpRequest<Incoming>) -> std::result::Result<(Assignment, bool), Status> {
+    async fn authenticate(&self, req: &HttpRequest<Incoming>) -> std::result::Result<(Vec<&Assignment>, bool), Status> {
         let sec = self.ontology.security.as_ref().unwrap();
         let headers = req.headers();
         if headers.get_all("authorization").iter().count() != 1 {
@@ -259,12 +259,11 @@ impl Shared {
         if !scopes.split_ascii_whitespace().any(|part| part == "onto:use") {
             return Err(Status::FORBIDDEN);
         }
-        sec.assignments
-            .iter()
-            .find(|a| claims["sub"] == a.subject && claims["client_id"] == a.client_id)
-            .cloned()
-            .map(|identity| (identity, scopes.split_ascii_whitespace().any(|s| s == "onto:review")))
-            .ok_or(Status::FORBIDDEN)
+        let grants: Vec<_> = sec.assignments.iter()
+            .filter(|a| claims["sub"] == a.subject && claims["client_id"] == a.client_id)
+            .collect();
+        if grants.is_empty() { return Err(Status::FORBIDDEN) }
+        Ok((grants, scopes.split_ascii_whitespace().any(|s| s == "onto:review")))
     }
 
     fn metadata(&self, req: &HttpRequest<Incoming>) -> Reply {
@@ -308,8 +307,22 @@ impl Service {
                     context["revision"] = json!(s.revision);
                     let auth = s.authenticate(&req).await;
                     trace.auth = Some(start.elapsed());
-                    let (identity, review) = auth?;
+                    let (grants, review) = auth?;
                     let sec = s.ontology.security.as_ref().unwrap();
+                    if req.uri().path() == "/workspaces" {
+                        if req.method() != "GET" || req.uri().query().is_some() {
+                            return Err(Status::BAD_REQUEST);
+                        }
+                        let workspaces: Vec<_> = grants.iter().filter_map(|a| a.workspace.as_ref()
+                            .map(|name| json!({"name":name,"purpose":a.purpose}))).collect();
+                        operation = "workspaces".into();
+                        return Ok(reply(Status::OK, json!({"resource":sec.resource,"workspaces":workspaces})));
+                    }
+                    let mut values = h.get_all("onto-workspace").iter();
+                    let workspace = values.next().map(|v| v.to_str()).transpose().map_err(|_| Status::FORBIDDEN)?;
+                    if values.next().is_some() { return Err(Status::FORBIDDEN) }
+                    let identity = grants.into_iter().find(|a| a.workspace.as_deref() == workspace)
+                        .ok_or(Status::FORBIDDEN)?.clone();
                     context["issuer"] = json!(sec.issuer);
                     context["dataset"] = json!(sec.dataset);
                     context.as_object_mut().unwrap().extend(json!(identity).as_object().unwrap().clone());
@@ -904,7 +917,7 @@ async fn start(mode: Mode<'_>, open: bool) -> Result<()> {
                                     return Ok::<_, Infallible>(reply(if ok { Status::OK } else { Status::SERVICE_UNAVAILABLE }, Value::Null));
                                 }
                             }
-                            let business = matches!(req.uri().path(), "/mcp" | "/approvals") || (!shared && matches!(req.uri().path(),"/author"|"/reconcile"));
+                            let business = matches!(req.uri().path(), "/mcp" | "/approvals") || (shared && req.uri().path() == "/workspaces") || (!shared && matches!(req.uri().path(),"/author"|"/reconcile"));
                             if !business {
                                 return Ok(match service.as_deref() {
                                     Some(Service { backend: Backend::Shared(s), .. }) => s.metadata(&req),
