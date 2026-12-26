@@ -499,7 +499,7 @@ access audit remains in PostgreSQL.
 ## Private file projects
 
 Sign in to [hosted Explorer](https://onto.datashaman.com/explore) and
-choose **New project** under **Private projects**. You can import data
+choose **New project** under **Projects and workspaces**. You can import data
 without a shared workspace assignment. Use only files you are authorized
 to store on this host. The public demo accepts no uploads.
 
@@ -523,13 +523,49 @@ worksheets with supported names and includes hidden rows and columns. Review
 the workbook before uploading. Formula, mixed-type and unsupported columns
 can be skipped. Each object needs a stable, nonblank, unique key.
 
-Each account can save ten projects. Only the uploading account can open
-its projects through Explorer. All discovered fields are included. Fields
+Each account can save ten projects. The private owner workspace includes
+all discovered fields. Existing projects stay private until you publish a view. Fields
 tagged as identifiers require a reason. Automatic tagging can miss sensitive
 values. Uploaded files are static copies. To replace data, import a new
 project and delete the previous one when ready. The browser supports
-read-only exploration. These projects have no shared grants, corrections,
+read-only exploration. These projects have no corrections,
 external MCP endpoint or live source connections.
+
+### Publish a project workspace
+
+A project owns the uploaded files and discovered objects. A workspace
+selects the rows, fields and relationships members can read. You can
+publish up to ten workspaces per project. Publishing leaves your private
+view unchanged.
+
+1. Choose **Workspaces** beside your own project. Enter a workspace name,
+   a purpose such as `sales` and existing usernames separated by commas.
+   The purpose names the access rules you select here. It does not inherit
+   grants from other projects. Include your own username to open the
+   published view yourself.
+2. Select fields. Include the key of each object you want to share.
+   Leave an object unchecked to exclude it. Mark additional sensitive
+   fields as identifiers to require a reason. Detected tags stay in force.
+3. Choose **Add relationship** to link a readable field such as
+   `Orders.buyer_id` to the key of `Buyers`. Give the link a name such
+   as `buyer`. Check that the related keys refer to the intended rows.
+4. To limit access to one tenant, enter a column and value such as
+   `region` and `east`. Every included object must have the column.
+   The filter applies independently to each object, even when the column
+   is hidden. **Leaving both blank shares all rows of the selected objects.**
+5. Review the fields and members and select **Publish workspace**.
+   Members can reload Explorer and open the shared view. They cannot
+   change the model, grant access or delete the project.
+
+Reopen the editor and choose an existing workspace to change the model
+or remove members. Publish again to apply your changes. **Unpublish**
+revokes everyone's access to that view. Deleting the project also removes
+its workspaces. Each new read checks membership against the account's
+immutable ID. Revocation cannot recall results already received.
+
+The service uses the configured Keycloak directory to resolve usernames.
+Access is available in Explorer only. The administrator-managed shared MCP
+service continues to use its own assignments.
 
 ### Enable private projects on a host
 
@@ -539,14 +575,14 @@ and backups. Enabling uploads allows every signed-in Explorer account with
 a valid Onto token to store files. Keep account creation restricted.
 
 Run these commands as root from the matching source release on the Linux
-Compose host. The worker image uses the locally built `onto:1.30.0` engine.
+Compose host. The worker image uses the locally built `onto:1.31.0` engine.
 Rebuild the worker when upgrading the engine.
 
 ```sh
 install -d -m700 /opt/onto/projects
-install -m644 deploy/explorer/{admin,users,projects}.py /opt/onto/admin/
+install -m644 deploy/explorer/{admin,users,projects,workspaces}.py /opt/onto/admin/
 install -m644 deploy/explorer/onto-projects* /etc/systemd/system/
-docker build -f deploy/explorer/Project.Dockerfile -t onto-project:1.30.0 deploy/explorer
+docker build -f deploy/explorer/Project.Dockerfile -t onto-project:1.31.0 deploy/explorer
 systemctl daemon-reload
 systemctl enable --now onto-projects.socket
 ```
@@ -556,7 +592,8 @@ with the console override. The proxy must accept 12 MiB JSON requests at
 `/explore/projects` to allow for base64 encoding. Disable body logging.
 
 The socket service verifies the access token on every operation and selects
-a private SQLite file using the issuer and immutable user ID. Back up
+a private SQLite file using the issuer and immutable user ID. The host
+checks workspace memberships across these files when listing or opening shared views. Back up
 `/opt/onto/projects` using SQLite's backup API and restrict access to host
 operators. Each database stores the source files, ontology and up to 10,000
 successful operations with project ID and timestamp. It excludes SQL text,
