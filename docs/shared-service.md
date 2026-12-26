@@ -581,8 +581,23 @@ creation order for each enabled account. A SQL refresh reads the last
 saved input, even if its own connection failed to refresh. Schedule the
 input too if you need fresh source data.
 
-Failed refreshes keep the last successful snapshot. Choose **Refresh**
-to diagnose a failure. The next scheduled run retries automatically.
+Choose **Refresh** to fetch new source data. Choose **Recalculate** to
+run SQL on a saved snapshot. The source time shows when Onto imported the
+data, not when the upstream system last changed it. For older projects,
+the original import time may be unknown.
+
+Owners and workspace readers see a warning when an upstream refresh fails
+or a newer input is available. Recalculate dependent projects in order
+after refreshing the source. Calculations can succeed on stale data and
+will retain the warning. Recalculate older SQL projects to establish their
+input version after upgrading.
+
+Failed refreshes keep the last successful snapshot. Open **Refresh history**
+for the last 20 attempts, including the UTC time, trigger and failure category.
+Only the owner sees this history. The next scheduled run retries automatically.
+If a project database is unavailable, the scheduler logs its owner hash and
+error class in `journalctl -u onto-projects-refresh.service` and continues
+with other accounts.
 Choose **Manual** to stop future runs. Removing a connection blocks new
 source reads but leaves its saved snapshots available for SQL.
 
@@ -676,14 +691,14 @@ and backups. Enabling uploads allows every signed-in Explorer account with
 a valid Onto token to store files. Keep account creation restricted.
 
 Run these commands as root from the matching source release on the Linux
-Compose host. The worker image uses the locally built `onto:1.33.0` engine.
+Compose host. The worker image uses the locally built `onto:1.34.0` engine.
 Rebuild the worker when upgrading the engine.
 
 ```sh
 install -d -m700 /opt/onto/projects
 install -m644 deploy/explorer/{admin,users,projects,workspaces,sources,refresh}.py /opt/onto/admin/
 install -m644 deploy/explorer/onto-projects* /etc/systemd/system/
-docker build -f deploy/explorer/Project.Dockerfile -t onto-project:1.33.0 deploy/explorer
+docker build -f deploy/explorer/Project.Dockerfile -t onto-project:1.34.0 deploy/explorer
 systemctl daemon-reload
 systemctl enable --now onto-projects.socket onto-projects-refresh.timer
 ```
