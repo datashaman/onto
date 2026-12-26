@@ -1,3 +1,4 @@
+import {createConnection} from 'node:net';
 // Loopback-only backend for the browser. OAuth credentials never enter Explorer.
 import * as oidc from 'openid-client';
 import { randomUUID } from 'node:crypto';
@@ -5,7 +6,19 @@ import { readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { pathToFileURL } from 'node:url';
 
+export async function control(token,request) {
+  const socket=createConnection('/run/onto-admin/control');
+  socket.setTimeout(125000,()=>socket.destroy(new Error('Administration timed out')));
+  socket.setEncoding('utf8');
+  socket.write(JSON.stringify({token,request})+'\n');
+  let reply='';
+  for await (const chunk of socket) reply+=chunk;
+  return JSON.parse(reply);
+}
+
 const files = new Map([
+  ['/explore/admin', ['text/html','admin.html']],
+  ['/explore/admin.js', ['text/javascript','admin.mjs']],
   ['/explore', ['text/html', 'index.html']],
   ['/explore/app.js', ['text/javascript', 'app.js']],
   ['/explore/app.css', ['text/css', 'app.css']],
@@ -13,7 +26,7 @@ const files = new Map([
 const tools = new Set(['describe', 'query', 'get', 'list_runs', 'get_run']);
 const cookie = (sid, age) => `__Host-onto=${sid}; Secure; HttpOnly; SameSite=Lax; Path=/; Max-Age=${age}`;
 
-export function explorer(config, origin, upstream, assets) {
+export function explorer(config, origin, upstream, assets, admins=[], manage=control) {
   const pending = new Map(), sessions = new Map();
   const sweep = setInterval(()=>{prune(pending);prune(sessions)},60000).unref();
   const callback = origin + '/explore/callback';
@@ -31,6 +44,7 @@ export function explorer(config, origin, upstream, assets) {
     if (url.origin !== origin) return end(400);
     const path = url.pathname;
     const get = req.method === 'GET';
+    if (path.startsWith('/explore/admin') && !admins.length) return end(404);
     if (get && files.has(path)) {
       const [type, file] = files.get(path);
       res.setHeader('Content-Type', type + '; charset=utf-8');
@@ -61,7 +75,7 @@ export function explorer(config, origin, upstream, assets) {
       try { tokens = await oidc.authorizationCodeGrant(config, url, login.checks); }
       catch { return redirect('/explore?failed'); }
       const key = randomUUID();
-      sessions.set(key, {tokens, until:Date.now()+28800000});
+      sessions.set(key, {tokens, subject:tokens.claims()?.sub, until:Date.now()+28800000});
       res.setHeader('Set-Cookie', cookie(key, 28800));
       return redirect('/explore');
     }
@@ -77,7 +91,19 @@ export function explorer(config, origin, upstream, assets) {
     if (!session) return end(401);
     const headers = new Headers();
     let body, endpoint;
-    if (get && path === '/explore/workspaces') {
+    const admin=admins.includes(session.subject);
+    if (path === '/explore/admin/api' && req.method === 'POST') {
+      if (!admin) return end(403);
+      if (req.headers['content-type'] !== 'application/json') return end(415);
+      let raw='';
+      req.setEncoding('utf8');
+      for await (const chunk of req) {
+        raw+=chunk;
+        if (raw.length>4096) return end(413);
+      }
+      try {body=JSON.parse(raw)} catch {return end(400)}
+    } else if (get && path === '/explore/workspaces') {
+      if (admin) res.setHeader('Onto-Admin','1');
       endpoint = '/workspaces';
     } else if (path === '/explore/mcp' && ['POST','DELETE'].includes(req.method)) {
       endpoint = '/mcp';
@@ -113,6 +139,11 @@ export function explorer(config, origin, upstream, assets) {
       } finally { session.refresh=null; }
     }
     if (!sessions.has(sid)) return end(401);
+    if (!endpoint) {
+      const reply=await manage(session.tokens.access_token,body);
+      res.setHeader('Content-Type','application/json');
+      return end(reply.error ? 400 : 200,JSON.stringify(reply));
+    }
     headers.set('Authorization','Bearer '+session.tokens.access_token);
     const result=await fetch(upstream+endpoint,{method:req.method, headers, body,
       redirect:'error',signal:AbortSignal.timeout(30000)});
@@ -131,5 +162,5 @@ if (import.meta.url === pathToFileURL(process.argv[1]).href) {
   if (new URL(ORIGIN).origin !== ORIGIN || !ORIGIN.startsWith('https://')) throw Error('Expected HTTPS origin');
   const config=await oidc.discovery(new URL(ISSUER),CLIENT_ID,readFileSync(CLIENT_SECRET_FILE,'utf8').trim());
   const assets=new Map([...files.values()].map(([,file])=>[file,readFileSync(file)]));
-  explorer(config,ORIGIN,'http://127.0.0.1:8080',assets).listen(8280,'127.0.0.1');
+  explorer(config,ORIGIN,'http://127.0.0.1:8080',assets,(process.env.ADMIN_SUBJECTS||'').split(/\s+/).filter(Boolean)).listen(8280,'127.0.0.1');
 }

@@ -35,12 +35,23 @@ test('browser login, workspace isolation, token renewal and logout',async t=>{
     const id_token=payload+'.'+createSign('RSA-SHA256').update(payload).sign(privateKey,'base64url');
     return Response.json({id_token,access_token:'original',refresh_token:'refresh',expires_in:10,token_type:'Bearer'});
   };
-  const base=await listen(explorer(config,origin,upstream,new Map()));
+  const admins=[];
+  let changes=0;
+  const base=await listen(explorer(config,origin,upstream,new Map(),admins,async(token,body)=>{
+    assert.equal(token,'renewed');
+    assert.deepEqual(body,{operation:'list'});
+    changes++;
+    return {users:[]};
+  }));
   let cookie='';
   async function send(path,body,from=origin){
     return fetch(base+'/explore/'+path,{redirect:'manual',method:body?'POST':'GET',body,
       headers:{origin:from,cookie,'Content-Type':'application/json','Onto-Workspace':'east',Authorization:'Bearer spoof'}});
   }
+  const list=JSON.stringify({operation:'list'});
+  assert.equal((await send('admin/api',list)).status,404);
+  admins.push('other');
+  assert.equal((await send('admin/api',list)).status,401);
   const begin=await send('login');
   const auth=new URL(begin.headers.get('location'));
   assert.equal(auth.searchParams.get('code_challenge_method'),'S256');
@@ -53,12 +64,19 @@ test('browser login, workspace isolation, token renewal and logout',async t=>{
   assert.match(callback.headers.get('set-cookie'),/Secure; HttpOnly; SameSite=Lax/);
   assert.equal((await send(path)).headers.get('location'),'/explore?failed');
   cookie=callback.headers.get('set-cookie').split(';')[0];
+  assert.equal((await send('admin/api',list)).status,403);
+  admins.push('casey');
+  assert.equal((await send('admin/api',list,'https://other.example')).status,403);
+  assert.equal((await send('admin/api','x'.repeat(4097))).status,413);
+  assert.deepEqual(await (await send('admin/api',list)).json(),{users:[]});
   const query=JSON.stringify({method:'tools/call',params:{name:'query'}});
   assert.equal((await send('mcp',query,'https://other.example')).status,403);
   assert.equal((await send('mcp',query.replace('query','act_Edit'))).status,403);
   assert.equal((await send('mcp',query)).headers.get('Mcp-Session-Id'),'session');
   assert.equal((await send('logout','{}')).status,204);
   assert.ok(revoked);
+  assert.equal((await send('admin/api',list)).status,401);
+  assert.equal(changes,1);
   assert.equal((await send('mcp',query)).status,401);
   assert.equal(calls,1);
 });

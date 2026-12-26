@@ -26,6 +26,7 @@ window.addEventListener('pageshow',async event=>{
       return;
     }
     el('logout').hidden=false;
+    el('admin').hidden=res.headers.get('Onto-Admin')!=='1';
     if (res.status===403) return text('status','No workspace assigned. Contact your administrator.');
     if (!res.ok) throw Error();
     const {workspaces}=await res.json();
