@@ -13,8 +13,8 @@ const html=read('index.html').replaceAll('Local explorer','Explorer')
 <button class="primary">Open workspace →</button>
 </form>
 <section id="projects" hidden>
-<small>ONLY YOU</small>
-<div class="bar"><h2>Private projects</h2><button id="newProject">New project</button></div>
+<small>YOUR DATA</small>
+<div class="bar"><h2>Projects and workspaces</h2><button id="newProject">New project</button></div>
 <p id="projectStatus" role="status"></p>
 <form id="upload" hidden>
 <label>Project name<input id="projectName" required maxlength="64" placeholder="Monthly sales"></label>
@@ -23,17 +23,42 @@ const html=read('index.html').replaceAll('Local explorer','Explorer')
 <details id="advanced"><summary>Choose keys manually</summary>
 <label>Object and unique column<input id="keys" placeholder="Orders=id Customers=code"></label>
 <p>Use file names without extensions or Excel sheet names. Separate pairs with spaces.</p></details>
-<p>Files stay on this server until you delete the project. Only your account can explore them. All discovered fields are included.</p>
+<p>Files stay on this server until you delete the project. Your private workspace includes all discovered fields. You choose what to publish.</p>
 <button class="primary">Import files</button> <button type="button" id="cancelUpload">Cancel</button>
 </form>
 <div id="projectList"></div>
 </section>
+<dialog id="editor" aria-labelledby="editTitle">
+<form id="publish">
+<div class="bar"><small>WORKSPACE EDITOR</small><button type="button" id="closeEditor">Close</button></div>
+<h2 id="editTitle"></h2>
+<label>Published workspace<select id="editions"></select></label>
+<div class="pair"><label>Workspace name<input id="spaceName" required maxlength="64"></label>
+<label>Purpose<input id="spacePurpose" placeholder="sales" required maxlength="64"></label></div>
+<label>Existing usernames<input id="members" placeholder="alice, sam" required autocomplete="off"></label>
+<p>Only these accounts can open this read-only view. Remove a name to revoke access when you publish.</p>
+<h2>Objects and permissions</h2>
+<p>Select readable fields. Include each object's key. Identifier fields require a reason to read.</p>
+<div id="columns"></div>
+<h2>Relationships</h2>
+<p>Link a field to another object's key. Both must be readable.</p>
+<div id="relationships"></div>
+<button type="button" id="addLink">Add relationship</button>
+<h2>Tenant filter</h2>
+<p>Use the same column on every included object. Leave both blank to share all rows.</p>
+<div class="pair"><label>Column<input id="tenantColumn" placeholder="region"></label>
+<label>Keep rows equal to<input id="tenantValue" placeholder="north"></label></div>
+<section id="review" aria-live="polite"></section>
+<p role="alert" id="editError"></p>
+<div class="bar"><button class="primary" id="publishButton">Publish workspace</button>
+<button type="button" id="unpublish" hidden>Unpublish</button></div>
+</form></dialog>
 <section id="signin" hidden><small>ONTO EXPLORER</small><h1>Sign in to Explorer</h1>
 <p>Use your organization’s account to open a private workspace.</p>
 <a class="primary" href="/explore/login">Sign in →</a></section>
 <details id="connection" hidden><summary>Connect an MCP client</summary><p id="instructions"></p><pre id="config"></pre></details>`);
 writeFileSync('index.html',html);
-writeFileSync('app.js',['graph.js','explorer.js','identities.js','hosted.mjs'].map(read).join('\n'));
+writeFileSync('app.js',['graph.js','explorer.js','identities.js','hosted.mjs','editor.mjs'].map(read).join('\n'));
 appendFileSync('app.css',`
 #signin {margin:10vh auto;max-width:490px;background:white;border:1px solid #d7dfd8;padding:32px;border-radius:16px}
 #signin a {display:inline-block;text-decoration:none;border-radius:8px}
@@ -69,4 +94,21 @@ body:has(#projects:not([hidden])) #login {margin:3vh auto;max-width:540px;box-sh
 #projectList button:last-child,#projectStatus.error {color:#923415}
 #upload {margin:12px 0 20px}
 #advanced {margin:16px 0}
+`);
+appendFileSync('app.css',`
+#editor {color:inherit;width:min(720px,94%);max-height:90vh;border:0;border-radius:18px;padding:clamp(18px,4vw,34px)}
+#editor::backdrop {background:#102a2480}
+#editor p {font-size:14px;margin:8px 0}
+#editor .bar {justify-content:space-between}
+#editor .pair {display:grid;grid-template-columns:repeat(auto-fit,minmax(185px,1fr));gap:12px}
+#editor fieldset {min-width:0;border:1px solid #d7dfd8;border-radius:10px;margin:12px 0}
+#editor legend {font-weight:650;overflow-wrap:anywhere}
+#editor fieldset label {margin:5px 0;font-weight:400;overflow-wrap:anywhere}
+#editor input[type=checkbox] {display:inline;width:auto;margin-right:8px;accent-color:#174c40}
+#relationships .bar {padding-bottom:14px;align-items:end}
+#relationships label {flex:1 1 130px;margin-top:0}
+#review {background:#eff6f1;padding:16px;border-radius:12px;margin:22px 0;overflow-wrap:anywhere}
+#editError,#unpublish {color:#923415}
+#editor .primary {margin-top:0}
+#projectList button:only-child {color:#174c40}
 `);
