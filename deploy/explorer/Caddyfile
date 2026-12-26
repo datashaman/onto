@@ -1,0 +1,3 @@
+# Include inside the public HTTPS site, before any catch-all handlers.
+@explorer path /explore /explore/*
+reverse_proxy @explorer 127.0.0.1:8280

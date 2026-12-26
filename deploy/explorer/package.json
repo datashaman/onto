@@ -1,0 +1,1 @@
+{"name":"onto-explorer","private":true,"type":"module","engines":{"node":">=22"},"dependencies":{"openid-client":"6.9.1"}}

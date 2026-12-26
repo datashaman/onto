@@ -1,0 +1,8 @@
+*
+!deploy/explorer/*.mjs
+!deploy/explorer/package*.json
+!src/serve/explorer.html
+!src/serve/explorer.css
+!src/serve/graph.js
+!src/serve/explorer.js
+!src/serve/identities.js
