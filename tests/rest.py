@@ -114,7 +114,12 @@ def exercise(project):
         config.unlink()
         Path("onto.tests.yaml").unlink()
     env.pop("SHOP_HTTP_ACCESS_TOKEN_FILE")
-    env["SHOP_ACCESS_TOKEN"] = "secret"
+    env["SHOP_HTTP_ACCESS_TOKEN_COMMAND"] = json.dumps(["/bin/echo", "invalid-secret"])
+    calls.clear()
+    run(*init, *cursor, fail=True)
+    assert not calls
+    env["SHOP_HTTP_ACCESS_TOKEN_COMMAND"] = json.dumps([
+        "/bin/echo", json.dumps({"access_token": "secret", "expires_in": 300})])
     for mode in ["bytes", "badlink", "missing", "rows", "invalid", "loop", "many", "duplicate", "truncated", "fail", 302, 401, 403, 429]:
         calls.clear()
         run(*init, *(["--items", "data", "--next", "next_cursor", "after"] if mode == "badlink" else cursor), fail=True)
