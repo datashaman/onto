@@ -69,6 +69,10 @@ def snapshot(source):
     name = source["object"]
     cols = ", ".join('"' + identifier(f) + '"' for f in source["fields"])
     sql = f'SELECT {cols} FROM "{name.lower()}"'
+    return materialize(name, sql, env)
+
+
+def materialize(name, sql, env=None):
     with tempfile.TemporaryFile() as output:
         subprocess.run(["onto", "query", "local", sql, "Hosted project import", "--format", "ndjson"],
                        env=env, stdout=output, check=True)

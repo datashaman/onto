@@ -41,6 +41,12 @@ def run(req):
     config = Path("ontology.yaml")
     if "ontology" in req:
         config.write_text(req["ontology"])
+        if "sql" in req:
+            from source_worker import materialize
+            try:
+                return dict(files=materialize(req["object"], req["sql"]))
+            except (ValueError, subprocess.CalledProcessError):
+                return dict(error="Check the read-only SQL and return between one row and 8 MiB.")
         return dict(result=rpc(req["tool"], req["args"], req.get("purpose", "local")))
     init = subprocess.run(["onto", "init", source, *req["keys"]], capture_output=True, text=True)
     report = init.stdout + init.stderr

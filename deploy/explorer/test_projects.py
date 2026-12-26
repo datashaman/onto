@@ -136,6 +136,50 @@ class Projects(unittest.TestCase):
                 call("refresh", id=key)
             self.assertIn("200", str(call("read", id=key, tool="get", args=dict(object="Orders",key="1"))))
 
+    @patch("users.directory")
+    def test_materialize_and_schedule(self, directory):
+        import refresh
+        def call(op, who="alice", **kw):
+            return projects.projects("issuer", who, dict(operation=op, **kw))
+        key = projects.projects("issuer", "alice", create("Orders.csv", b"id,amount\n1,5\n2,8\n"))["id"]
+        recipe = dict(input=key, object="Totals", key="id", sql="SELECT id, CAST(amount AS BIGINT) * 2 AS total FROM Orders")
+        for who, sql in [("bob", recipe["sql"]), ("alice", "DELETE FROM Orders"), ("alice", "SELECT * FROM Orders WHERE false")]:
+            with self.assertRaises(projects.Refused):
+                call("create", who, name="Output", transform=dict(recipe, sql=sql))
+        out = call("create", name="Output", transform=recipe)["id"]
+        def output():
+            return next(p for p in call("list")["projects"] if p["id"] == out)
+        self.assertEqual(output()["transform"], recipe)
+        def read():
+            return str(call("read", id=out, tool="query", args=dict(sql="SELECT total FROM Totals", format="json", justification="check")))
+        self.assertIn("16", read())
+        for op, args in [("delete",dict(id=key)), ("schedule",dict(id=key,hours=1)), ("schedule",dict(id=out,hours=2))]:
+            with self.assertRaises(projects.Refused):
+                call(op, **args)
+        call("schedule", id=out, hours=1)
+        path = projects.ROOT / (projects.workspaces.identity("issuer","alice") + ".sqlite")
+        def due(raw):
+            with projects.closing(projects.sqlite3.connect(path)) as db, db:
+                db.execute("update schedules set due='2000-01-01'")
+                db.execute("update projects set files=? where id=?", (json.dumps(create("Orders.csv",raw)["files"]),key))
+        due(b"id,amount\n1,25\n")
+        account = dict(id="alice", enabled=False)
+        directory.return_value.side_effect = lambda path: [account] if "first=0&" in path else []
+        refresh.run("issuer")
+        self.assertEqual(output()["status"], "Waiting")
+        account["enabled"] = True
+        refresh.run("issuer")
+        self.assertEqual(output()["status"], "Succeeded")
+        self.assertIn("50", read())
+        due(b"id,amount\n1,bad\n")
+        refresh.run("issuer")
+        self.assertEqual(output()["status"], "Failed")
+        self.assertIn("50", read())
+        call("schedule", id=out, hours=0)
+        self.assertNotIn("due",output())
+        call("delete", id=out)
+        call("delete", id=key)
+
     def test_connector_plans(self):
         import source_worker
         current = Path.cwd()
