@@ -104,6 +104,27 @@ class Projects(unittest.TestCase):
         with self.assertRaises(projects.Refused):
             call(read, "bob")
 
+    @patch("workspaces.users.directory")
+    def test_workspace_metrics(self, directory):
+        directory.return_value.return_value = [dict(id="bob", enabled=True)]
+        def call(op, who="alice", **kw):
+            return projects.projects("issuer", who, dict(operation=op, **kw))
+        key = projects.projects("issuer", "alice", create("Sales.csv", b"id,day,total\n1,2026-01-01,5\n"))["id"]
+        metric = dict(owner="Finance", unit="EUR", inclusion="Paid orders", rollup="sum", grain=["day"],
+                      time=dict(kind="window", field="day", period="day", timezone="UTC"))
+        spec = dict(members=["bob"], purpose="report", reads=["Sales.id","Sales.day","Sales.total"],
+                    metrics={"Sales.total":metric})
+        for bad in [dict(spec, reads=["Sales.id","Sales.total"]), dict(spec, identifiers=["Sales.day"]),
+                    dict(spec, metrics={"Sales.total":dict(metric, grain=["total"])}),
+                    dict(spec, metrics={"Sales.total":dict(metric, owner="")})]:
+            with self.assertRaises((projects.Refused, subprocess.CalledProcessError)):
+                call("publish", id=key, name="Revenue", spec=bad)
+        call("publish", id=key, name="Revenue", spec=spec)
+        self.assertEqual(call("edit", id=key)["workspaces"][0]["spec"]["metrics"], spec["metrics"])
+        item, = call("list","bob")["projects"]
+        reply = call("read", "bob", id=item["id"], tool="describe", args={})
+        self.assertEqual(json.loads(reply["result"]["content"][0]["text"])["objects"]["Sales"]["metrics"]["total"], metric)
+
     def test_connections(self):
         import sources
         registry = projects.ROOT / "sources.json"

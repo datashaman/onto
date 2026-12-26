@@ -66,6 +66,17 @@ def compile_policy(raw, spec):
             if f"{name}.{k}" in tags:
                 chosen[k]["tags"] = ["identifier"]
         visible[name] = dict(key=obj["key"], properties=chosen, links={})
+    for path, metric in spec.get("metrics", {}).items():
+        if path not in reads or not isinstance(metric, dict):
+            raise Refused("Select each metric field for reading.")
+        name, field = path.split(".", 1)
+        props = visible[name]["properties"]
+        grain = metric.get("grain")
+        if not isinstance(grain, list) or any(
+                not isinstance(k, str) or k not in props or "identifier" in props[k].get("tags", [])
+                for k in [field, *grain]):
+            raise Refused("Metric and grain fields must be readable without justification.")
+        visible[name].setdefault("metrics", {})[field] = metric
     for link in spec.get("links", []):
         source, via, label, target = (link[k] for k in ("source", "via", "label", "target"))
         if (source not in visible or target not in visible or via not in visible[source]["properties"]
@@ -130,7 +141,12 @@ def edit(db, issuer, req, run):
             raise Refused("Workspace definition too large.")
         policy = compile_policy(raw, spec)
         audience = members(issuer, spec["members"], previous)
-        result = run(dict(files=json.loads(files), ontology=policy, purpose=spec["purpose"], tool="describe", args={}))
+        try:
+            result = run(dict(files=json.loads(files), ontology=policy, purpose=spec["purpose"], tool="describe", args={}))
+        except Refused:
+            if spec.get("metrics"):
+                raise Refused("Model validation failed. Check metric definitions, unique grain fields and IANA timezones.")
+            raise
         if result["result"].get("isError"):
             raise Refused("Model validation failed.")
         try:
