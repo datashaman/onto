@@ -942,7 +942,8 @@ function show(description, tools) {
   text("access", (description.edit_store || "Shared PostgreSQL") + " · " + (editable.length ? "Preview and confirm edits on eligible records." :
     "Read-only browser.") + (actions.length ? " Agents can run the actions below directly." : " Agents have read-only access."));
   if (privateProject()) {
-    text("purpose",projectName(token.slice(8)));
+    const project=savedProjects.find(p=>p.id===token.slice(8));
+    if (project) text("purpose",project.name+" · "+freshnessLabel(project));
     const shared=token.startsWith("project:shared-");
     text("endpoint",shared?"Shared workspace":"Private project");
     text("access",shared?"Read-only published view.":"Private owner view. Published workspaces have separate permissions.");

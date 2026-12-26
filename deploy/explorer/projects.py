@@ -224,7 +224,8 @@ def handle(db, req, issuer, owner, scheduled):
     row = db.execute("select files,ontology from projects where id=?", (key,)).fetchone()
     if not row:
         raise Refused("Project unavailable")
-    return worker(dict(files=json.loads(row[0]), ontology=row[1], tool=req["tool"], args=req["args"]))
+    info = workspaces.freshness(db, key)
+    return dict(**info, **worker(dict(files=json.loads(row[0]), ontology=row[1], tool=req["tool"], args=req["args"])))
 
 
 def projects(issuer, subject, req, *, scheduled=False):

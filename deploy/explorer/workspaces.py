@@ -172,8 +172,9 @@ def shared(root, viewer, req, run):
                                         join projects p on p.id=s.project where s.id=?""", (i,)).fetchone()
                     if not row or viewer not in json.loads(row[2]).values():
                         raise Refused("Workspace unavailable")
-                    return run(dict(files=json.loads(row[0]), ontology=row[1], purpose=json.loads(row[3])["purpose"],
-                                    tool=req["tool"], args=req["args"]))
+                    info = freshness(db, key)
+                    return dict(**info, **run(dict(files=json.loads(row[0]), ontology=row[1], purpose=json.loads(row[3])["purpose"],
+                                    tool=req["tool"], args=req["args"])))
     if listing:
         return items
     raise Refused("Workspace unavailable")

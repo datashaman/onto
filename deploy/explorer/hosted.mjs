@@ -48,6 +48,12 @@ let savedProjects=[];
 function projectName(id) {
   return savedProjects.find(p=>p.id===id)?.name || 'Private project';
 }
+function freshnessLabel({sourceAt,calculatedAt,warning}) {
+  const parts=[sourceAt?'Source snapshot '+sourceAt+' UTC':'Source time unknown'];
+  if (calculatedAt && calculatedAt!==sourceAt) parts.push('Calculated '+calculatedAt+' UTC');
+  if (warning) parts.unshift('Check freshness — '+warning);
+  return parts.join(' · ');
+}
 async function projectRequest(request) {
   const res=await fetch('/explore/projects',{method:'POST',redirect:'error',cache:'no-store',
     headers:{'Content-Type':'application/json'},body:JSON.stringify(request)});
@@ -57,6 +63,12 @@ async function projectRequest(request) {
   if (!res.headers.get('content-type')?.includes('application/json')) throw Error('Project service unavailable.');
   const reply=await res.json();
   if (!res.ok) throw Error(reply.error);
+  if (request.operation==='read' && token==='project:'+request.id) {
+    const project=savedProjects.find(p=>p.id===request.id);
+    const {sourceAt,calculatedAt,warning}=reply;
+    if (project) Object.assign(project,{sourceAt,calculatedAt,warning});
+    text('purpose',projectName(request.id)+' · '+freshnessLabel(reply));
+  }
   return reply;
 }
 function projectMessage(message,error=false) {
@@ -84,7 +96,8 @@ async function loadProjects(summary) {
   source.onchange();
   savedProjects=projects;
   el('projectList').replaceChildren();
-  for (const {id,name,shared,connection,refreshed,transform,hours=0,due,status} of projects) {
+  for (const project of projects) {
+    const {id,name,shared,connection,transform,hours=0,due,status,history=[]}=project;
     const row=document.createElement('div');
     row.className='bar';
     const open=document.createElement('button'), remove=document.createElement('button');
@@ -113,22 +126,26 @@ async function loadProjects(summary) {
       if (connection || transform) {
         const input=transform?projectName(transform.input):connection;
         const refresh=document.createElement('button');
-        refresh.textContent='Refresh';
+        refresh.textContent=transform?'Recalculate':'Refresh';
         refresh.disabled=!!connection&&!Object.hasOwn(connections,connection);
         refresh.onclick=async()=>{
-          if (!confirm('Replace '+name+' from '+input+'? Members of published workspaces will see refreshed data.')) return;
+          const action=transform?'Recalculate '+name+' from the saved '+input+' snapshot without fetching new data':'Fetch new data for '+name+' from '+input;
+          if (!confirm(action+'? Members of published workspaces will see the result.')) return;
           el('projects').inert=true;
           projectMessage('Refreshing '+name+'…');
           try {
             await projectRequest({operation:'refresh',id});
-            await loadProjects('Refreshed '+name+'.');
-          } catch(error) {projectError(error)}
+            await loadProjects((transform?'Recalculated ':'Refreshed ')+name+'.');
+          } catch(error) {
+            await loadProjects().catch(()=>{});
+            projectError(error);
+          }
           finally {el('projects').inert=false}
         };
         row.append(refresh);
         const note=document.createElement('div');
         const info=document.createElement('p');
-        info.textContent=input+' · Last refresh '+refreshed+' UTC'+(refresh.disabled?' · Connection unavailable':'');
+        info.textContent=input+(refresh.disabled?' · Connection unavailable':'');
         note.append(info);
         if (transform) {
           const details=document.createElement('details'), title=document.createElement('summary'), sql=document.createElement('pre');
@@ -159,14 +176,29 @@ async function loadProjects(summary) {
         if (due) {
           const when=document.createElement('p');
           when.textContent=status+' · Next refresh due '+due+' UTC';
-          if (status==='Failed') when.textContent+=' · Previous data kept. Refresh manually to diagnose.';
+          if (status==='Failed') when.textContent+=' · Previous data kept.';
           note.append(when);
+        }
+        if (history.length) {
+          const details=document.createElement('details'), title=document.createElement('summary');
+          title.textContent='Refresh history · '+history[0].outcome;
+          details.append(title);
+          for (const event of history) {
+            const line=document.createElement('p');
+            line.textContent=event.time+' UTC · '+event.trigger+' · '+event.outcome;
+            details.append(line);
+          }
+          note.append(details);
         }
         row.afterNote=note;
       }
       row.append(remove);
     }
     el('projectList').append(row);
+    const stamp=document.createElement('p');
+    stamp.textContent=freshnessLabel(project);
+    if (project.warning) stamp.className='stale';
+    el('projectList').append(stamp);
     if (row.afterNote) el('projectList').append(row.afterNote);
   }
   projectMessage(summary||(projects.length?'Open a project to explore its data.':'Import a file to explore your own data.'));
