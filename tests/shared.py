@@ -174,12 +174,14 @@ def sql(stmt, db="crm"):
 proxy_tls = None
 
 
-def request(token, sid=None, method="initialize", params=None, status=200, *, full=False):
+def request(token, sid=None, method="initialize", params=None, status=200, *, full=False, workspace=None):
     if proxy_tls:
         c = http.client.HTTPSConnection(issuer.removeprefix("https://"), context=proxy_tls, timeout=30)
     else:
         c = http.client.HTTPConnection("127.0.0.1", listen, timeout=15)
     headers = {"Content-Type": "application/json"}
+    if workspace:
+        headers["Onto-Workspace"] = workspace
     if token:
         headers["Authorization"] = "Bearer " + token
     if sid:
@@ -218,7 +220,7 @@ def request(token, sid=None, method="initialize", params=None, status=200, *, fu
         new_sid = r.headers["Mcp-Session-Id"]
         if full:
             return new_sid, json.loads(body)["result"]["serverInfo"]
-        request(token, new_sid, "notifications/initialized", status=202)
+        request(token, new_sid, "notifications/initialized", status=202, workspace=workspace)
         return new_sid
     result = json.loads(body)["result"]
     if full:
@@ -474,6 +476,28 @@ def source_acl():
     Path("scoped.json").unlink()
     scan(1, "FAIL Customer source_acl scan unavailable")
     reload_policy(yaml)
+
+
+def workspaces():
+    grants = """    - { subject: casey, client_id: sales-bot, tenant: north, purpose: sales, workspace: alpha }
+    - { subject: casey, client_id: sales-bot, tenant: south, purpose: sales, workspace: beta }
+"""
+    policy = yaml.replace("  assignments:\n", "  assignments:\n" + grants)
+    reload_policy(policy.replace("workspace: beta", "workspace: alpha"), False)
+    reload_policy(policy)
+    c = http.client.HTTPConnection("127.0.0.1", listen, timeout=5)
+    c.request("GET", "/workspaces", headers={"Authorization":"Bearer casey"})
+    assert json.loads(c.getresponse().read()) == dict(resource=RESOURCE, workspaces=[
+        dict(name="alpha", purpose="sales"), dict(name="beta", purpose="sales")])
+    request("casey", status=403)
+    request("alice", workspace="alpha", status=403)
+    for workspace, amount in [("alpha", 100), ("beta", 900)]:
+        sid = request("casey", workspace=workspace)
+        row = request("casey", sid, "tools/call", dict(name="get", arguments=dict(object="Order", key="42")), workspace=workspace)
+        assert json.loads(row)["amount"] == amount
+    request("casey", sid, "tools/list", workspace="alpha", status=403)
+    reload_policy(yaml)
+    request("casey", sid, "tools/list", workspace="beta", status=403)
 
 
 def exercise():
@@ -1818,6 +1842,7 @@ if __name__ == "__main__":
             reload_policy(yaml)
             assert "PASS readyz" in doctor(0, listen)
             if not upgrade:
+                workspaces()
                 source_acl()
             exercise()
             if not upgrade:

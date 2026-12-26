@@ -20,6 +20,8 @@ pub struct Assignment {
     pub client_id: String,
     pub purpose: String,
     pub tenant: String,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "required_if_present")]
+    pub workspace: Option<String>,
 }
 
 pub fn required_if_present<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
@@ -96,7 +98,8 @@ pub fn validate(o: &Ontology) -> Result<()> {
     for a in &s.assignments {
         if [&a.subject, &a.client_id, &a.tenant].iter().any(|v| v.trim().is_empty())
             || !o.purposes.contains_key(&a.purpose)
-            || !seen.insert((&a.subject, &a.client_id))
+            || a.workspace.as_ref().is_some_and(|w| !plain(w) || w.len() > 64)
+            || !seen.insert((&a.subject, &a.client_id, &a.workspace))
         {
             return Err("empty, ambiguous or unknown assignment".into());
         }

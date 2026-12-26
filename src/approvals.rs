@@ -551,6 +551,7 @@ impl Scope {
         let Some(requester) = sec.assignments.iter().find(|a| {
             p.context["subject"] == a.subject
                 && p.context["client_id"] == a.client_id
+                && p.context["workspace"].as_str() == a.workspace.as_deref()
                 && p.context["tenant"] == a.tenant
                 && p.context["purpose"] == a.purpose
         }) else {

@@ -292,3 +292,27 @@ Keep old writers offline and reconcile new edits before restoring any backup.
 
 Versions track Onto corrections and confirmed sandbox refunds. Keep source records stable during execution.
 See the [shared edit specification](specs/edits.md) for the transaction and recovery rules.
+
+## Named workspaces
+
+An optional `workspace` on a security assignment gives one OAuth subject and
+client a named way to select a tenant and purpose. For example, add these
+entries under `security.assignments` for a user who may read both regions.
+
+```yaml
+- {subject: casey, client_id: explorer, workspace: east, tenant: east-team, purpose: sales}
+- {subject: casey, client_id: explorer, workspace: west, tenant: west-team, purpose: sales}
+```
+
+Names are case-sensitive, 1–64 ASCII letters, digits, hyphens or underscores.
+Each subject and client can have one assignment per name and one unnamed
+assignment. Without a header only the unnamed assignment applies. Existing
+unnamed clients work unchanged.
+
+Send the bearer token to `GET /workspaces` to discover the resource URL and
+the caller's named workspaces and purposes. Forward `Onto-Workspace: east`
+on every MCP and approval request for that workspace. Start a new MCP session
+when switching. The server rechecks the assignment on each request. A workspace
+is a selector for an existing grant. Tenant filters still enforce row isolation.
+Include `workspace` in row policy tests for named grants. To revoke a grant,
+remove the assignment and activate the reviewed policy as usual.

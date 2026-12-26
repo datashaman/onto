@@ -56,7 +56,7 @@ struct Suite {
 #[derive(Deserialize)]
 #[serde(untagged, deny_unknown_fields)]
 enum Case {
-    Row { purpose: String, subject: String, client_id: String, read: String, key: String, expect: String },
+    Row { workspace: Option<String>, purpose: String, subject: String, client_id: String, read: String, key: String, expect: String },
     Read { purpose: String, read: String, expect: String },
     Act { purpose: String, action: String, key: String, set: Map<String, Value>, reason: String, expect: String },
 }
@@ -64,13 +64,13 @@ enum Case {
 async fn check(o: &Ontology, suite: &Suite, case: &Case) -> Result<&'static str> {
     match case {
         Case::Read { purpose, read, .. } => decision(o, purpose, read),
-        Case::Row { purpose, subject, client_id, read, key, .. } => {
+        Case::Row { workspace, purpose, subject, client_id, read, key, .. } => {
             let grant = decision(o, purpose, read)?;
             let name = read.split_once('.').unwrap().0;
             let ob = &o.objects[name];
             let identity = o.security.as_ref().ok_or("row tests require shared mode")?.assignments.iter()
-                .find(|a| a.subject == *subject && a.client_id == *client_id && a.purpose == *purpose)
-                .ok_or("no matching subject, client and purpose assignment")?;
+                .find(|a| a.subject == *subject && a.client_id == *client_id && a.purpose == *purpose && a.workspace == *workspace)
+                .ok_or("no matching subject, client, workspace and purpose assignment")?;
             let predicates = identity.predicates(ob, o.purposes[purpose].filters.get(name))?;
             let rows = suite.fixtures.get(name).ok_or("missing source fixtures")?;
             let mut tenants = std::collections::BTreeSet::new();
