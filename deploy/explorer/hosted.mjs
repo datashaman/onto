@@ -27,12 +27,104 @@ window.addEventListener('pageshow',async event=>{
     }
     el('logout').hidden=false;
     el('admin').hidden=res.headers.get('Onto-Admin')!=='1';
+    const enabled=res.headers.get('Onto-Projects')==='1';
+    if (enabled) {
+      el('projects').hidden=false;
+      loadProjects().catch(projectError);
+      if (res.status===403) return;
+    }
     if (res.status===403) return text('status','No workspace assigned. Contact your administrator.');
     if (!res.ok) throw Error();
     const {workspaces}=await res.json();
+    if (enabled && !workspaces.length) return;
     if (!workspaces.length) return text('status','No workspace assigned. Contact your administrator.');
     for (const {name,purpose} of workspaces) el('token').add(new Option(name+' · '+purpose,name));
     el('login').hidden=false;
     el('token').focus();
   } catch {text('status','Cannot load workspaces. Reload to retry.')}
 });
+
+let savedProjects=[];
+function projectName(id) {
+  return savedProjects.find(p=>p.id===id)?.name || 'Private project';
+}
+async function projectRequest(request) {
+  const res=await fetch('/explore/projects',{method:'POST',redirect:'error',cache:'no-store',
+    headers:{'Content-Type':'application/json'},body:JSON.stringify(request)});
+  if (res.status===401) {location.replace('/explore'); throw Error('Sign in again.')}
+  if (res.status===413) throw Error('Choose files totaling 8 MiB or less.');
+  if (res.status===429) throw Error('Server busy. Retry in a moment.');
+  if (!res.headers.get('content-type')?.includes('application/json')) throw Error('Project service unavailable.');
+  const reply=await res.json();
+  if (!res.ok) throw Error(reply.error);
+  return reply;
+}
+function projectMessage(message,error=false) {
+  text('projectStatus',message);
+  el('projectStatus').classList.toggle('error',error);
+}
+function projectError(error) {
+  projectMessage(error.message,true);
+}
+async function loadProjects(summary) {
+  const {projects}=await projectRequest({operation:'list'});
+  savedProjects=projects;
+  el('projectList').replaceChildren();
+  for (const {id,name} of projects) {
+    const row=document.createElement('div');
+    row.className='bar';
+    const open=document.createElement('button'), remove=document.createElement('button');
+    open.textContent=name+' →';
+    open.onclick=async()=>{
+      el('projects').inert=true;
+      try {await connect('project:'+id)} finally {el('projects').inert=false}
+    };
+    remove.textContent='Delete';
+    remove.setAttribute('aria-label','Delete '+name);
+    remove.onclick=async()=>{
+      if (!confirm('Delete '+name+' and its uploaded files? This cannot be undone.')) return;
+      el('projects').inert=true;
+      try {
+        await projectRequest({operation:'delete',id});
+        await loadProjects('Project deleted.');
+      } catch(error) {projectError(error)}
+      finally {el('projects').inert=false}
+    };
+    row.append(open,remove);
+    el('projectList').append(row);
+  }
+  projectMessage(summary||(projects.length?'Open a project to explore its data.':'Import a file to explore your own data.'));
+}
+function toggleUpload(visible) {
+  el('upload').hidden=!visible;
+  el('newProject').hidden=visible;
+  if (visible) el('projectName').focus();
+  else el('upload').reset();
+}
+el('newProject').onclick=()=>toggleUpload(true);
+el('cancelUpload').onclick=()=>toggleUpload(false);
+el('upload').onsubmit=async event=>{
+  event.preventDefault();
+  const selected=[...el('files').files];
+  if (selected.length>10||selected.reduce((n,f)=>n+f.size,0)>8388608) return projectError(Error('Choose up to ten files totaling 8 MiB or less.'));
+  const files=Object.create(null);
+  el('projects').inert=true;
+  projectMessage('Inspecting files and checking keys…');
+  try {
+    for (const file of selected) {
+      const name=file.name.replace(/\.[^.]+$/,ext=>ext.toLowerCase());
+      if (Object.hasOwn(files,name)) throw Error('Choose distinct file names.');
+      files[name]=await new Promise((resolve,reject)=>{
+        const reader=new FileReader();
+        reader.onload=()=>resolve(reader.result.split(',')[1]);
+        reader.onerror=()=>reject(Error('Unable to read '+name));
+        reader.readAsDataURL(file);
+      });
+    }
+    const keys=el('keys').value.trim().split(/\s+/).filter(Boolean);
+    const reply=await projectRequest({operation:'create',name:el('projectName').value,files,keys});
+    toggleUpload(false);
+    await loadProjects('Project saved. '+reply.summary);
+  } catch(error) {projectError(error);el('advanced').open=true}
+  finally {el('projects').inert=false}
+};
