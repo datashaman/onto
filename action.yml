@@ -11,7 +11,7 @@ inputs:
     description: Candidate commit SHA
     default: ${{ github.event.pull_request.head.sha }}
   sha256:
-    description: Trusted SHA-256 of onto-linux-x86_64.tar.gz for v1.32.0
+    description: Trusted SHA-256 of onto-linux-x86_64.tar.gz for v1.33.0
     required: true
 outputs:
   expand:
