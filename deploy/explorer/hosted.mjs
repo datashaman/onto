@@ -67,10 +67,20 @@ function projectError(error) {
   projectMessage(error.message,true);
 }
 async function loadProjects(summary) {
-  const {projects}=await projectRequest({operation:'list'});
+  const {projects,connections={}}=await projectRequest({operation:'list'});
+  const source=el('source');
+  source.replaceChildren(new Option('Upload files',''));
+  for (const [alias,kind] of Object.entries(connections)) source.add(new Option(alias+' · '+kind,alias));
+  source.onchange=()=>{
+    const connected=!!source.value;
+    el('fileOptions').hidden=el('files').disabled=connected;
+    text('sourceNote',connected?'Import a private copy. Refresh replaces it for you and all published workspaces.':
+      source.options.length===1?'Ask your operator to enable PostgreSQL, MySQL, S3 or Google Sheets for your account.':'');
+  };
+  source.onchange();
   savedProjects=projects;
   el('projectList').replaceChildren();
-  for (const {id,name,shared} of projects) {
+  for (const {id,name,shared,connection,refreshed} of projects) {
     const row=document.createElement('div');
     row.className='bar';
     const open=document.createElement('button'), remove=document.createElement('button');
@@ -95,9 +105,30 @@ async function loadProjects(summary) {
       const edit=document.createElement('button');
       edit.textContent='Workspaces';
       edit.onclick=()=>openEditor(id,name).catch(projectError);
-      row.append(edit,remove);
+      row.append(edit);
+      if (connection) {
+        const refresh=document.createElement('button');
+        refresh.textContent='Refresh';
+        refresh.disabled=!Object.hasOwn(connections,connection);
+        refresh.onclick=async()=>{
+          if (!confirm('Replace '+name+' from '+connection+'? Members of published workspaces will see refreshed data.')) return;
+          el('projects').inert=true;
+          projectMessage('Refreshing '+name+'…');
+          try {
+            await projectRequest({operation:'refresh',id});
+            await loadProjects('Refreshed '+name+'.');
+          } catch(error) {projectError(error)}
+          finally {el('projects').inert=false}
+        };
+        row.append(refresh);
+        const note=document.createElement('p');
+        note.textContent=connection+' · Last import '+refreshed+' UTC'+(refresh.disabled?' · Connection unavailable':'');
+        row.afterNote=note;
+      }
+      row.append(remove);
     }
     el('projectList').append(row);
+    if (row.afterNote) el('projectList').append(row.afterNote);
   }
   projectMessage(summary||(projects.length?'Open a project to explore its data.':'Import a file to explore your own data.'));
 }
@@ -105,13 +136,14 @@ function toggleUpload(visible) {
   el('upload').hidden=!visible;
   el('newProject').hidden=visible;
   if (visible) el('projectName').focus();
-  else el('upload').reset();
+  else {el('upload').reset();el('source').onchange()}
 }
 el('newProject').onclick=()=>toggleUpload(true);
 el('cancelUpload').onclick=()=>toggleUpload(false);
 el('upload').onsubmit=async event=>{
   event.preventDefault();
-  const selected=[...el('files').files];
+  const connection=el('source').value;
+  const selected=connection?[]:[...el('files').files];
   if (selected.length>10||selected.reduce((n,f)=>n+f.size,0)>8388608) return projectError(Error('Choose up to ten files totaling 8 MiB or less.'));
   const files=Object.create(null);
   el('projects').inert=true;
@@ -128,7 +160,7 @@ el('upload').onsubmit=async event=>{
       });
     }
     const keys=el('keys').value.trim().split(/\s+/).filter(Boolean);
-    const reply=await projectRequest({operation:'create',name:el('projectName').value,files,keys});
+    const reply=await projectRequest({operation:'create',name:el('projectName').value,...(connection?{connection}:{files,keys})});
     toggleUpload(false);
     await loadProjects('Project saved. '+reply.summary);
   } catch(error) {projectError(error);el('advanced').open=true}
