@@ -528,8 +528,73 @@ all discovered fields. Existing projects stay private until you publish a view. 
 tagged as identifiers require a reason. Automatic tagging can miss sensitive
 values. Uploaded files are static copies. To replace data, import a new
 project and delete the previous one when ready. The browser supports
-read-only exploration. These projects have no corrections,
-external MCP endpoint or live source connections.
+read-only exploration. These projects have no corrections
+or external MCP endpoint. You can also [import from a connection](#import-from-a-connection).
+
+### Import from a connection
+
+Choose **New project**, give the copy a name, then choose a source under
+**Source**. The list shows only connections the operator has approved for
+your account. If you see only **Upload files**, ask the operator to add a
+connection for your immutable Keycloak user ID.
+
+The import reads one PostgreSQL or MySQL table, Google Sheets tab or S3
+dataset into a private snapshot. The source must have a stable unique key,
+at least one row and at most 8 MiB of newline-delimited JSON output.
+Queries use the saved data. They never run against your source system.
+
+Choose **Refresh** beside a connected project to replace its copy. The
+existing workspace permissions apply to the new rows. The service keeps the
+previous version if discovery fails or the generated ontology changes.
+To accept a different layout, import a new project and review its grants.
+Removing a connection stops future imports and refreshes. Previously saved
+copies and published workspaces remain accessible until removed.
+
+### Register a connection
+
+On the Compose host, create `/opt/onto/private/sources.json` as a root-owned
+regular file with mode `0600`. Keep it outside the repository. Each alias
+identifies one source and a list of authorized Keycloak subjects. Give each
+connection a dedicated read-only identity. An authorized account can import
+every row of the selected fields and share the resulting data. Restrict
+the source itself when different accounts need different rows.
+
+```json
+{
+  "sales": {
+    "kind": "postgres",
+    "subjects": ["replace-with-user-uuid"],
+    "url": "postgres://reader:REPLACE@db.example.org/shop?sslmode=verify-full",
+    "schema": "public",
+    "object": "orders",
+    "key": "id",
+    "fields": ["id", "region", "amount"]
+  }
+}
+```
+
+Use short aliases with letters, digits, underscores or hyphens. Keep
+`subjects`, `object`, `key` and `fields` for every kind. Include the key
+in the field list. Use simple identifiers and keep aliases stable across
+credential rotations. Assign a fresh alias when changing the underlying data.
+
+- **postgres** requires a PostgreSQL URL using `sslmode=verify-full`.
+  For a private CA, set `ca` to the PEM contents and add
+  `&sslrootcert=/tmp/source-ca.pem` to the URL.
+- **mysql** uses `mysql://reader:REPLACE@db.example.org/shop` with
+  `schema` set to `shop`. The reader checks TLS identity and direct SELECT
+  grants. For a private CA, use `ca` and `?ssl-ca=/tmp/source-ca.pem`.
+- **sheets** uses `spreadsheet` for the document ID, `object` for the tab
+  and `account` for the Google service account JSON object. Share the
+  document with that account as a viewer. Hidden rows and columns count.
+- **s3** uses `url` such as `s3://my-bucket/orders.parquet`,
+  `AWS_REGION`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and optionally
+  `AWS_SESSION_TOKEN`. Use `format` set to `json` for a JSON folder.
+
+Only the import worker uses the Docker bridge network. It receives a single
+configured connection over stdin and runs a fixed projection. Browser SQL
+and uploaded files never enter this worker. Limit network egress to the
+approved services. Protect backups containing the registry as credentials.
 
 ### Publish a project workspace
 
@@ -575,14 +640,14 @@ and backups. Enabling uploads allows every signed-in Explorer account with
 a valid Onto token to store files. Keep account creation restricted.
 
 Run these commands as root from the matching source release on the Linux
-Compose host. The worker image uses the locally built `onto:1.31.0` engine.
+Compose host. The worker image uses the locally built `onto:1.32.0` engine.
 Rebuild the worker when upgrading the engine.
 
 ```sh
 install -d -m700 /opt/onto/projects
-install -m644 deploy/explorer/{admin,users,projects,workspaces}.py /opt/onto/admin/
+install -m644 deploy/explorer/{admin,users,projects,workspaces,sources}.py /opt/onto/admin/
 install -m644 deploy/explorer/onto-projects* /etc/systemd/system/
-docker build -f deploy/explorer/Project.Dockerfile -t onto-project:1.31.0 deploy/explorer
+docker build -f deploy/explorer/Project.Dockerfile -t onto-project:1.32.0 deploy/explorer
 systemctl daemon-reload
 systemctl enable --now onto-projects.socket
 ```
@@ -601,6 +666,6 @@ results and reasons. The worker's local edit store is temporary. The shared
 service's PostgreSQL audit covers shared workspaces only.
 
 The host passes one project's input to each disposable worker over stdin.
-Workers have no network, host mounts or OAuth credentials. Each gets one CPU,
+Discovery and query workers have no network, host mounts or OAuth credentials. Each gets one CPU,
 768 MiB memory, 96 MiB temporary space and a 40-second timeout. A compressed
 file can exceed those limits after expansion. Split large files before import.

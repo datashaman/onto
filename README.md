@@ -82,7 +82,8 @@ a temporary SQLite database. It ignores your project and service settings.
 ## Use your own data
 
 With a hosted account, [import a private project](docs/shared-service.md#private-file-projects)
-from Explorer. Browse your files, query them with SQL and
+or [import from an approved connection](docs/shared-service.md#import-from-a-connection)
+in Explorer. Browse your data, query it with SQL and
 [publish a workspace](docs/shared-service.md#publish-a-project-workspace) with selected rows and fields.
 
 ### Start locally
