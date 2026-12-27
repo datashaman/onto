@@ -25,7 +25,7 @@ def worker(payload, *, connector=False, engine=None, network=False):
     # Mounts and network access come only from the private operator registry.
     cmd = ["docker", "run", "--rm", "-i", "--network=bridge" if connector or network else "--network=none", "--read-only", "--cap-drop=ALL",
            "--security-opt=no-new-privileges", "--pids-limit=64", "--memory=768m", "--cpus=1",
-           "--log-driver=none", "--tmpfs=/tmp:rw,noexec,nosuid,size=96m", "onto-project:1.36.0"]
+           "--log-driver=none", "--tmpfs=/tmp:rw,noexec,nosuid,size=96m", "onto-project:1.37.0"]
     if engine:
         root = engine.absolute()
         state = root / ".onto"

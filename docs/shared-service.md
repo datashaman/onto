@@ -664,6 +664,82 @@ with other accounts.
 Choose **Manual** to stop future runs. Removing a connection blocks new
 source reads but leaves its saved snapshots available for SQL.
 
+### Live engine projects
+
+Use a live project when a query must join current sources or a build must
+publish to a configured destination. Explorer runs the native project on
+demand without importing an 8 MiB snapshot. Existing uploads and snapshot
+connections keep their current behavior.
+
+Install a trusted local Onto project on the Explorer host. Use a separate
+project per tenant. This runs local purpose policies and local edits, without
+the shared service's `security:` tenant enforcement or approval workflow.
+Only host operators can install definitions, credentials and destinations.
+
+```sh
+cd /opt/onto
+install -d -m700 engines
+install -d -m755 engines/sales
+install -m644 /path/to/sales/ontology.yaml engines/sales/
+install -d -o 65534 -g 65534 -m700 engines/sales/.onto engines/sales/output
+```
+
+Copy the project's SQL, test files and local inputs alongside the ontology.
+Use relative paths readable by UID 65534. The worker mounts this directory
+read-only at `/engine`, with writable state in `.onto` and, during builds,
+writable local targets under `output/`. Keep definitions root-owned. Avoid
+symlinks and nested mounts. Back up state using SQLite's backup API and
+include project files, outputs and the protected registry in recovery plans.
+
+Add an entry to `/opt/onto/private/engines.json` (root, mode 0600). Replace
+the issuer and subject with the exact issuer and immutable Keycloak user ID.
+The purpose must exist in the project.
+
+```json
+{
+  "sales": {
+    "issuer": "https://login.example.org/realms/onto",
+    "grants": {
+      "11111111-2222-3333-4444-555555555555": {
+        "purpose": "analyst",
+        "correct": true,
+        "operate": true
+      }
+    },
+    "network": false,
+    "env": {},
+    "build_env": {}
+  }
+}
+```
+
+Start with just a purpose for readers. Grants are checked on every request.
+For remote sources, restrict Docker bridge egress to approved services before
+enabling `network`. Supply read credentials through `env`. Keep destination
+credentials in `build_env`, passed only to Plan and Build. Use distinct
+least-privilege accounts and keep secrets out of project files and reports.
+
+Open **Live · sales** in Explorer. Query across datasets or open a row.
+With `correct`, users can submit permitted actions with a reason after
+reviewing the change. The UI confirmation submits the action directly.
+Corrections persist in the project edit store and leave source rows intact.
+
+Grant `operate` only to trusted operators. Builds process the full project
+across all configured targets independently of the operator's read purpose.
+
+- **Plan** runs `onto build --plan` to inspect dependencies and destinations.
+- **Test** runs configured policy tests, transform tests and configured metric tests.
+- **Build** runs configured policy tests and `onto build --all --verify`.
+  Configure incremental builds and local, SQL or S3 targets in the native
+  project. A failure can leave earlier targets published. Inspect destinations
+  before retrying.
+- Choose manual, hourly or daily builds with the project refresh timer.
+  Disable an existing schedule before assigning it to another operator.
+
+Each request has one CPU, 768 MiB of memory, 96 MiB of temporary storage,
+40 seconds and a 2 MiB response cap. Live reads also use bounded MCP limits.
+Filter large queries and run longer builds outside Explorer.
+
 ### Register a connection
 
 On the Compose host, create `/opt/onto/private/sources.json` as a root-owned
@@ -705,7 +781,7 @@ credential rotations. Assign a fresh alias when changing the underlying data.
   `AWS_REGION`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and optionally
   `AWS_SESSION_TOKEN`. Use `format` set to `json` for a JSON folder.
 
-Only the import worker uses the Docker bridge network. It receives a single
+For snapshot connections, only the import worker uses the Docker bridge network. It receives a single
 configured connection over stdin and runs a fixed projection. Browser SQL
 and uploaded files never enter this worker. Limit network egress to the
 approved services. Protect backups containing the registry as credentials.
@@ -754,14 +830,14 @@ and backups. Enabling uploads allows every signed-in Explorer account with
 a valid Onto token to store files. Keep account creation restricted.
 
 Run these commands as root from the matching source release on the Linux
-Compose host. The worker image uses the locally built `onto:1.36.0` engine.
+Compose host. The worker image uses the locally built `onto:1.37.0` engine.
 Rebuild the worker when upgrading the engine.
 
 ```sh
 install -d -m700 /opt/onto/projects
-install -m644 deploy/explorer/{admin,users,projects,workspaces,sources,refresh}.py /opt/onto/admin/
+install -m644 deploy/explorer/{admin,users,projects,workspaces,sources,refresh,engines}.py /opt/onto/admin/
 install -m644 deploy/explorer/onto-projects* /etc/systemd/system/
-docker build -f deploy/explorer/Project.Dockerfile -t onto-project:1.36.0 deploy/explorer
+docker build -f deploy/explorer/Project.Dockerfile -t onto-project:1.37.0 deploy/explorer
 systemctl daemon-reload
 systemctl enable --now onto-projects.socket onto-projects-refresh.timer
 ```
@@ -776,10 +852,10 @@ checks workspace memberships across these files when listing or opening shared v
 `/opt/onto/projects` using SQLite's backup API and restrict access to host
 operators. Each database stores the source files, ontology and up to 10,000
 successful operations with project ID and timestamp. The activity log excludes SQL text,
-results and reasons. Backups include saved SQL recipes and their results. The worker's local edit store is temporary. The shared
+results and reasons. Backups include saved SQL recipes and their results. The snapshot worker's local edit store is temporary. The shared
 service's PostgreSQL audit covers shared workspaces only.
 
 The host passes one project's input to each disposable worker over stdin.
-Discovery and query workers have no network, host mounts or OAuth credentials. Each gets one CPU,
+Snapshot discovery and query workers have no network, host mounts or OAuth credentials. Each gets one CPU,
 768 MiB memory, 96 MiB temporary space and a 40-second timeout. A compressed
 file can exceed those limits after expansion. Split large files before import.
