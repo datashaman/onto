@@ -57,7 +57,7 @@ def handle(db, req, issuer, owner, worker, trigger):
         if not isinstance(args, dict) or len(json.dumps(args)) > 65536 or "run_id" in args:
             raise Refused("Invalid arguments.")
         payload.update(tool=tool, args=args)
-    elif op in ("history", "conflicts") and grant.get("history") is True:
+    elif op in ("history", "conflicts", "identityHistory") and grant.get("history") is True:
         obj, record = req["object"], req["key"]
         if (not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*",obj) or not isinstance(record,str)
                 or not record.isprintable() or not 1 <= len(record) <= 512 or record.startswith("-")):

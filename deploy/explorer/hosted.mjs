@@ -27,6 +27,8 @@ window.addEventListener('pageshow',async event=>{
     }
     el('logout').hidden=false;
     el('admin').hidden=res.headers.get('Onto-Admin')!=='1';
+    browserActions=new Set((res.headers.get('Onto-Actions')||'').split(','));
+    browserReview=res.headers.get('Onto-Review')==='1';
     const enabled=res.headers.get('Onto-Projects')==='1';
     if (enabled) {
       el('projects').hidden=false;
@@ -374,4 +376,104 @@ function liveDialog(targets,project) {
     return submit('register',selected);
   };
   dialog.showModal();
+}
+
+let browserActions=new Set(), browserReview=false;
+
+function recordReview(id,object,key,unified) {
+  const panel=add('result','section','');
+  const output=add(panel,'pre','');
+  const actions=unified?[['identityHistory','Identity history']]:[['history','Edit history'],['conflicts','Source conflicts']];
+  for (const [operation,label] of actions) {
+    button(panel,label,async()=>{
+      panel.inert=true;
+      try {
+        const reply=await projectRequest({operation,id,object,key});
+        output.textContent=(reply.report||'No entries.')+(reply.truncated?'\nTruncated. Use the CLI for the complete report.':'');
+      } catch(error) {output.textContent=error.message}
+      finally {panel.inert=false}
+    });
+  }
+}
+
+async function sharedCorrection(action,args,review,form,current) {
+  try {
+    const preview=JSON.parse(await call('preview_'+action,args));
+    if (current!==attempt) return;
+    if (preview.status!=='preview' || preview.execute) throw Error();
+    add(review,'pre',JSON.stringify({before:preview.before,after:preview.after},null,2));
+    const intent={...args,idempotency_key:crypto.randomUUID()};
+    const send=button(review,preview.requires_approval?'Submit for approval':'Record correction',async()=>{
+      if (current!==attempt) return;
+      send.disabled=true;
+      form.inert=true;
+      try {
+        const reply=await call('act_'+action,intent);
+        if (current!==attempt) return;
+        text('receipt',reply);
+        render();
+      } catch {
+        if (current!==attempt) return;
+        send.disabled=false;
+        send.textContent='Retry same submission';
+        text('receipt','Outcome unknown or rejected. Check status before retrying. Request '+intent.idempotency_key);
+      }
+    });
+  } catch {
+    if (current===attempt) review.textContent='Preview unavailable. Reload the record and check permissions and values.';
+  }
+}
+
+function setupReviews(tools) {
+  const panel=el('reviews');
+  panel.replaceChildren();
+  panel.hidden=privateProject() || !(browserReview || tools.has('approval_status'));
+  if (panel.hidden) return;
+  const content=add(panel,'details','');
+  add(content,'summary','Approvals and reconciliation');
+  const output=add(content,'div','');
+  const workspace=token;
+  async function run(operation,approval_id) {
+    if (token!==workspace || !content.isConnected) return;
+    content.inert=true;
+    output.textContent='Checking…';
+    try {
+      if (operation==='status') {
+        output.textContent=await call('approval_status',{approval_id});
+        return;
+      }
+      const res=await fetch('/explore/approvals',{method:'POST',redirect:'error',
+        headers:{'Content-Type':'application/json','Onto-Workspace':workspace},
+        body:JSON.stringify({operation,approval_id})});
+      if (!res.ok) throw Error();
+      const result=await res.json();
+      output.replaceChildren();
+      if (Array.isArray(result)) {
+        if (!result.length) output.textContent='No entries.';
+        for (const item of result) {
+          const id=item.approval_id;
+          button(output,[item.action,item.object,item.key,id].join(' · '),()=>run('show',id));
+        }
+        return;
+      }
+      add(output,'pre',JSON.stringify(result,null,2));
+      if (operation!=='show' || result.approval_id!==approval_id) return;
+      const ops=result.status==='pending'?['approve','reject']:
+        result.status==='requires_action'?['reconcile','cancel']:result.status==='pending_reconciliation'?['reconcile']:[];
+      for (const op of ops) button(output,op,()=>{
+        if (prompt('Review the change carefully. This may commit an edit or affect a sandbox refund. Type '+op+' '+approval_id)===op+' '+approval_id)
+          run(op,approval_id);
+      });
+    } catch {
+      output.textContent='Review unavailable. Verify your access and check the outcome before repeating a decision.';
+    } finally {content.inert=false}
+  }
+  if (tools.has('approval_status')) {
+    const id=add(add(content,'label','Approval ID'),'input','');
+    button(content,'Check status',()=>run('status',id.value.trim()));
+  }
+  if (browserReview) {
+    button(content,'Pending requests',()=>run('list'));
+    button(content,'Unsettled refunds',()=>run('unsettled'));
+  }
 }

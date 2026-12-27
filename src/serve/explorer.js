@@ -41,13 +41,14 @@ function privateProject() {
   return hosted && token?.startsWith("project:");
 }
 
-async function call(name, args) {
+async function call(name, args, meta) {
   if (privateProject()) {
     const {result}=await projectRequest({operation:"read",id:token.slice(8),tool:name,args});
     if (result.isError) throw Error("Read unavailable. Check the fields, key, SQL and justification.");
     return result.content[0].text;
   }
   const result = await rpc("tools/call", {name, arguments:args});
+  if (meta) meta.version=result._meta?.["onto/recordVersion"];
   return result.content[0].text;
 }
 
@@ -75,10 +76,11 @@ async function read(tool, args, display) {
   const current = attempt;
   text("notice", "Loading…");
   try {
-    const data = await call(tool, args);
+    const meta={};
+    const data = await call(tool, args, meta);
     if (current !== attempt) return;
     text("notice", "");
-    display(data);
+    display(data,meta.version);
     restoreFocus();
   } catch (error) {
     if (current !== attempt) return;
@@ -338,9 +340,9 @@ function comparison(data) {
 }
 
 
-function playground(row,undo) {
+function playground(row,undo,version,original) {
   const {name, key} = view;
-  const actions = editable.filter(a => a.on === name && (!undo || a.name === undo.action));
+  const actions = editable.filter(a => a.on === name && (!a.shared || version) && (!undo || a.name === undo.action));
   if (!actions.length) return;
   const panel = add("result","section","");
   panel.id = "playground";
@@ -355,7 +357,8 @@ function playground(row,undo) {
       add(form,"h3",action.name + " · " + name + " " + key);
       if (undo) add(form,"p","Undo " + undo.version + ". This new override may mask future source changes.");
       const inputs = (undo ? [] : action.set).map(field => {
-        const type = action.live ? "string" : action.properties[field].type;
+        const type = action.shared ? (["boolean","number"].includes(typeof original[field]) ? typeof original[field] : "string")
+          : action.live ? "string" : action.properties[field].type;
         const label = add(form,"label","New " + field + " (" + type + ")");
         const input = add(label,type === "boolean" ? "select" : "input","");
         if (type === "boolean") {
@@ -413,6 +416,10 @@ function playground(row,undo) {
           }
         }
         submit.disabled = true;
+        if (action.shared) {
+          await sharedCorrection(action.name,{...args,expected_version:version},review,form,current);
+          return;
+        }
         if (action.live) {
           const changes = action.set.map(field => field + " → " + args[field]).join("\n");
           if (!window.confirm(name + " " + key + "\n" + changes + "\nRecord this correction for all project users?")) {
@@ -647,7 +654,7 @@ function reviewDecision(panel,item) {
   action.focus();
 }
 
-function detail(data) {
+function detail(data,version) {
   // Preserve numeric IDs verbatim. Older browsers cannot recover an unsafe integer.
   const row = JSON.parse(data, (_, v, context) => typeof v === "number" ? context?.source ?? v : v);
   const item = catalog[view.name];
@@ -697,10 +704,12 @@ function detail(data) {
       });
     }
   }
+  if (view.mode === "detail" && privateProject() && savedProjects.find(p=>p.id===token.slice(8))?.history)
+    recordReview(token.slice(8),view.name,view.key,item.unified);
   if (view.mode === "detail" && !view.at && !item.unified) {
     if (tracked) button("result","Timeline",() => go(view.name,"timeline",view.key)).id = "timeline-open";
     if (tracked) button("result","Review source changes for this record",() => go(view.name,"conflicts",view.key)).id = "review-record";
-    playground(row);
+    playground(row,null,version,version ? JSON.parse(data) : null);
   }
   const raw = add("result","details","");
   add(raw,"summary","View JSON");
@@ -949,12 +958,15 @@ function show(description, tools) {
   el("why").hidden = !Object.values(catalog).some(o => Object.values(o.fields).includes("needs justification"));
   const actions = tools.filter(t => t.name.startsWith("act_"));
   const toolsByName = new Map(tools.map(tool => [tool.name,tool]));
+  if (hosted) setupReviews(toolsByName);
   el("activity").hidden = !toolsByName.has("list_runs");
   tracked = toolsByName.has("timeline");
   el("conflicts").hidden = !toolsByName.has("conflicts");
   editable = actions.flatMap(tool => {
     const name = tool.name.slice(4);
     const preview = toolsByName.get("preview_" + name);
+    if (hosted && preview && browserActions.has(name) && !description.actions[tool.name]?.execute)
+      return [{name,...description.actions[tool.name],shared:true}];
     if (!preview || !toolsByName.has("confirm_" + name)) return [];
     return [{name, ...description.actions[tool.name], properties:preview.inputSchema.properties}];
   });
@@ -996,7 +1008,10 @@ function reset(forget = true) {
   statusRequest++;
   el("freshness").hidden = el("refreshStatus").hidden = true;
   text("observation","");
-  if (hosted) el("connection").hidden = true;
+  if (hosted) {
+    el("connection").hidden = true;
+    el("reviews").replaceChildren();
+  }
   if (forget && !hosted) {
     try { sessionStorage.removeItem(tokenKey); } catch { /* Storage blocked. */ }
   }
