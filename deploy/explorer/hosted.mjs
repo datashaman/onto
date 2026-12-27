@@ -82,7 +82,7 @@ function projectError(error) {
   projectMessage(error.message,true);
 }
 async function loadProjects(summary) {
-  const {projects,connections={},targets={}}=await projectRequest({operation:'list'});
+  const {projects,connections={},targets={},writers={}}=await projectRequest({operation:'list'});
   el('connectLive').onclick=()=>liveDialog(targets);
   el('connectLive').disabled=false;
   const source=el('source');
@@ -231,7 +231,7 @@ async function loadProjects(summary) {
     if (project.warning) stamp.className='stale';
     el('projectList').append(stamp);
     if (row.afterNote) el('projectList').append(row.afterNote);
-    if (project.pipeline) pipelineDownloads(project);
+    if (project.pipeline) pipelineDownloads(project,writers);
   }
   projectMessage(summary||(projects.length?'Open a project to explore its data.':'Import a file to explore your own data.'));
 }

@@ -194,3 +194,13 @@ def runner(db, key, issuer, owner, run):
         if saved != binding or project != key:
             raise Refused("Destination changed. Reconnect the project.")
     return lambda payload: execute(run, entry, alias, auth, payload)
+
+
+WRITERS = Path("private/writers.json")
+
+
+def writers(issuer, owner):
+    return {name:entry for name,entry in sources.registry(WRITERS).items()
+            if re.fullmatch(r"[A-Za-z0-9_-]{1,64}", name) and entry["issuer"] == issuer
+            and any(workspaces.identity(issuer, sub) == owner for sub in entry["subjects"])
+            and re.fullmatch(r"(?:s3://[a-z0-9.-]+/[\w./-]+\.parquet|(?:postgres|mysql)://[\w]+/[\w]+/[\w]+)",entry["target"])}

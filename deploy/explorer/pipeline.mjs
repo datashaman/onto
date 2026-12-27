@@ -1,5 +1,10 @@
 function downloadProjectFile(result) {
-  const bytes=result.yaml || Uint8Array.from(atob(result.data),c=>c.charCodeAt(0));
+  let bytes=result.yaml;
+  if (!bytes) {
+    const raw=atob(result.data);
+    bytes=new Uint8Array(raw.length);
+    for (let i=0;i<raw.length;i++) bytes[i]=raw.charCodeAt(i);
+  }
   const link=document.createElement('a');
   link.href=URL.createObjectURL(new Blob([bytes],{type:'application/octet-stream'}));
   link.download=result.name||'ontology.yaml';
@@ -21,7 +26,7 @@ function pipelineButtons(row,project) {
   if (project.pipeline) pipeButton(row,'Edit as copy',()=>openPipeline(project.transform.input,project));
 }
 
-function pipelineDownloads(project) {
+function pipelineDownloads(project,writers) {
   const box=document.createElement('details'), title=document.createElement('summary');
   box.className='pipelineFiles';
   title.textContent='Build or export · '+project.name;
@@ -40,6 +45,24 @@ function pipelineDownloads(project) {
         const result=await projectRequest({operation,id:project.id,destination:select.value});
         const filename=downloadProjectFile(result);
         note.textContent='Prepared '+filename+'.';
+      } catch(error) {note.textContent=error.message}
+      finally {bar.inert=false}
+    });
+  }
+  if (Object.keys(writers).length) {
+    const target=document.createElement('select');
+    target.setAttribute('aria-label','Publish destination for '+project.name);
+    for (const [id,item] of Object.entries(writers)) target.add(new Option(id+' · '+item.target,id));
+    bar.append(target);
+    pipeButton(bar,'Publish saved result',async()=>{
+      const writer=writers[target.value];
+      if (!confirm('Replace '+writer.target+' with the saved result of '+project.name+' from '+project.calculatedAt+' UTC?')) return;
+      bar.inert=true;
+      note.textContent='Publishing saved result…';
+      try {
+        await projectRequest({operation:'publishPipeline',id:project.id,destination:target.value,
+          pin:writer.pin,revision:project.revision});
+        note.textContent='Published to '+writer.target;
       } catch(error) {note.textContent=error.message}
       finally {bar.inert=false}
     });

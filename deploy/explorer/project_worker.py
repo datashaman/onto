@@ -91,13 +91,17 @@ def run(req):
                 for name in req["files"]:
                     archive.write(Path("data") / name)
             return dict(name="project.zip", data=base64.b64encode(Path("project.zip").read_bytes()).decode())
+        if "writer" in req:
+            subprocess.run(["onto","build","--all","--verify"], env={**os.environ, **req["writer"]},
+                           stdout=subprocess.DEVNULL, check=True)
+            return dict(published=True)
         if "artifact" in req:
             folder = Path("output")
             folder.mkdir()
             result = subprocess.run(["onto","build","--all","--verify"],stdout=subprocess.DEVNULL)
             files = list(folder.glob("*.parquet" if req["artifact"] == "parquet" else "*.db"))
-            if result.returncode or len(files) != 1 or files[0].stat().st_size > 8*1024*1024:
-                return dict(error="Build failed. Check unique keys, output fields and the 8 MiB file limit.")
+            if result.returncode or len(files) != 1 or files[0].stat().st_size > 32*1024*1024:
+                return dict(error="Build failed. Check unique keys, output fields and the 32 MiB file limit.")
             return dict(name=files[0].name, data=base64.b64encode(files[0].read_bytes()).decode())
         if "sql" in req:
             from source_worker import materialize

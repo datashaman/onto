@@ -365,6 +365,17 @@ class Projects(unittest.TestCase):
             os.chdir(current)
 
 class Pipelines(unittest.TestCase):
+    def test_large_download(self):
+        source = dict(source="./data/A.csv", key="id", properties={"id":{}})
+        output = dict(sql="SELECT id, repeat('x', 100000) AS content FROM A", key="id",
+                      properties={"id":{},"content":{}}, materialize=dict(target="sqlite://./output/out.db#B"))
+        model = dict(objects=dict(A=source,B=output), purposes=dict(local=dict(reads=["*"])), actions={})
+        csv = "id\n" + "".join(f"{i}\n" for i in range(95))
+        run = projects.worker if os.getenv("TEST_PROJECT_DOCKER") else local_worker
+        artifact = run(dict(ontology=json.dumps(model), files={"A.csv":base64.b64encode(csv.encode()).decode()},
+                            artifact="sqlite"))
+        self.assertGreater(len(base64.b64decode(artifact["data"])), 8*1024*1024)
+
     def test_pipeline(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.enterContext(patch.object(projects, "ROOT", root))
@@ -403,4 +414,31 @@ class Pipelines(unittest.TestCase):
                 (root/"ontology.yaml").write_text(policy)
                 subprocess.run(["onto","build","--all","--verify"],cwd=root,check=True,stdout=subprocess.DEVNULL)
                 self.assertTrue((root/"output"/filename).is_file())
+        registry=root/"writers.json"
+        registry.write_text(json.dumps(dict(sales=dict(issuer="issuer",subjects=["alice"],
+            target="s3://example/totals.parquet",env=dict(AWS_SECRET_ACCESS_KEY="private-key")))))
+        registry.chmod(0o600)
+        with patch.object(projects.connected,"WRITERS",registry):
+            catalog=call("list")
+            self.assertNotIn("private-key",json.dumps(catalog))
+            self.assertFalse(call("list","bob")["writers"])
+            at=next(p for p in catalog["projects"] if p["id"]==out)["revision"]
+            args=dict(id=out,destination="sales",pin=catalog["writers"]["sales"]["pin"],revision=at)
+            with self.assertRaises(projects.Refused):
+                call("publishPipeline",**dict(args,pin="old"))
+            with self.assertRaises(projects.Refused):
+                call("publishPipeline",**dict(args,revision="old"))
+            build = projects.worker
+            def writer(payload,network):
+                self.assertTrue(network)
+                self.assertNotIn("stage",payload["ontology"])
+                self.assertEqual(list(payload["files"]),["Totals.json"])
+                policy=json.loads(payload["ontology"])
+                target=policy["objects"]["Totals"]["materialize"]
+                self.assertEqual(target["target"],"s3://example/totals.parquet")
+                target["target"]="output/Totals.parquet"
+                reply=build(dict(files=payload["files"],ontology=json.dumps(policy),artifact="parquet"))
+                return dict(published=reply["name"]=="Totals.parquet")
+            with patch.object(projects,"worker",writer):
+                self.assertTrue(call("publishPipeline",**args)["published"])
         call("delete",id=out)
