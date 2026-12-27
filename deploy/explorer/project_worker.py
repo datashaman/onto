@@ -78,6 +78,13 @@ def run(req):
         return dict(verified=True)
     if "ontology" in req:
         config.write_text(req["ontology"])
+        if "archive" in req:
+            import zipfile
+            with zipfile.ZipFile("project.zip", "w") as archive:
+                archive.write(config)
+                for name in req["files"]:
+                    archive.write(Path("data") / name)
+            return dict(name="project.zip", data=base64.b64encode(Path("project.zip").read_bytes()).decode())
         if "artifact" in req:
             folder = Path("output")
             folder.mkdir()
