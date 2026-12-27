@@ -104,6 +104,22 @@ actions:
         with self.assertRaises(projects.Refused):
             self.query(sql)
 
+    def test_maintenance(self):
+        self.call("read",tool="describe",args={})
+        for op in ("doctor","audit","verifyProjection","rebuildProjection"):
+            with self.assertRaises(projects.Refused):
+                self.call(op)
+        self.entry["grants"]["alice"].update(diagnose=True,audit=True,recover=True)
+        self.save()
+        self.assertNotIn("private-value",str(self.call("doctor")))
+        self.assertIn("report",self.call("audit"))
+        with self.assertRaises(projects.Refused):
+            self.call("rebuildProjection",confirm="wrong")
+        self.assertIn("verified",self.call("rebuildProjection",confirm="engine-sales")["report"])
+        self.assertIn("verified",self.call("verifyProjection")["report"])
+        self.assertEqual(self.call("activity")["events"][0]["operation"],"verifyProjection")
+        self.assertFalse(self.call("activity","bob")["events"])
+
     def test_jobs_and_edits(self):
         args = dict(tool="act_Adjust", args=dict(key="1", reason="test", amount=25))
         for op in ["test", "plan", "refresh", "schedule", "correct"]:

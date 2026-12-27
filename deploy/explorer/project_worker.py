@@ -31,6 +31,15 @@ def rpc(tool, args, purpose="local"):
 def live(req):
     os.environ.update(req["env"])
     os.environ.update(USER=req["user"], ONTO_BOUNDED_MCP="1")
+    if "maintenance" in req:
+        commands = {"doctor":["doctor","--connect"], "audit":["audit"],
+                    "verifyProjection":["projection","check"], "rebuildProjection":["projection","rebuild"]}
+        op = req["maintenance"]
+        result = subprocess.run(["onto", *commands[op]], stdout=subprocess.PIPE, text=True)
+        if result.returncode:
+            return dict(error="Projection unavailable or inconsistent. Check the store and backups on the host."
+                        if op.endswith("Projection") else "Command failed. Check configuration and access on the host.")
+        return dict(report=result.stdout[:32000], truncated=len(result.stdout)>32000)
     if "record" in req:
         op, obj, key = req["record"]
         commands = {"history":["history",obj,key], "conflicts":["conflicts",req["purpose"],obj,key],

@@ -212,6 +212,9 @@ def result_revision(db, key):
 def handle(db, req, issuer, owner, scheduled):
     op = req["operation"]
     trigger = scheduled or "Manual"
+    if op == "activity":
+        rows = db.execute("select time,operation from activity where project=? order by rowid desc limit 100", (req["id"],))
+        return dict(events=[dict(time=t,operation=o) for t,o in rows])
     if op == "monitor":
         hours = req["hours"]
         if type(hours) is not int or not 0 <= hours <= 8760:
@@ -439,7 +442,7 @@ def projects(issuer, subject, req, *, scheduled=False):
         operations.setup(db)
         result = handle(db, req, issuer, owner, scheduled)
         op = req["operation"]
-        if op != "list":
+        if op not in ("list", "activity"):
             with db:
                 db.execute("insert into activity(project,operation) values(?,?)",
                            (result["id"] if op in ("create","register") else req["target"] if op in ("inspect","preview") else req["id"], req["tool"] if op == "read" else op))

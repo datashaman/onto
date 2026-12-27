@@ -127,6 +127,28 @@ async function loadProjects(summary) {
       finally {el('projects').inert=false}
     };
     row.append(open);
+    const panel=add(row,'details','');
+    add(panel,'summary','Activity and diagnostics');
+    const controls=add(panel,'div','');
+    controls.className='bar';
+    const output=add(panel,'pre','');
+    output.setAttribute('role','status');
+    const tasks=[['activity','My activity']];
+    if (engine && project.diagnose) tasks.push(['doctor','Check connections']);
+    if (engine && project.audit) tasks.push(['audit','Identifier audit']);
+    if (engine && project.recover) tasks.push(['verifyProjection','Verify edits'],['rebuildProjection','Rebuild current edits']);
+    for (const [operation,label] of tasks) pipeButton(controls,label,async()=>{
+      if (operation==='rebuildProjection' &&
+          prompt('Rebuild current edits from history for all users. Check the backup first. Type '+id+' to confirm.')!==id) return;
+      controls.inert=true;
+      output.textContent='Checking…';
+      try {
+        const reply=await projectRequest({operation,id,confirm:operation==='rebuildProjection'?id:undefined});
+        output.textContent=reply.events ? reply.events.map(e=>e.time+' UTC · '+e.operation).join('\n')||'No recent activity.'
+          : (reply.report||'Complete')+(reply.truncated?'\nTruncated. Use the CLI for the complete report.':'');
+      } catch(error) {output.textContent=error.message}
+      finally {controls.inert=false}
+    });
     if (!shared) {
       if (!engine) {
         const edit=document.createElement('button');
