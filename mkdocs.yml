@@ -32,6 +32,7 @@ validation:
     anchors: warn
 nav:
   - Get started: README.md
+  - Choose an interface: interfaces.md
   - Guides:
       - Compare Onto: comparison.md
       - Connect your data: usage.md
@@ -46,7 +47,8 @@ nav:
   - Operations:
       - Shared service: shared-service.md
       - Deployment: deploy/README.md
-      - Upgrades: migration.md
+      - Upgrades: upgrades.md
+      - Historical v1 migration: migration.md
   - Reference:
       - CLI and ontology: reference.md
       - MCP tools: mcp-tools.md

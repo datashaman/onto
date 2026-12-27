@@ -1,0 +1,26 @@
+# Choose an interface
+
+Start with the task and the data you can access. The [CLI](reference.md) runs against a native project. Local Explorer runs alongside it with `onto serve --local`. On a hosted installation, check which project or workspace you opened before looking for a control.
+
+| Task | Native CLI | Hosted Explorer |
+|---|---|---|
+| Start a project | `demo`, `init`, `auth`, `author` | [Import a file](shared-service.md#private-file-projects) or [connect a database](shared-service.md#connect-data-in-explorer). Use local Author for the full YAML draft. |
+| Check configuration and permissions | `doctor`, `test`, `explain`, `policies`, `compare`, `diff` | Operators can test installed builds. Review Cedar and compare purpose changes locally before deployment. |
+| Explore records | `get`, `query`, `metrics`, `discover` | Browse, query and follow links. Define [workspace metrics](shared-service.md#define-a-metric-for-workspace-members) on private projects. Run relationship discovery locally. |
+| Transform and publish | `build`, `refresh` | [Visual pipelines](shared-service.md#build-a-visual-pipeline) start from one owned project. Downloads support Parquet and SQLite up to 8 MiB. Use a [managed build](shared-service.md#live-engine-projects) for configured external destinations. |
+| Monitor sources | `status`, `drift`, `runs` | [Pipeline operations](shared-service.md#pipeline-operations) show freshness, dependencies and recent runs. Use the CLI to approve a quality baseline or check schema drift. |
+| Correct data | `act`, `approvals`, `conflicts`, `reconcile` | Managed projects require a correction grant. Private projects support identity matching. Use an authorized client for [shared reviews](shared-service.md#review-shared-corrections). |
+| Investigate changes | `history`, `snapshot`, `changes`, `events`, `audit` | Run details help diagnose a build. Use native history for record versions and operator tools for audit evidence. |
+| Operate the service | `serve`, `mcp`, `projection`, `inspect` | [Administer access](shared-service.md#administer-hosted-explorer) in the console. Keep projection repair and tenant exports on the operator host. |
+
+## Which workspace did I open?
+
+- **Private project** — You own the imported snapshot or live connection. Publish a workspace to let assigned members read it. A published view does not transfer credentials.
+- **Managed engine project** — An operator installs a native project and grants access by identity. Reading, correcting and operating builds have separate permissions.
+- **Shared MCP workspace** — The browser forwards only the tools below. For other [MCP tools](mcp-tools.md), [connect an authorized client](shared-service.md#sign-in-to-hosted-explorer). The server still checks your purpose.
+
+Browser tools: `describe`, `query`, `get`, `list_runs`, `get_run`.
+
+## From a browser pipeline to a native build
+
+[Export the definition](shared-service.md#build-files-and-export-definitions), review its sources and configure credentials on the machine running Onto. [Plan and test the transform](usage.md#plan-and-test-sql-transforms) before publishing to [S3](usage.md#publish-to-s3) or [a database](usage.md#publish-to-a-database). A downloaded result is a point-in-time copy. Rebuild it when the source changes.

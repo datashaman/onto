@@ -8,11 +8,11 @@ Record candidate commit, date, platform and pass, fail or unverified for each ch
 
 ## Release hardening
 
-Use the [v1.0.0 report](release-1.0.0.md), [migration guide](migration.md) and [release decision criteria](specs/stable-release.md#4-release-decision).
+Follow the [upgrade guide](upgrades.md). The [v1.0.0 report](release-1.0.0.md) records the historical v0.29.0 baseline.
 Use an isolated host with Python 3.11+, PostgreSQL tools and OpenSSL.
 Verify both binaries against trusted release or main CI digests before
 running them. Set `OLD` and `NEW` to their absolute executable paths.
-Use v0.29.0 as the baseline. Keep real customer data and credentials out
+Use the previous release pinned in `.github/workflows/build.yml` as the baseline. Keep real customer data and credentials out
 of these disposable fixtures.
 
 ```sh

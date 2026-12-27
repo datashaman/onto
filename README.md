@@ -6,6 +6,11 @@ Onto lets people and AI agents query data and make controlled corrections.
 Describe your objects, relationships, permissions and actions in `ontology.yaml`.
 Use the same rules from the CLI, the browser explorer or an MCP client.
 
+[Compare the CLI and hosted Explorer](docs/interfaces.md) or open [hosted Explorer](https://onto.datashaman.com/explore/) to
+[connect a database](docs/shared-service.md#connect-data-in-explorer),
+[build a visual pipeline](docs/shared-service.md#build-a-visual-pipeline) and
+[monitor refreshes](docs/shared-service.md#pipeline-operations).
+
 ## Why use Onto?
 
 - **Describe a change in plain language.** [Ask Author](docs/usage.md#describe-an-ontology-in-plain-language)
@@ -116,7 +121,7 @@ for spreadsheets and databases and [REST collections](docs/usage.md#read-rest-co
 
 ## Upgrading
 
-Follow the [v0.29.0 to v1.0.0 migration guide](docs/migration.md) to stop
+Follow the [upgrade guide](docs/upgrades.md) to stop
 writers, back up the project and rehearse recovery. Check
 [client coverage](docs/compatibility.md) and the
 [v1 compatibility guarantees](docs/reference.md#compatibility-for-v1)

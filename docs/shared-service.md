@@ -318,6 +318,8 @@ remove the assignment and activate the reviewed policy as usual.
 
 ## Sign in to hosted Explorer
 
+[Choose your interface](interfaces.md#which-workspace-did-i-open) to distinguish private projects, managed engine projects and shared MCP workspaces. The following steps cover shared MCP access.
+
 Open `/explore` on your team's Onto host. Choose **Sign in**, complete the
 Keycloak prompts, select a workspace and choose **Open workspace**. If the
 list is empty, ask your operator to check the subject and client ID on your
