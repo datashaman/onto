@@ -452,7 +452,7 @@ the host have access. Workspace membership never grants administrator rights.
    tenant. The name identifies one tenant. Each member can have a different
    purpose.
 3. Review the fields, row filters, quality checks, actions and reviews before
-   confirming. Explorer only reads data. A direct MCP client needs its own
+   confirming. Explorer reads by default. A direct MCP client needs its own
    token and remains subject to the policy and source restrictions.
 4. Select **Assign workspace**. The server validates the policy and reloads
    it. This ends current MCP sessions. Reconnect clients and reload Explorer.
@@ -559,8 +559,8 @@ all discovered fields. Existing projects stay private until you publish a view. 
 tagged as identifiers require a reason. Automatic tagging can miss sensitive
 values. Uploaded files are static copies. To replace data, import a new
 project and delete the previous one when ready. The browser supports
-read-only exploration. These projects have no corrections
-or external MCP endpoint. You can also [import from a connection](#import-from-a-connection).
+read-only exploration. File projects have no correction actions. Operators can grant
+[read-only MCP access](#connect-an-agent-to-a-hosted-project). You can also [import from a connection](#import-from-a-connection).
 
 ### Move a file project between Explorer and the CLI
 
@@ -1082,7 +1082,7 @@ its workspaces. Each new read checks membership against the account's
 immutable ID. Revocation cannot recall results already received.
 
 The service uses the configured Keycloak directory to resolve usernames.
-Access is available in Explorer only. The administrator-managed shared MCP
+Each agent needs a separate project grant. The administrator-managed shared MCP
 service continues to use its own assignments.
 
 #### Check workspace data quality
@@ -1109,6 +1109,75 @@ checks run at validation and publication. Subsequent source changes can
 affect reads immediately. Use [native quality checks](usage.md#check-data-quality)
 for anomaly baselines and scheduled observations.
 
+### Inspect activity and recover managed edits
+
+Open **Activity and diagnostics** on a project. **My activity** shows up to
+100 recent operations on that project for your identity, newest first in UTC.
+Agent reads include the client ID. The host retains up to 10,000 operations
+per account across projects. This list records operation names, omits SQL and
+record values and excludes requests rejected before logging. Use the native
+audit store for identifier evidence.
+
+Operators can grant these permissions independently in the user's
+[managed project grant](#live-engine-projects). They apply to the entire
+installed project. Grant them only to trusted operators.
+
+| Grant | Explorer control | Effect |
+|---|---|---|
+| `"diagnose": true` | Check connections | Runs `onto doctor --connect` with project read credentials. This contacts configured sources. |
+| `"audit": true` | Identifier audit | Runs `onto audit`. The report can disclose identities, fields and justifications across users. |
+| `"recover": true` | Verify edits | Checks that current edits agree with recorded history. |
+| `"recover": true` | Rebuild current edits | Reconstructs the current projection from edit history and verifies it in the native store. |
+
+Reports show the first 32,000 characters. For a failed verification,
+check the database connection and inspect the store on the host first.
+Pause writers and take a consistent backup. If repair is appropriate,
+select **Rebuild current edits**, type the exact project ID and verify again
+before reopening access. A rebuild cannot recover lost history. Use the
+[shared service procedures](#inspect-a-shared-project) for tenant records.
+
+### Connect an agent to a hosted project
+
+Use this opt-in endpoint for **read-only** access to one uploaded, live,
+managed or published project. For a restricted view grant the published
+workspace ID to a member. An owner project ID exposes the owner's view.
+
+1. Register a dedicated OAuth client with the configured issuer. Issue a
+   bearer token with `onto:use`, the configured Onto resource audience,
+   and the subject that can already open the project. Keep the Explorer
+   browser client separate. Use a client ID with letters, digits, underscores
+   or hyphens, up to 64 characters.
+2. Copy the exact project ID from **Activity and diagnostics**. On the host
+   create `/opt/onto/private/project-clients.json` (root, mode `0600`).
+   Each client ID maps to a list of grants. Replace all example values.
+
+```json
+{
+  "reporting": [{
+    "issuer": "https://login.example.org/realms/onto",
+    "subject": "immutable-user-id",
+    "project": "shared-0123456789abcdef0123456789abcdef"
+  }]
+}
+```
+
+3. Set `ONTO_PROJECT_MCP=1` alongside the private projects configuration
+   and recreate the Explorer gateway. Forward the project URL through
+   the HTTPS proxy with its Authorization header. Exclude credentials
+   and request bodies from access logs.
+4. Configure a stateless Streamable HTTP client with the URL shown in
+   Explorer, substituting the registered client ID for `CLIENT_ID`.
+   For example, use
+   `https://onto.example.org/explore/project-mcp/reporting/shared-0123456789abcdef0123456789abcdef`.
+   Send the bearer token on every POST. Browser cookies cannot authorize
+   this endpoint. Initialize and [discover tools](mcp-tools.md#discover-your-tools).
+
+The project endpoint exposes `describe`, `get` and `query` only. Use
+`tools/list` for callable tools even if the model describes additional actions.
+The host checks the token, grant and current project access on each request.
+Remove a grant to prevent subsequent requests. For purpose-scoped agent
+actions and activity journals, use the [shared MCP service](#named-workspaces).
+
 ### Enable private projects on a host
 
 Start with the [console deployment](#enable-the-console-on-a-compose-host).
@@ -1117,14 +1186,14 @@ and backups. Enabling uploads allows every signed-in Explorer account with
 a valid Onto token to store files. Keep account creation restricted.
 
 Run these commands as root from the matching source release on the Linux
-Compose host. The worker image uses the locally built `onto:1.45.0` engine.
+Compose host. The worker image uses the locally built `onto:1.46.0` engine.
 Rebuild the worker when upgrading the engine.
 
 ```sh
 install -d -m700 /opt/onto/projects
 install -m644 deploy/explorer/{admin,users,projects,workspaces,sources,refresh,engines,connected,public_db,relay,pipelines,operations}.py /opt/onto/admin/
 install -m644 deploy/explorer/onto-projects* /etc/systemd/system/
-docker build -f deploy/explorer/Project.Dockerfile -t onto-project:1.45.0 deploy/explorer
+docker build -f deploy/explorer/Project.Dockerfile -t onto-project:1.46.0 deploy/explorer
 systemctl daemon-reload
 systemctl enable --now onto-projects.socket onto-projects-refresh.timer
 ```

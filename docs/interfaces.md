@@ -10,8 +10,8 @@ Start with the task and the data you can access. The [CLI](reference.md) runs ag
 | Transform and publish | `build`, `refresh` | [Visual pipelines](shared-service.md#build-a-visual-pipeline) start from one owned project. Downloads support Parquet and SQLite up to 32 MiB. [Publish a saved result](shared-service.md#publish-a-saved-result) to approved S3, PostgreSQL or MySQL destinations. Use a managed build for larger external results. |
 | Monitor sources | `status`, `drift`, `runs` | [Workspace rules](shared-service.md#check-workspace-data-quality) check required, unique and nonnegative fields. [Pipeline operations](shared-service.md#pipeline-operations) show freshness, dependencies and recent runs. Use the CLI to approve a quality baseline or check schema drift. |
 | Correct data | `act`, `approvals`, `conflicts`, `reconcile` | Managed projects require a correction grant. [Shared corrections, approval decisions and refund reconciliation](shared-service.md#review-shared-changes-in-explorer) require operator setup. Use local Explorer to decide identity matches. |
-| Investigate changes | `history`, `snapshot`, `changes`, `events`, `audit` | Managed projects can grant edit history, identity history and source conflict reports. Use native history for record versions and operator tools for audit evidence. |
-| Operate the service | `serve`, `mcp`, `projection`, `inspect` | [Administer access](shared-service.md#administer-hosted-explorer) in the console. Keep projection repair and tenant exports on the operator host. |
+| Investigate changes | `history`, `snapshot`, `changes`, `events`, `audit` | Managed projects can grant edit history, identity history and source conflict reports. Use [Activity and diagnostics](shared-service.md#inspect-activity-and-recover-managed-edits) for recent operations and managed identifier audit. |
+| Operate the service | `serve`, `mcp`, `projection`, `inspect` | [Administer access](shared-service.md#administer-hosted-explorer) in the console. Managed operators can check connections and verify or rebuild edits. Use the CLI for shared tenant exports. |
 
 ## Which workspace did I open?
 
@@ -20,6 +20,10 @@ Start with the task and the data you can access. The [CLI](reference.md) runs ag
 - **Shared MCP workspace** — The browser forwards the tools below. [Operator-enabled actions](shared-service.md#review-shared-changes-in-explorer) can also use `preview_<Action>` and `act_<Action>`. For other [MCP tools](mcp-tools.md), [connect an authorized client](shared-service.md#sign-in-to-hosted-explorer). The server still checks your purpose.
 
 Browser tools: `describe`, `query`, `get`, `list_runs`, `get_run`, `approval_status`.
+
+[Hosted project MCP](shared-service.md#connect-an-agent-to-a-hosted-project) uses a separate client and project grant.
+
+Project MCP tools: `describe`, `get`, `query`.
 
 ## From a browser pipeline to a native build
 
