@@ -39,12 +39,27 @@ for (const enabled of [false,true]) test('browser login, isolation, renewal and 
   const admins=[];
   let changes=0;
   const base=await listen(explorer(config,origin,upstream,new Map(),admins,async(token,body,channel)=>{
+    if (body.operation==='projectMcp') {
+      assert.equal(token,'agent-token');
+      assert.equal(channel,'projects');
+      assert.equal(body.id,'shared-abc');
+      assert.equal(body.client,'agent');
+      return {mcp:{result:{}}};
+    }
     assert.equal(token,'renewed');
     assert.deepEqual(body,{operation:'list'});
     if (channel==='projects') return {projects:[]};
     changes++;
     return {users:[]};
-  },true,enabled?'CorrectAmount':'',enabled));
+  },true,enabled?'CorrectAmount':'',enabled,enabled));
+  if (enabled) {
+    const url=base+'/explore/project-mcp/agent/shared-abc';
+    const body=JSON.stringify({jsonrpc:'2.0',id:7,method:'ping'});
+    const headers={'Content-Type':'application/json',Authorization:'Bearer agent-token'};
+    assert.equal((await fetch(url,{method:'POST',headers:{cookie:'test'},body})).status,401);
+    assert.equal((await fetch(url,{method:'POST',headers:{...headers,origin:'https://other.example'},body})).status,403);
+    assert.deepEqual(await (await fetch(url,{method:'POST',headers,body})).json(),{jsonrpc:'2.0',id:7,result:{}});
+  }
   let cookie='';
   async function send(path,body,from=origin){
     return fetch(base+'/explore/'+path,{redirect:'manual',method:body?'POST':'GET',body,

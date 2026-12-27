@@ -129,6 +129,9 @@ async function loadProjects(summary) {
     row.append(open);
     const panel=add(row,'details','');
     add(panel,'summary','Activity and diagnostics');
+    add(panel,'p','Project ID · '+id);
+    add(panel,'code',location.origin+'/explore/project-mcp/CLIENT_ID/'+id);
+    add(panel,'p','Read-only MCP requires a registered client and an operator grant.');
     const controls=add(panel,'div','');
     controls.className='bar';
     const output=add(panel,'pre','');

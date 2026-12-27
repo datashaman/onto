@@ -20,7 +20,7 @@ import tempfile
 import uuid
 
 import yaml
-from admin import POLICY, Refused, authenticate
+from admin import CLIENT, POLICY, Refused, authenticate
 
 ROOT = Path("projects")
 LIMIT = 8 * 1024 * 1024
@@ -415,7 +415,7 @@ def handle(db, req, issuer, owner, scheduled):
     return dict(**info, **run(dict(files=json.loads(row[0]), ontology=row[1], tool=req["tool"], args=req["args"])))
 
 
-def projects(issuer, subject, req, *, scheduled=False):
+def projects(issuer, subject, req, *, scheduled=False, client=None):
     owner = workspaces.identity(issuer, subject)
     with closing(sqlite3.connect(ROOT / (owner + ".sqlite"), timeout=10)) as db:
         db.execute("pragma secure_delete=on")
@@ -443,11 +443,68 @@ def projects(issuer, subject, req, *, scheduled=False):
         result = handle(db, req, issuer, owner, scheduled)
         op = req["operation"]
         if op not in ("list", "activity"):
+            event = req["tool"] if op == "read" else op
+            if client:
+                event = f"MCP {client} · {event}"
             with db:
                 db.execute("insert into activity(project,operation) values(?,?)",
-                           (result["id"] if op in ("create","register") else req["target"] if op in ("inspect","preview") else req["id"], req["tool"] if op == "read" else op))
+                           (result["id"] if op in ("create","register") else req["target"] if op in ("inspect","preview") else req["id"], event))
                 db.execute("delete from activity where rowid <= (select max(rowid) - 10000 from activity)")
         return result
+
+
+CLIENTS = Path("private/project-clients.json")
+READ_TOOLS = {
+    "describe": ("Describe the objects and fields visible to this project identity.", [], []),
+    "query": ("Run read-only DataFusion SQL. Use lowercase table names.", ["sql"], ["format","justification"]),
+    "get": ("Read a record by object name and key.", ["object","key"], ["justification"]),
+}
+
+
+def project_mcp(token, security, request):
+    client, key, rpc = request["client"], request["id"], request["rpc"]
+    subject = authenticate(token, security, client)
+    issuer = security["issuer"]
+    grants = sources.registry(CLIENTS).get(client, [])
+    if client == CLIENT or not any(g["issuer"] == issuer and g["subject"] == subject
+                                   and g["project"] == key for g in grants):
+        raise Refused("Access denied")
+    def call(**kw):
+        return projects(issuer, subject, kw, client=client)
+    if not any(item["id"] == key for item in call(operation="list")["projects"]):
+        raise Refused("Access denied")
+    method, params = rpc.get("method"), rpc.get("params", {})
+    result = {}
+    if method == "initialize":
+        version = params.get("protocolVersion")
+        if version not in ("2025-03-26","2025-06-18","2025-11-25"):
+            version = "2025-11-25"
+        result = dict(protocolVersion=version, capabilities=dict(tools={}),
+                      serverInfo=dict(name="onto-project", version="1"))
+    elif method == "tools/list":
+        tools = []
+        for name, (description, required, optional) in READ_TOOLS.items():
+            props = {k:dict(type="string") for k in required+optional}
+            if "format" in props:
+                props["format"]["enum"] = ["json","table"]
+            tools.append(dict(name=name, description=description, annotations=dict(readOnlyHint=True),
+                              inputSchema=dict(type="object", properties=props, required=required, additionalProperties=False)))
+        result = dict(tools=tools)
+    elif method == "tools/call":
+        name, args = params.get("name"), params.get("arguments", {})
+        if not isinstance(name,str) or name not in READ_TOOLS or not isinstance(args,dict):
+            return dict(error=dict(code=-32602,message="Choose a project read tool."))
+        _, required, optional = READ_TOOLS[name]
+        if (not set(required) <= args.keys() <= set(required+optional)
+                or not all(isinstance(v,str) for v in args.values()) or args.get("format","json") not in ("json","table")):
+            return dict(error=dict(code=-32602,message="Invalid tool arguments."))
+        try:
+            result = call(operation="read", id=key, tool=name, args=args)["result"]
+        except Refused:
+            result = dict(isError=True, content=[dict(type="text",text="Read unavailable. Check access and arguments.")])
+    elif method not in ("ping", "notifications/initialized"):
+        return dict(error=dict(code=-32601,message="Method unavailable."))
+    return dict(result=result)
 
 
 def main():
@@ -456,6 +513,8 @@ def main():
         raise Refused("Upload too large")
     packet = json.loads(raw)
     security = yaml.safe_load(POLICY.read_text())["security"]
+    if packet["request"].get("operation") == "projectMcp":
+        return dict(mcp=project_mcp(packet["token"], security, packet["request"]))
     subject = authenticate(packet["token"], security)
     return projects(security["issuer"], subject, packet["request"])
 

@@ -10,6 +10,7 @@ services:
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
     environment:
+      ONTO_PROJECT_MCP: ${ONTO_PROJECT_MCP:-0}
       ONTO_BROWSER_ACTIONS: ${ONTO_BROWSER_ACTIONS:-}
       ONTO_BROWSER_REVIEW: ${ONTO_BROWSER_REVIEW:-0}
       ORIGIN: ${ORIGIN:?public HTTPS origin}
