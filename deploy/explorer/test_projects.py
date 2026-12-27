@@ -163,6 +163,52 @@ class Projects(unittest.TestCase):
         call("unpublish", id=output, workspace=space["id"], version=space["version"])
         call("refresh", id=output)
 
+    def test_dependency_retry(self):
+        import refresh
+        def call(op, who="alice", **kw):
+            return projects.projects("issuer", who, dict(operation=op, **kw))
+        source = projects.projects("issuer","alice",create("Orders.csv",b"id,amount\n1,10\n"))["id"]
+        first = call("create", name="First",transform=dict(input=source,object="Sales",key="id",
+            sql="SELECT id, CAST(amount AS BIGINT) AS amount FROM Orders"))["id"]
+        last = call("create", name="Last",transform=dict(input=first,object="Totals",key="id",
+            sql="SELECT id, amount FROM Sales"))["id"]
+        path = projects.ROOT / (projects.workspaces.identity("issuer","alice")+".sqlite")
+        def item(key):
+            return next(p for p in call("list")["projects"] if p["id"]==key)
+        def change(raw, sql):
+            with projects.closing(projects.sqlite3.connect(path)) as db, db:
+                db.execute("update projects set files=? where id=?", (json.dumps(create("Orders.csv",raw)["files"]),source))
+                db.execute(sql)
+            refresh.refresh_owner("issuer","alice",path)
+        for key in (last,first):
+            call("schedule",id=key,hours=1)
+        with self.assertRaises(projects.Refused):
+            call("monitor","bob",id=first,hours=2)
+        call("monitor",id=first,hours=2)
+        with projects.closing(projects.sqlite3.connect(path)) as db, db:
+            db.execute("alter table refresh_history drop column elapsed_ms")
+            db.execute("update snapshots set origin='2000-01-01' where project=?",(first,))
+            db.execute("update projects set rowid=50 where id=?",(first,))
+        self.assertTrue(item(first)["expired"])
+        change(b"id,amount\n1,bad\n","update schedules set due='2000-01-01'")
+        self.assertEqual(item(last)["history"][0]["outcome"],"Blocked by input")
+        self.assertTrue(item(first)["retryAt"])
+        self.assertIn("10",str(call("read",id=last,tool="get",args=dict(object="Totals",key="1"))))
+        due = item(first)["due"]
+        change(b"id,amount\n1,55\n","update monitors set retry_at='2000-01-01'")
+        self.assertEqual(item(first)["due"],due)
+        self.assertFalse(item(first)["expired"])
+        for key in (first,last):
+            event=item(key)["history"][0]
+            self.assertEqual((event["trigger"],event["outcome"]),("Retry","Succeeded"))
+            self.assertGreaterEqual(event["elapsedMs"],0)
+            self.assertIsNone(item(key)["retryAt"])
+        self.assertIn("55",str(call("read",id=last,tool="get",args=dict(object="Totals",key="1"))))
+        change(b"id,amount\n1,bad\n","update schedules set due='2000-01-01'")
+        change(b"id,amount\n1,bad\n","update monitors set retry_at='2000-01-01'")
+        self.assertIsNone(item(first)["retryAt"])
+        self.assertIsNone(item(last)["retryAt"])
+
     def test_connections(self):
         import sources
         registry = projects.ROOT / "sources.json"

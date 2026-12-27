@@ -5,6 +5,8 @@ import re
 
 from admin import Refused
 import sources
+import operations
+import time
 import workspaces
 
 REGISTRY = Path("private/engines.json")
@@ -34,7 +36,7 @@ def listing(db, issuer, owner):
     return items
 
 
-def handle(db, req, issuer, owner, worker):
+def handle(db, req, issuer, owner, worker, trigger):
     key = req["id"]
     access = available(issuer, owner).get(key)
     if not access:
@@ -65,7 +67,8 @@ def handle(db, req, issuer, owner, worker):
             payload["env"] = {**payload["env"], **entry.get("build_env", {})}
     else:
         raise Refused("Operation unavailable.")
-    status = "Failed"
+    started = time.monotonic()
+    status = "Build failed"
     try:
         result = worker(payload, engine=folder, network=entry.get("network") is True)
         status = "Succeeded"
@@ -73,12 +76,13 @@ def handle(db, req, issuer, owner, worker):
     finally:
         if op == "refresh":
             with db:
-                db.execute("update schedules set status=? where project=?", (status, key))
+                operations.record(db,key,trigger,status,started)
 
 
 def schedule(db, key, hours):
     if type(hours) is not int or hours not in (0, 1, 24):
         raise Refused("Choose manual, hourly or daily.")
+    db.execute("update monitors set retry_at=null where project=?", (key,))
     db.execute("delete from schedules where project=?", (key,))
     if hours:
         db.execute("insert into schedules values(?,?,datetime('now',?), 'Waiting')",

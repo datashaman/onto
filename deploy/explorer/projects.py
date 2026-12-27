@@ -7,6 +7,8 @@ import sources
 import engines
 import connected
 import pipelines
+import operations
+import time
 import json
 from pathlib import Path
 import re
@@ -135,10 +137,22 @@ def snapshot(db, key, source=None, failure=None):
 
 def handle(db, req, issuer, owner, scheduled):
     op = req["operation"]
+    trigger = scheduled or "Manual"
+    if op == "monitor":
+        hours = req["hours"]
+        if type(hours) is not int or not 0 <= hours <= 8760:
+            raise Refused("Choose zero to 8760 hours.")
+        with db:
+            if not db.execute("""insert into monitors(project,max_hours)
+                    select id,nullif(?,0) from projects where id=? and
+                    (id in (select project from transforms) or id in (select project from connections))
+                    on conflict(project) do update set max_hours=excluded.max_hours""",(hours,req["id"])).rowcount:
+                raise Refused("Choose a refreshable project.")
+        return {}
     if op in ("inspect", "preview", "register", "rotate"):
         return connected.handle(db, req, issuer, owner, worker)
     if str(req.get("id", "")).startswith("engine-"):
-        return engines.handle(db, req, issuer, owner, worker)
+        return engines.handle(db, req, issuer, owner, worker, trigger)
     if op in ("edit", "publish", "unpublish"):
         return workspaces.edit(db, issuer, req, worker if op in ("edit","unpublish") else connected.runner(db, req["id"], issuer, owner, worker))
     if op in ("exportPipeline", "buildPipeline"):
@@ -182,13 +196,10 @@ def handle(db, req, issuer, owner, scheduled):
                     item["pipeline"] = json.loads(spec[0])
             if k not in live:
                 item.update(workspaces.freshness(db, k))
-            if alias or source:
-                item["history"] = [dict(time=time, trigger=trigger, outcome=outcome)
-                                   for time, trigger, outcome in db.execute(
-                    "select time,trigger_kind,outcome from refresh_history where project=? order by rowid desc", (k,))]
             if hours:
                 item.update(hours=hours, due=due, status=status)
             items.append(item)
+        operations.annotate(db,items)
         return dict(targets=connected.catalog(issuer, owner), connections={k:v["kind"] for k,v in catalog.items()},
                     projects=items + workspaces.shared(ROOT, owner, req, worker, issuer))
     if op == "create":
@@ -239,9 +250,14 @@ def handle(db, req, issuer, owner, scheduled):
                 return {}
             ontology, alias, *fields = row
             recipe = None if alias else fields
+            started = time.monotonic()
             failure = None
             stage = "SQL calculation" if recipe else "Source import"
             try:
+                if scheduled and recipe and (workspaces.freshness(db,recipe[0]).get("warning")
+                                             or operations.expired(db,recipe[0])):
+                    stage = "Blocked by input"
+                    raise Refused(stage)
                 data = transform(db, recipe, issuer, owner) if recipe else sources.fetch(issuer, owner, alias, worker)
                 stage = "Discovery"
                 files, result = discover(data, recipe)
@@ -253,7 +269,7 @@ def handle(db, req, issuer, owner, scheduled):
                 workspaces.verify(files, ((policy, json.loads(spec)) for policy, spec in views), worker)
             except Exception as error:
                 failure = error
-                outcome = stage + " failed" if stage != "Schema change" else stage
+                outcome = stage if stage in ("Schema change","Blocked by input") else stage + " failed"
                 snapshot(db, key, failure=True)
             else:
                 db.execute("update projects set files=? where id=?", (json.dumps(files),key))
@@ -261,11 +277,7 @@ def handle(db, req, issuer, owner, scheduled):
                 db.execute(f"update {table} set refreshed=current_timestamp where project=?", (key,))
                 snapshot(db, key, recipe[0] if recipe else None)
                 outcome = "Stale input" if workspaces.freshness(db, key).get("warning") else "Succeeded"
-            db.execute("update schedules set status=? where project=?", ("Failed" if failure else outcome,key))
-            db.execute("insert into refresh_history(project,trigger_kind,outcome) values(?,?,?)",
-                       (key, "Scheduled" if scheduled else "Manual", outcome))
-            db.execute("""delete from refresh_history where rowid in
-                       (select rowid from refresh_history where project=? order by rowid desc limit -1 offset 20)""", (key,))
+            operations.record(db,key,trigger,outcome,started)
         if failure:
             raise failure
         return {}
@@ -275,6 +287,7 @@ def handle(db, req, issuer, owner, scheduled):
             if db.execute("select 1 from transforms where input=?", (key,)).fetchone():
                 raise Refused("Delete dependent SQL projects first.")
             db.execute("delete from snapshots where project=?", (key,))
+            db.execute("delete from monitors where project=?", (key,))
             db.execute("delete from refresh_history where project=?", (key,))
             db.execute("delete from schedules where project=?", (key,))
             db.execute("delete from pipelines where project=?", (key,))
@@ -321,6 +334,7 @@ def projects(issuer, subject, req, *, scheduled=False):
                                    when t.project is not null then 'Input version unknown' end
                               from projects left join transforms t on t.project=id
                               left join connections c on c.project=id left join schedules s on s.project=id""")
+        operations.setup(db)
         result = handle(db, req, issuer, owner, scheduled)
         op = req["operation"]
         if op != "list":
