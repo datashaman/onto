@@ -976,8 +976,7 @@ entire project's edit log. **Edit history** can disclose values and reasons
 outside the current read purpose. **Source conflicts** uses the assigned
 purpose. On unified records use **Identity history** to inspect prior decisions
 and the field source controls to trace contributing records. Reports stop at
-32,000 characters. Use the native CLI for complete reports and local Explorer
-for [identity decisions](usage.md#reconcile-records-across-sources).
+32,000 characters. Use the native CLI for complete text reports.
 
 Grant `operate` only to trusted operators. Builds process the full project
 across all configured targets independently of the operator's read purpose.
@@ -994,6 +993,54 @@ across all configured targets independently of the operator's read purpose.
 Each request has one CPU, 768 MiB of memory, 96 MiB of temporary storage,
 40 seconds and a 2 MiB response cap. Live reads also use bounded MCP limits.
 Filter large queries and run longer builds outside Explorer.
+
+### Install a native ZIP
+
+Use a managed project when a transform joins several sources, needs native policies
+or actions, or publishes directly to storage. **Build** reads the configured
+sources and writes to the native targets without an intermediate browser
+snapshot. The worker limits above still apply.
+
+1. Put `ontology.yaml` at the ZIP root alongside SQL, tests and inputs. Leave
+   credentials, hidden files, edit state and the output directory out. Use
+   simple relative names. Allow up to 256 entries, 8 MiB compressed and
+   32 MiB expanded.
+2. As the host operator, review the sources, destinations, policies, actions
+   and SQL. Compute `shasum -a 256 project.zip` on that exact archive.
+   Prepare the [managed project directory](#live-engine-projects) with
+   `.onto` and `output` as above. Set `package_sha256` on the registry entry
+   to the lowercase digest. Set `"install": true` on the installer’s grant.
+3. In Projects and workspaces, choose **Native project ZIP** beside the
+   waiting project, then **Install native project**. The service verifies the
+   pin before unpacking. With `operate`, run **Plan** and **Test** before
+   **Build**. Choose hourly or daily publication if required.
+
+Stop existing schedules before changing the pin. A new pin makes the previous
+package unavailable until you install the new version or restore the old pin.
+All versions use the same edit store and output directory. Back up both and
+check schema compatibility before switching. Keep `projects/packages` private
+and include it in backups. Removing the pin selects the host directory again.
+
+### Review native projects in Explorer
+
+Set each permission below to `true` on the individual managed grant. Open
+**Activity and diagnostics** beside the project unless indicated otherwise.
+
+| Grant | Workflow |
+|---|---|
+| `compare` | **Compare purposes** takes two declared purpose names. It can disclose access rules across the project. |
+| `discover` | **Suggest links** scans the assigned purpose. Verify suggestions before changing the model. |
+| `monitor` | **Refresh quality** shows current measurements and eligible observation IDs. **Check schema drift** compares live sources with a named schema. |
+| `baseline` | **Save schema** creates a new name under `.onto`. **Approve baseline** requires an object and a current observation ID. These operations affect the whole project. |
+| `match` | Open a unified view and choose **Reconcile records**. The assigned purpose must also be a reviewer. [Preview the evidence](usage.md#reconcile-records-across-sources), acknowledge competing matches and confirm within two minutes. A new preview replaces the previous one for that account and project. |
+| `inspect` | **Export tenant inspection** downloads the [sensitive HTML report](#inspect-a-shared-project) for a fixed assignment. |
+
+For inspection, use a dedicated managed entry containing a copy of the
+shared ontology. Set `dataset` and `inspect_env` on that entry, including
+a read-only `DATABASE_URL` for the shared store in `inspect_env`. Set
+`tenant` alongside `inspect` on the individual grant. Configure restricted
+network access to the store. The browser cannot choose the scope or credentials.
+The report must fit the 2 MiB response limit after encoding.
 
 ### Register a connection
 
@@ -1186,14 +1233,14 @@ and backups. Enabling uploads allows every signed-in Explorer account with
 a valid Onto token to store files. Keep account creation restricted.
 
 Run these commands as root from the matching source release on the Linux
-Compose host. The worker image uses the locally built `onto:1.46.0` engine.
+Compose host. The worker image uses the locally built `onto:1.47.0` engine.
 Rebuild the worker when upgrading the engine.
 
 ```sh
 install -d -m700 /opt/onto/projects
 install -m644 deploy/explorer/{admin,users,projects,workspaces,sources,refresh,engines,connected,public_db,relay,pipelines,operations}.py /opt/onto/admin/
 install -m644 deploy/explorer/onto-projects* /etc/systemd/system/
-docker build -f deploy/explorer/Project.Dockerfile -t onto-project:1.46.0 deploy/explorer
+docker build -f deploy/explorer/Project.Dockerfile -t onto-project:1.47.0 deploy/explorer
 systemctl daemon-reload
 systemctl enable --now onto-projects.socket onto-projects-refresh.timer
 ```

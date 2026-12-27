@@ -89,16 +89,17 @@ with tempfile.TemporaryDirectory() as tmp:
     assert any(c["kind"] == "identity_review" for c in diff["changes"])
     assert not cli("reconcile", "support", "Customer", "--json", code=2)
     scan = json.loads(cli("reconcile", "steward", "Customer", "--check", "--json", code=1))
-    decision = dict(revision=scan["revision"], reason="Review", action=dict(
-        kind="confirm", anchor="C2", members={"Contacts":"S6"}))
-    def submit(flag, body, code):
-        result = subprocess.run([binary,"reconcile","steward","Customer",flag], input=json.dumps(body),
-                                capture_output=True, text=True, env=env, timeout=20)
-        assert result.returncode == code, result.stderr
-        return result.stdout
-    assert json.loads(submit("--preview-json",decision,0))["competing"]
-    submit("--confirm-json",decision,2)
-    submit("--confirm-json",dict(decision,revision="stale",acknowledge=True),2)
+    if "--upgrade-to" not in sys.argv:
+        decision = dict(revision=scan["revision"], reason="Review", action=dict(
+            kind="confirm", anchor="C2", members={"Contacts":"S6"}))
+        def submit(flag, body, code):
+            result = subprocess.run([binary,"reconcile","steward","Customer",flag], input=json.dumps(body),
+                                    capture_output=True, text=True, env=env, timeout=20)
+            assert result.returncode == code, result.stderr
+            return result.stdout
+        assert json.loads(submit("--preview-json",decision,0))["competing"]
+        submit("--confirm-json",decision,2)
+        submit("--confirm-json",dict(decision,revision="stale",acknowledge=True),2)
     assert scan["counts"] == {"proposed": 1, "ambiguous": 1, "unattached": 1}, scan
     assert "Jane" not in cli("query", "support", "SELECT * FROM customer")
     billing = Path("billing.json")

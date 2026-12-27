@@ -223,6 +223,8 @@ Match identities across sources and review decisions.
 
 - `onto reconcile PURPOSE VIEW [--json] [--check]` — inspect identity candidates
 - `onto reconcile PURPOSE VIEW --review` — interactive decision
+- `onto reconcile PURPOSE VIEW --preview-json` — read a JSON object with the scan revision, action and reason from stdin. Generated IDs are provisional.
+- `onto reconcile PURPOSE VIEW --confirm-json` — submit the same input after review with `acknowledge: true` for competing matches. Revalidates against the current revision and records the decision. The CLI caller is responsible for previewing first.
 - `onto reconcile PURPOSE VIEW --history ID [--json]`
 - `onto reconcile PURPOSE VIEW --history-pair ANCHOR SOURCE MEMBER [--json]`
 
