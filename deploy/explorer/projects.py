@@ -1,5 +1,6 @@
 """Authenticated private projects. Only the disposable worker parses user files."""
 import base64
+import hashlib
 from contextlib import closing, ExitStack
 import relay
 import workspaces
@@ -61,7 +62,10 @@ def worker(payload, *, connector=False, engine=None, network=False, inputs=None,
             payload = dict(payload, relay=True)
         result = subprocess.run(cmd, input=json.dumps(payload).encode(), stdout=out,
                                 stderr=subprocess.DEVNULL, timeout=60)
-        if result.returncode or out.tell() > (MAX_PACKET if connector or "sql" in payload or "artifact" in payload or "archive" in payload else 2 * 1024 * 1024):
+        limit = MAX_PACKET if connector or "sql" in payload or "archive" in payload else 2 * 1024 * 1024
+        if "artifact" in payload:
+            limit = 44 * 1024 * 1024  # Base64 plus JSON for a 32 MiB download.
+        if result.returncode or out.tell() > limit:
             raise Refused("Could not process this request. Check file formats or request fewer rows.")
         out.seek(0)
         reply = json.load(out)
@@ -198,6 +202,13 @@ def snapshot(db, key, source=None, failure=None):
         (key, "Upstream refresh failed" if failure else "Newer input available"))
 
 
+def result_revision(db, key):
+    row = db.execute("select files from projects where id=?", (key,)).fetchone()
+    if not row:
+        raise Refused("Pipeline unavailable.")
+    return hashlib.sha256(row[0].encode()).hexdigest()
+
+
 def handle(db, req, issuer, owner, scheduled):
     op = req["operation"]
     trigger = scheduled or "Manual"
@@ -218,6 +229,17 @@ def handle(db, req, issuer, owner, scheduled):
         return engines.handle(db, req, issuer, owner, worker, trigger)
     if op in ("edit", "publish", "unpublish"):
         return workspaces.edit(db, issuer, req, worker if op in ("edit","unpublish") else connected.runner(db, req["id"], issuer, owner, worker))
+    if op == "publishPipeline":
+        entry = connected.writers(issuer,owner).get(req["destination"])
+        if not entry or connected.pin(entry) != req.get("pin"):
+            raise Refused("Destination unavailable or changed. Reload Explorer.")
+        key = req["id"]
+        with db:
+            db.execute("begin immediate")
+            info = workspaces.freshness(db,key)
+            if info.get("warning") or operations.expired(db,key) or result_revision(db,key) != req["revision"]:
+                raise Refused("Snapshot stale or changed. Refresh and review it before publishing.")
+            return pipelines.publish(db,key,entry,worker)
     if op == "exportProject":
         row = db.execute("""select files,ontology from projects where id=?
             and id not in (select project from live)
@@ -275,7 +297,12 @@ def handle(db, req, issuer, owner, scheduled):
         for item in items:
             item["kind"] = ("workspace" if item.get("shared") else "managed" if item.get("engine")
                             else "live" if item.get("live") else "snapshot")
-        return dict(targets=connected.catalog(issuer, owner), connections={k:v["kind"] for k,v in catalog.items()},
+        writers = {k:dict(target=v["target"],pin=connected.pin(v)) for k,v in connected.writers(issuer,owner).items()}
+        if writers:
+            for item in items:
+                if item.get("pipeline"):
+                    item["revision"] = result_revision(db, item["id"])
+        return dict(writers=writers,targets=connected.catalog(issuer, owner), connections={k:v["kind"] for k,v in catalog.items()},
                     projects=items)
     if op == "create":
         name = req["name"].strip()

@@ -90,3 +90,24 @@ def export(db, key, destination):
         raise Refused("Choose Parquet or SQLite.")
     model["objects"][name]["materialize"] = dict(target=targets[destination])
     return dict(yaml=yaml.safe_dump(model,sort_keys=False))
+
+
+def publish(db, key, destination, run):
+    row = db.execute("""select p.files,p.ontology,t.object from projects p
+        join transforms t on t.project=p.id join pipelines v on v.project=p.id
+        where p.id=?""", (key,)).fetchone()
+    if not row:
+        raise Refused("Choose an owned pipeline.")
+    files, raw, name = row
+    model = yaml.safe_load(raw)
+    obj = model["objects"].pop(name)
+    # Only the saved result enters the writer. Never run user SQL with write credentials.
+    source = "published_input" if name.lower() != "published_input" else "saved_input"
+    model["objects"][source] = obj
+    model["objects"][name] = dict(key=obj["key"], properties=obj["properties"],
+        sql=f"SELECT * FROM {source}", materialize=dict(target=destination["target"]))
+    try:
+        return run(dict(files=json.loads(files), ontology=json.dumps(model),
+                        writer=destination["env"]), network=True)
+    except Exception:
+        raise Refused("Publish failed. Check the destination before retrying.") from None
