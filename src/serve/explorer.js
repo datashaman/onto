@@ -355,7 +355,7 @@ function playground(row,undo) {
       add(form,"h3",action.name + " · " + name + " " + key);
       if (undo) add(form,"p","Undo " + undo.version + ". This new override may mask future source changes.");
       const inputs = (undo ? [] : action.set).map(field => {
-        const type = action.properties[field].type;
+        const type = action.live ? "string" : action.properties[field].type;
         const label = add(form,"label","New " + field + " (" + type + ")");
         const input = add(label,type === "boolean" ? "select" : "input","");
         if (type === "boolean") {
@@ -367,7 +367,7 @@ function playground(row,undo) {
       });
       const reason = add(add(form,"label","Reason for this change"),"input","");
       reason.required = true;
-      const submit = add(form,"button","Preview");
+      const submit = add(form,"button",action.live ? "Review correction" : "Preview");
       submit.className = "primary";
       const cancel = button(form,"Cancel",() => {
         invalidate();
@@ -413,6 +413,25 @@ function playground(row,undo) {
           }
         }
         submit.disabled = true;
+        if (action.live) {
+          const changes = action.set.map(field => field + " → " + args[field]).join("\n");
+          if (!window.confirm(name + " " + key + "\n" + changes + "\nRecord this correction for all project users?")) {
+            submit.disabled = false;
+            return;
+          }
+          form.inert = true;
+          try {
+            const reply = await projectRequest({operation:"correct",id:token.slice(8),tool:"act_"+action.name,args});
+            if (current !== attempt) return;
+            text("receipt",reply.result.content[0].text + ". Source unchanged.");
+            render();
+          } catch (error) {
+            review.textContent = error.message + " Check the record before retrying.";
+            form.inert = false;
+            submit.disabled = false;
+          }
+          return;
+        }
         review.textContent = "Checking proposal…";
         const started = Date.now();
         let preview;
@@ -944,9 +963,13 @@ function show(description, tools) {
   if (privateProject()) {
     const project=savedProjects.find(p=>p.id===token.slice(8));
     if (project) text("purpose",project.name+" · "+freshnessLabel(project));
+    if (project?.engine && project.correct) {
+      editable = Object.entries(description.actions || {}).filter(([,a]) => !a.execute && !a.may_return_pending)
+        .map(([tool,a]) => ({...a,name:tool.slice(4),live:true}));
+    }
     const shared=token.startsWith("project:shared-");
-    text("endpoint",shared?"Shared workspace":"Private project");
-    text("access",shared?"Read-only published view.":"Private owner view. Published workspaces have separate permissions.");
+    text("endpoint",project?.engine?"Live project":shared?"Shared workspace":"Private project");
+    text("access",project?.engine?(editable.length?"Open a record to correct it. Changes apply to all project users.":"Read-only live data."):shared?"Read-only published view.":"Private owner view. Published workspaces have separate permissions.");
   }
   el("actions").hidden = !actions.length;
   if (actions.length) add("actions", "h2", "Agent actions");
