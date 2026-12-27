@@ -6,7 +6,7 @@ Onto lets people and AI agents query data and make controlled corrections.
 Describe your objects, relationships, permissions and actions in `ontology.yaml`.
 Use the same rules from the CLI, the browser explorer or an MCP client.
 
-[Compare the CLI and hosted Explorer](docs/interfaces.md) or open [hosted Explorer](https://onto.datashaman.com/explore/) to
+[Compare the CLI and hosted Explorer](docs/interfaces.md) or open [hosted Explorer](https://onto.datashaman.com/explore) to
 [connect a database](docs/shared-service.md#connect-data-in-explorer),
 [build a visual pipeline](docs/shared-service.md#build-a-visual-pipeline) and
 [monitor refreshes](docs/shared-service.md#pipeline-operations).

@@ -33,6 +33,29 @@ class Projects(unittest.TestCase):
         if not os.getenv("TEST_PROJECT_DOCKER"):
             self.enterContext(patch.object(projects, "worker", local_worker))
 
+    def test_native_round_trip(self):
+        import io
+        import zipfile
+        def call(req):
+            return projects.projects("issuer", "alice", req)
+        req = create("Orders.csv", b"id,amount\n1,450\n", ["Orders=id"])
+        key = call(req)["id"]
+        self.assertEqual(call(dict(operation="list"))["projects"][0]["kind"], "snapshot")
+        export = dict(operation="exportProject", id=key)
+        with self.assertRaises(projects.Refused):
+            projects.projects("issuer", "bob", export)
+        with zipfile.ZipFile(io.BytesIO(base64.b64decode(call(export)["data"]))) as archive:
+            self.assertEqual(set(archive.namelist()), {"ontology.yaml", "data/Orders.csv"})
+            policy = archive.read("ontology.yaml").decode()
+            self.assertEqual(archive.read("data/Orders.csv"), b"id,amount\n1,450\n")
+        req.update(name="Copy", keys=[])
+        for bad in (policy.replace("./data/", "../"), policy.replace("local:", "other:"), policy + "\nactions: {}\n", "objects: &a [*a]"):
+            with self.assertRaises(projects.Refused):
+                call(dict(req, ontology=bad))
+        copy = call(dict(req, ontology=policy))["id"]
+        self.assertIn("450", str(call(dict(operation="read", id=copy, tool="query",
+                                           args=dict(sql="SELECT amount FROM Orders", format="json")))))
+
     def test_accounts_and_read_only_access(self):
         def call(req, who="alice"):
             return projects.projects("issuer", who, req)

@@ -61,7 +61,7 @@ def worker(payload, *, connector=False, engine=None, network=False, inputs=None,
             payload = dict(payload, relay=True)
         result = subprocess.run(cmd, input=json.dumps(payload).encode(), stdout=out,
                                 stderr=subprocess.DEVNULL, timeout=60)
-        if result.returncode or out.tell() > (MAX_PACKET if connector or "sql" in payload or "artifact" in payload else 2 * 1024 * 1024):
+        if result.returncode or out.tell() > (MAX_PACKET if connector or "sql" in payload or "artifact" in payload or "archive" in payload else 2 * 1024 * 1024):
             raise Refused("Could not process this request. Check file formats or request fewer rows.")
         out.seek(0)
         reply = json.load(out)
@@ -105,9 +105,72 @@ def transform(db, recipe, issuer, owner):
     return dict(files=result["files"], keys=[name+"="+key], sensitive=sensitive)
 
 
+class NativeLoader(yaml.SafeLoader):
+    def construct_mapping(self, node, deep=False):
+        mapping = super().construct_mapping(node, deep)
+        if len(mapping) != len(node.value) or not all(isinstance(k, str) for k in mapping):
+            raise ValueError
+        return mapping
+
+
+def native(raw):
+    # Only accept a small tree. Never pass arbitrary YAML or source paths to the engine.
+    try:
+        if not isinstance(raw, str) or len(raw.encode()) > 131072:
+            raise ValueError
+        depth = 0
+        for event in yaml.parse(raw, Loader=yaml.SafeLoader):
+            if getattr(event, "anchor", None) or getattr(event, "tag", None):
+                raise ValueError
+            depth += isinstance(event, yaml.events.CollectionStartEvent)
+            depth -= isinstance(event, yaml.events.CollectionEndEvent)
+            if depth > 12:
+                raise ValueError
+        model = yaml.load(raw, Loader=NativeLoader)
+        objects = model["objects"]
+        keys = [f"{name}={obj['key']}" for name, obj in objects.items()]
+        return model, keys
+    except (ValueError, TypeError, KeyError, AttributeError, yaml.YAMLError):
+        raise Refused("Choose a simple ontology.yaml with file objects and keys (128 KiB maximum).")
+
+
+def imported_policy(model, generated):
+    expected = yaml.safe_load(generated)
+    for name, obj in expected["objects"].items():
+        supplied = model["objects"].get(name)
+        if not isinstance(supplied, dict) or not isinstance(supplied.get("properties"), dict):
+            raise Refused("Match each object to its uploaded file.")
+        if "links" in supplied:
+            links = supplied["links"]
+            if not isinstance(links, dict):
+                raise Refused("Invalid links.")
+            for label, link in links.items():
+                if (not isinstance(label, str) or not isinstance(link, dict)
+                        or not all(isinstance(v, str) for v in link.values())
+                        or set(link) != {"to", "via"} or link["to"] not in expected["objects"]
+                        or link["via"] not in obj["properties"]):
+                    raise Refused("Link to an uploaded object through an existing field.")
+            obj["links"] = links
+        for field, props in obj["properties"].items():
+            if supplied.get("properties", {}).get(field) == {"tags": ["identifier"]}:
+                props["tags"] = ["identifier"]
+    if model != expected:
+        raise Refused("Match the discovered files, fields and local read-all policy. Use a managed project for other policies or sources.")
+    return yaml.safe_dump(expected, sort_keys=False)
+
+
 def discover(data, recipe):
+    if "ontology" in data:
+        model, keys = native(data["ontology"])
+        data = dict(data, keys=keys)
     files, keys = upload(data)
     result = worker(dict(files=files, keys=keys))
+    if "ontology" in data:
+        result["ontology"] = imported_policy(model, result["ontology"])
+        check = worker(dict(files=files, ontology=result["ontology"], tool="describe", args={}))
+        if check["result"].get("isError"):
+            raise Refused("Cannot open the imported ontology.")
+        result["summary"] = "Native file model verified."
     if recipe and data["sensitive"]:
         # SQL can rename identifiers. Protect every output column without guessing lineage.
         policy = yaml.safe_load(result["ontology"])
@@ -155,6 +218,14 @@ def handle(db, req, issuer, owner, scheduled):
         return engines.handle(db, req, issuer, owner, worker, trigger)
     if op in ("edit", "publish", "unpublish"):
         return workspaces.edit(db, issuer, req, worker if op in ("edit","unpublish") else connected.runner(db, req["id"], issuer, owner, worker))
+    if op == "exportProject":
+        row = db.execute("""select files,ontology from projects where id=?
+            and id not in (select project from live)
+            and id not in (select project from connections)
+            and id not in (select project from transforms)""", (req["id"],)).fetchone()
+        if not row:
+            raise Refused("Choose your own uploaded file project.")
+        return worker(dict(files=json.loads(row[0]), ontology=row[1], archive=True))
     if op in ("exportPipeline", "buildPipeline"):
         recipe = pipelines.export(db, req["id"], req["destination"])
         if op == "exportPipeline":
@@ -200,8 +271,12 @@ def handle(db, req, issuer, owner, scheduled):
                 item.update(hours=hours, due=due, status=status)
             items.append(item)
         operations.annotate(db,items)
+        items.extend(workspaces.shared(ROOT, owner, req, worker, issuer))
+        for item in items:
+            item["kind"] = ("workspace" if item.get("shared") else "managed" if item.get("engine")
+                            else "live" if item.get("live") else "snapshot")
         return dict(targets=connected.catalog(issuer, owner), connections={k:v["kind"] for k,v in catalog.items()},
-                    projects=items + workspaces.shared(ROOT, owner, req, worker, issuer))
+                    projects=items)
     if op == "create":
         name = req["name"].strip()
         if not name.isprintable() or not 1 <= len(name) <= 64:
