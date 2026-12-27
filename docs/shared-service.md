@@ -685,29 +685,55 @@ database. Run `onto build --all --verify` in a separate project directory.
 The SQLite target is `output/results.db` and uses the output object name as
 the table. Hosted builds never write to the connected source.
 
+### Pipeline operations
+
+Open **Operations** in hosted Explorer. Select a project in the lineage tree
+to see its input, all downstream projects and affected published workspaces.
+A branch represents a saved project dependency. Managed builds appear as
+individual projects for operators. Their internal datasets are visible in
+**Plan**. Shared workspace readers cannot see the owner's operations or logs.
+
+**Reload status** checks for new runs and alerts. The project list highlights
+failed or blocked runs, stale inputs, source age limits and schedules more
+than ten minutes overdue. Alerts appear in Explorer when you load the list
+or reload status. No email or webhook is sent.
+
+For a connected snapshot or a transform, set **Maximum age** to a number of
+hours from 1 to 8760. Zero disables the limit. Onto measures time since it
+read the original source. Recalculating a saved snapshot does not make
+its source newer. An upstream system may have last changed earlier.
+
+History shows the last 20 refreshes or managed builds for your account,
+including the UTC completion time, trigger, outcome and duration. Runs
+before the upgrade have no duration. The panel suggests what to check for
+each failure category. Raw source errors and credentials stay out of the
+run history. Downloading an individual file does not refresh a project.
+
 ### Refresh automatically
 
 Connected and SQL projects start in **Manual** mode. Select **Hourly** or
 **Daily** to schedule replacements. Explorer shows the next due time in
-UTC. The host checks every five minutes and processes due projects in
-creation order for each enabled account. A pipeline over a live connection reads current rows on each run.
-A calculation over a snapshot reads the last saved input, even if its own connection failed to refresh. Schedule the
-input too if you need fresh source data.
+UTC. The host checks every five minutes. For each enabled account, it runs
+due inputs before due dependents. Each project keeps its own schedule.
+Schedule the upstream projects too if you need them to refresh.
 
-Choose **Refresh** to fetch new source data. Choose **Recalculate** to
-run SQL on a saved snapshot. The source time shows when Onto imported the
-data, not when the upstream system last changed it. For older projects,
-the original import time may be unknown.
+A pipeline over a live connection reads current rows on each run. A scheduled
+calculation over a snapshot waits if its input has a freshness warning or has
+reached its age limit. **Blocked by input** keeps the previous output. Refresh
+the source and recalculate any intermediate snapshots in order.
 
-Owners and workspace readers see a warning when an upstream refresh fails
-or a newer input is available. Recalculate dependent projects in order
-after refreshing the source. Calculations can succeed on stale data and
-will retain the warning. Recalculate older SQL projects to establish their
-input version after upgrading.
+Scheduled snapshot failures and blocked runs get one retry at the first
+check at least five minutes later. The regular schedule stays in place.
+Changing the schedule or finishing a manual refresh cancels that retry.
+Managed builds may have written to external targets before failing, so
+inspect them before trying again. They receive no extra automatic retry.
 
-Failed refreshes keep the last successful snapshot. Open **Refresh history**
-for the last 20 attempts, including the UTC time, trigger and failure category.
-Only the owner sees this history. The next scheduled run retries automatically.
+Choose **Refresh** to fetch source data or **Recalculate** to run a saved
+query. A manual calculation can use the previous snapshot even when the
+input has a warning. Review the downstream impact before replacing data.
+Owners and workspace readers see warnings when an upstream refresh fails
+or a newer input is available. Failed checks keep the last successful snapshot.
+
 If a project database is unavailable, the scheduler logs its owner hash and
 error class in `journalctl -u onto-projects-refresh.service` and continues
 with other accounts.
@@ -983,14 +1009,14 @@ and backups. Enabling uploads allows every signed-in Explorer account with
 a valid Onto token to store files. Keep account creation restricted.
 
 Run these commands as root from the matching source release on the Linux
-Compose host. The worker image uses the locally built `onto:1.39.0` engine.
+Compose host. The worker image uses the locally built `onto:1.40.0` engine.
 Rebuild the worker when upgrading the engine.
 
 ```sh
 install -d -m700 /opt/onto/projects
-install -m644 deploy/explorer/{admin,users,projects,workspaces,sources,refresh,engines,connected,public_db,relay,pipelines}.py /opt/onto/admin/
+install -m644 deploy/explorer/{admin,users,projects,workspaces,sources,refresh,engines,connected,public_db,relay,pipelines,operations}.py /opt/onto/admin/
 install -m644 deploy/explorer/onto-projects* /etc/systemd/system/
-docker build -f deploy/explorer/Project.Dockerfile -t onto-project:1.39.0 deploy/explorer
+docker build -f deploy/explorer/Project.Dockerfile -t onto-project:1.40.0 deploy/explorer
 systemctl daemon-reload
 systemctl enable --now onto-projects.socket onto-projects-refresh.timer
 ```
