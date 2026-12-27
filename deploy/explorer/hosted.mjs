@@ -107,7 +107,8 @@ async function loadProjects(summary) {
     const row=document.createElement('div');
     row.className='bar';
     const open=document.createElement('button'), remove=document.createElement('button');
-    open.textContent=(project.live?(shared?'Live workspace · ':'Live · '):engine?'Live · ':shared?'Shared · ':'Private · ')+name+' →';
+    const kind={snapshot:'Private snapshot',live:'Live connection',managed:'Managed engine',workspace:project.live?'Live workspace':'Shared workspace'};
+    open.textContent=kind[project.kind]+' · '+name+' →';
     open.onclick=async()=>{
       el('projects').inert=true;
       try {await connect('project:'+id)} finally {el('projects').inert=false}
@@ -130,6 +131,12 @@ async function loadProjects(summary) {
         edit.textContent='Workspaces';
         edit.onclick=()=>openEditor(id,name).catch(projectError);
         row.append(edit);
+        if (project.kind==='snapshot' && !connection && !transform) {
+          pipeButton(row,'Download project',async()=>{
+            if (!confirm('Download all original data fields and the private model for '+name+'? Protect this ZIP as you would the source files.')) return;
+            downloadProjectFile(await projectRequest({operation:'exportProject',id}));
+          });
+        }
         pipelineButtons(row,project);
         if (project.live && (project.target.startsWith(':') || ['postgres','mysql'].includes(targets[project.target]?.kind))) {
           const rotate=document.createElement('button');
@@ -258,6 +265,11 @@ el('upload').onsubmit=async event=>{
     const keys=el('keys').value.trim().split(/\s+/).filter(Boolean);
     const data=connection.startsWith('sql:')?{transform:{input:connection.slice(4),sql:el('transformSql').value.trim(),
       object:el('outputObject').value.trim(),key:el('outputKey').value.trim()}}:connection?{connection}:{files,keys};
+    const model=el('nativeModel').files[0];
+    if (!connection && model) {
+      if (model.size>131072) throw Error('Choose an ontology.yaml up to 128 KiB.');
+      data.ontology=await model.text();
+    }
     const reply=await projectRequest({operation:'create',name:el('projectName').value,...data});
     toggleUpload(false);
     await loadProjects('Project saved. '+reply.summary);

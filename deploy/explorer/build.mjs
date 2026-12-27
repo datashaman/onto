@@ -67,6 +67,8 @@ const html=read('index.html').replaceAll('Local explorer','Explorer')
 <div id="fileOptions">
 <label>Data files<input type="file" multiple required id="files" accept=".csv,.json,.parquet,.xlsx"></label>
 <p>Up to 10 CSV, JSON or Parquet files, or one Excel workbook. 8 MiB total. Excel includes hidden rows and columns.</p>
+<label>Optional native model<input type="file" id="nativeModel" accept=".yaml,.yml"></label>
+<p>Use ontology.yaml with matching ./data files and full local read access. Its keys replace manual choices.</p>
 <details id="advanced"><summary>Choose keys manually</summary>
 <label>Object and unique column<input id="keys" placeholder="Orders=id Customers=code"></label>
 <p>Use file names without extensions or Excel sheet names. Separate pairs with spaces.</p></details>

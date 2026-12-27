@@ -533,6 +533,18 @@ project and delete the previous one when ready. The browser supports
 read-only exploration. These projects have no corrections
 or external MCP endpoint. You can also [import from a connection](#import-from-a-connection).
 
+### Move a file project between Explorer and the CLI
+
+The picker labels private snapshots, live connections, managed engines and shared workspaces. Only the owner of an uploaded file project can select **Download project**. The ZIP contains `ontology.yaml` and the data files in `data/`, including fields omitted from published views. JSON arrays become one object per line. Protect the download as you would the original files.
+
+1. Extract the ZIP into an empty directory. From that directory run `onto doctor` and inspect the model before running queries.
+2. To bring the project back, choose **New project** and select the extracted data files together. Select `ontology.yaml` separately under **Optional native model**. Choose **Import files**. A new private copy appears. Existing projects and workspace assignments stay unchanged.
+3. Check a known record before sharing. Publish new views and assign members separately.
+
+Explorer verifies the model against fresh discovery. Use matching object names, keys, fields and relative paths such as `./data/Orders.csv`. The model can add identifier tags and links using `to` and `via`. Keep the single `local` purpose with `reads: ["*"]` and empty actions. The importer rejects other access rules, including an unconfigured empty read list, instead of widening access. The YAML limit is 128 KiB. Use a [managed engine project](#live-engine-projects) for other policies, actions, external sources and SQL definitions.
+
+Archives exclude credentials, edit history, schedules and memberships. For computed projects use [build files and export definitions](#build-files-and-export-definitions).
+
 ### Import from a connection
 
 Choose **New project**, give the copy a name, then choose a source under
