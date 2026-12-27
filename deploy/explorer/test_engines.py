@@ -129,7 +129,10 @@ actions:
         with projects.closing(sqlite3.connect(path)) as db, db:
             db.execute("update schedules set due='2000-01-01'")
         refresh.refresh_owner("issuer", "alice", path)
-        self.assertEqual(self.call("list")["projects"][0]["status"], "Succeeded")
+        item = self.call("list")["projects"][0]
+        self.assertEqual(item["status"], "Succeeded")
+        self.assertEqual([e["trigger"] for e in item["history"]], ["Scheduled","Manual"])
+        self.assertNotIn("private-value", str(item))
         self.call("schedule", hours=0)
         (self.folder / "onto.metrics.yaml").write_text("bad: {purpose: analyst, assert: SELECT false}")
         with self.assertRaises(projects.Refused):
