@@ -30,7 +30,7 @@ def worker(payload, *, connector=False, engine=None, network=False, inputs=None,
     # Only operator-managed destinations can use bridge networking.
     cmd = ["docker", "run", "--rm", "-i", "--network=bridge" if connector or network else "--network=none", "--read-only", "--cap-drop=ALL",
            "--security-opt=no-new-privileges", "--pids-limit=64", "--memory=768m", "--cpus=1",
-           "--log-driver=none", "--tmpfs=/tmp:rw,noexec,nosuid,size=96m", "onto-project:1.40.0"]
+           "--log-driver=none", "--tmpfs=/tmp:rw,noexec,nosuid,size=96m", "onto-project:1.41.0"]
     if inputs:
         cmd[4:4] = ["--mount", f"type=bind,src={inputs.absolute()},dst=/inputs,readonly"]
     if engine:
