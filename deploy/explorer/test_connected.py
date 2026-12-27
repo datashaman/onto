@@ -1,0 +1,87 @@
+import json
+import os
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from cryptography.fernet import Fernet
+import connected
+import projects
+from test_projects import local_worker
+
+
+class Connections(unittest.TestCase):
+    def setUp(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.object(projects, "ROOT", root))
+        self.enterContext(patch.multiple(connected, FOLDERS=root, TARGETS=root/"targets", KEY=root/"secret"))
+        connected.KEY.write_bytes(Fernet.generate_key())
+        connected.KEY.chmod(0o600)
+        self.entry = dict(issuer="issuer", subjects=["alice"], kind="files")
+        self.save()
+        self.folder = root/"sales"
+        self.folder.mkdir()
+        self.folder.chmod(0o755)
+        self.file = self.folder/"Orders.csv"
+        self.file.write_text("id,amount,region\n1,45,east\n2,60,west\n")
+        self.file.chmod(0o644)
+        if not os.getenv("TEST_PROJECT_DOCKER"):
+            def run(payload, inputs):
+                payload["liveSource"] = [str(inputs)]
+                return local_worker(payload)
+            self.enterContext(patch.object(projects, "worker", run))
+
+    def save(self):
+        connected.TARGETS.write_text(json.dumps(dict(sales=self.entry)))
+        connected.TARGETS.chmod(0o600)
+
+    def call(self, op, who="alice", **kw):
+        return projects.projects("issuer", who, dict(operation=op, **kw))
+
+    def test_live(self):
+        with self.assertRaises(projects.Refused):
+            self.call("inspect", "bob", target="sales")
+        info = self.call("inspect", target="sales")
+        self.assertEqual(info["objects"]["Orders"]["key"], "id")
+        spec = dict(target="sales", revision=info["revision"], datasets=["Orders"])
+        with self.assertRaises(projects.Refused):
+            self.call("register", **dict(spec,revision="old"),name="Store")
+        self.assertEqual(len(self.call("preview", **spec)["rows"]),2)
+        key = self.call("register", **spec,name="Store")["id"]
+        self.file.write_text("id,amount,region\n1,555,east\n2,666,west\n")
+        query = dict(tool="query",args=dict(sql="SELECT * FROM Orders",format="json"))
+        self.assertIn("555",str(self.call("read", id=key, **query)))
+        with patch("workspaces.members", return_value={"bob":connected.workspaces.identity("issuer","bob")}):
+            self.call("publish",id=key,name="East",spec=dict(purpose="sales",members=["bob"],
+                      reads=["Orders.id","Orders.amount"],column="region",value="east"))
+        view, = self.call("list","bob")["projects"]
+        result = str(self.call("read","bob", id=view["id"], **query))
+        self.assertIn("555", result)
+        self.assertNotIn("666", result)
+        self.entry["subjects"] = []
+        self.save()
+        with self.assertRaises(projects.Refused):
+            self.call("read","bob",id=view["id"], **query)
+        self.call("delete",id=key)
+        self.assertFalse(self.call("list","bob")["projects"])
+
+    def test_credentials(self):
+        self.entry.update(kind="postgres",host="db.example.org",database="shop",schema="public")
+        self.save()
+        auth = dict(target="sales", username="user",password="secret@/word?x")
+        with patch.object(projects,"worker",return_value=dict(ontology='{"objects":{"T":{"key":"id","properties":{"id":{}}}}}')) as run:
+            spec = self.call("inspect",**auth)
+            key = self.call("register",name="Store",datasets=["T"],revision=spec["revision"],**auth)["id"]
+            self.call("read",id=key,tool="describe",args={})
+            self.assertEqual(run.call_args.args[0]["env"]["SOURCE_DATABASE_URL"],
+                "postgres://user:secret%40%2Fword%3Fx@db.example.org:5432/shop?sslmode=verify-full")
+            self.assertNotIn(b"secret",next(projects.ROOT.glob("*.sqlite")).read_bytes())
+            self.assertNotIn("secret",str(self.call("list")))
+            self.call("rotate",id=key,**dict(auth,password="new-password"))
+            self.call("read",id=key,tool="describe",args={})
+            self.assertIn("new-password",run.call_args.args[0]["env"]["SOURCE_DATABASE_URL"])
+            self.entry["host"]="other.example.org"
+            self.save()
+            with self.assertRaises(projects.Refused):
+                self.call("read",id=key,tool="describe",args={})

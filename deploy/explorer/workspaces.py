@@ -175,6 +175,8 @@ def edit(db, issuer, req, run):
 
 
 def freshness(db, key):
+    if db.execute("select 1 from sqlite_master where name='live'").fetchone() and db.execute("select 1 from live where project=?", (key,)).fetchone():
+        return dict(live=True)
     if not db.execute("select 1 from sqlite_master where name='snapshots'").fetchone():
         return dict(warning="Snapshot age unknown")
     row = db.execute("select origin,built,warning from snapshots where project=?", (key,)).fetchone()
@@ -183,7 +185,8 @@ def freshness(db, key):
     return dict(sourceAt=row[0], calculatedAt=row[1], warning=row[2])
 
 
-def shared(root, viewer, req, run):
+def shared(root, viewer, req, run, issuer=None):
+    import connected
     listing = req["operation"] == "list"
     items = []
     # shortcut: scan small per-owner catalogs until a shared membership index is needed.
@@ -204,6 +207,7 @@ def shared(root, viewer, req, run):
                                         join projects p on p.id=s.project where s.id=?""", (i,)).fetchone()
                     if not row or viewer not in json.loads(row[2]).values():
                         raise Refused("Workspace unavailable")
+                    run = connected.runner(db, key, issuer, path.stem, run)
                     info = freshness(db, key)
                     info["verified"] = bool(json.loads(row[3]).get("reconcile"))
                     return dict(**info, **run(dict(files=json.loads(row[0]), ontology=row[1], purpose=json.loads(row[3])["purpose"],

@@ -4,6 +4,7 @@ from contextlib import closing
 import workspaces
 import sources
 import engines
+import connected
 import json
 from pathlib import Path
 import re
@@ -21,11 +22,13 @@ LIMIT = 8 * 1024 * 1024
 MAX_PACKET = 12 * 1024 * 1024
 
 
-def worker(payload, *, connector=False, engine=None, network=False):
+def worker(payload, *, connector=False, engine=None, network=False, inputs=None):
     # Mounts and network access come only from the private operator registry.
     cmd = ["docker", "run", "--rm", "-i", "--network=bridge" if connector or network else "--network=none", "--read-only", "--cap-drop=ALL",
            "--security-opt=no-new-privileges", "--pids-limit=64", "--memory=768m", "--cpus=1",
            "--log-driver=none", "--tmpfs=/tmp:rw,noexec,nosuid,size=96m", "onto-project:1.37.0"]
+    if inputs:
+        cmd[4:4] = ["--mount", f"type=bind,src={inputs.absolute()},dst=/inputs,readonly"]
     if engine:
         root = engine.absolute()
         state = root / ".onto"
@@ -79,6 +82,8 @@ def transform(db, recipe):
         raise Refused("Choose a simple object name and key column.")
     if not isinstance(sql, str) or not 1 <= len(sql) <= 16384 or sql.lstrip().startswith("-"):
         raise Refused("Use a read-only query up to 16384 characters.")
+    if db.execute("select 1 from live where project=?", (source,)).fetchone():
+        raise Refused("Choose a snapshot input.")
     row = db.execute("select files,ontology from projects where id=?", (source,)).fetchone()
     if not row:
         raise Refused("Input project unavailable.")
@@ -119,23 +124,29 @@ def snapshot(db, key, source=None, failure=None):
 
 def handle(db, req, issuer, owner, scheduled):
     op = req["operation"]
+    if op in ("inspect", "preview", "register", "rotate"):
+        return connected.handle(db, req, issuer, owner, worker)
     if str(req.get("id", "")).startswith("engine-"):
         return engines.handle(db, req, issuer, owner, worker)
     if op in ("edit", "publish", "unpublish"):
-        return workspaces.edit(db, issuer, req, worker)
+        return workspaces.edit(db, issuer, req, worker if op in ("edit","unpublish") else connected.runner(db, req["id"], issuer, owner, worker))
     if op == "list":
         catalog = sources.available(issuer, owner)
+        live = dict(db.execute("select project,target from live"))
         items = engines.listing(db, issuer, owner)
         for k, n, alias, at, source, sql, obj, key, built, hours, due, status in db.execute("""
                 select id,name,alias,c.refreshed,input,sql,object,t.key,t.refreshed,hours,due,status
                 from projects left join connections c on c.project=id
                 left join transforms t on t.project=id left join schedules s on s.project=id order by name"""):
             item = dict(id=k, name=n)
+            if k in live:
+                item.update(live=True, target=live[k])
             if alias:
                 item.update(connection=alias, refreshed=at)
             if source:
                 item.update(transform=dict(input=source, sql=sql, object=obj, key=key), refreshed=built)
-            item.update(workspaces.freshness(db, k))
+            if k not in live:
+                item.update(workspaces.freshness(db, k))
             if alias or source:
                 item["history"] = [dict(time=time, trigger=trigger, outcome=outcome)
                                    for time, trigger, outcome in db.execute(
@@ -143,8 +154,8 @@ def handle(db, req, issuer, owner, scheduled):
             if hours:
                 item.update(hours=hours, due=due, status=status)
             items.append(item)
-        return dict(connections={k:v["kind"] for k,v in catalog.items()},
-                    projects=items + workspaces.shared(ROOT, owner, req, worker))
+        return dict(targets={k:v["kind"] for k,v in connected.targets(issuer,owner).items()}, connections={k:v["kind"] for k,v in catalog.items()},
+                    projects=items + workspaces.shared(ROOT, owner, req, worker, issuer))
     if op == "create":
         name = req["name"].strip()
         if not name.isprintable() or not 1 <= len(name) <= 64:
@@ -224,6 +235,7 @@ def handle(db, req, issuer, owner, scheduled):
             db.execute("delete from refresh_history where project=?", (key,))
             db.execute("delete from schedules where project=?", (key,))
             db.execute("delete from transforms where project=?", (key,))
+            db.execute("delete from live where project=?", (key,))
             db.execute("delete from connections where project=?", (key,))
             db.execute("delete from spaces where project=?", (key,))
             if db.execute("delete from projects where id=?", (key,)).rowcount != 1:
@@ -232,12 +244,13 @@ def handle(db, req, issuer, owner, scheduled):
     if op != "read" or req["tool"] not in ("describe", "query", "get") or len(json.dumps(req["args"])) > 65536:
         raise Refused("Read-only project")
     if key.startswith("shared-"):
-        return workspaces.shared(ROOT, owner, req, worker)
+        return workspaces.shared(ROOT, owner, req, worker, issuer)
     row = db.execute("select files,ontology from projects where id=?", (key,)).fetchone()
     if not row:
         raise Refused("Project unavailable")
+    run = connected.runner(db, key, issuer, owner, worker)
     info = workspaces.freshness(db, key)
-    return dict(**info, **worker(dict(files=json.loads(row[0]), ontology=row[1], tool=req["tool"], args=req["args"])))
+    return dict(**info, **run(dict(files=json.loads(row[0]), ontology=row[1], tool=req["tool"], args=req["args"])))
 
 
 def projects(issuer, subject, req, *, scheduled=False):
@@ -250,6 +263,7 @@ def projects(issuer, subject, req, *, scheduled=False):
         db.execute("""create table if not exists transforms(project text primary key,input text,sql text,
                       object text,key text,refreshed text default current_timestamp)""")
         db.execute("create table if not exists schedules(project text primary key,hours integer,due text,status text)")
+        db.execute("create table if not exists live(project text primary key,target text,token blob)")
         workspaces.setup(db)
         if not db.execute("select 1 from sqlite_master where name='snapshots'").fetchone():
             with db:
@@ -267,7 +281,7 @@ def projects(issuer, subject, req, *, scheduled=False):
         if op != "list":
             with db:
                 db.execute("insert into activity(project,operation) values(?,?)",
-                           (result["id"] if op == "create" else req["id"], req["tool"] if op == "read" else op))
+                           (result["id"] if op in ("create","register") else req["target"] if op in ("inspect","preview") else req["id"], req["tool"] if op == "read" else op))
                 db.execute("delete from activity where rowid <= (select max(rowid) - 10000 from activity)")
         return result
 
