@@ -551,7 +551,18 @@ impl ServerHandler for OntoMcp {
 
     async fn call_tool(&self, request: CallToolRequestParams, _: RequestContext<RoleServer>) -> std::result::Result<CallToolResponse, ErrorData> {
         // Errors go back as tool results so the agent can read them (denials, failed rules, bad SQL).
-        let result = match self.call(&request.name, &request.arguments.unwrap_or_default()).await {
+        let args = request.arguments.unwrap_or_default();
+        let call = self.call(&request.name, &args);
+        let response = if std::env::var_os("ONTO_BOUNDED_MCP").is_some() {
+            let limits = serve::limits::load().map_err(|_| ErrorData::internal_error("invalid limits", None))?;
+            serve::limits::scoped(&limits, async {
+                serve::limits::start(tokio::time::Instant::now() + limits.timeout);
+                tokio::time::timeout(limits.timeout, call).await.unwrap_or_else(|_| Err("request timed out".into()))
+            }).await
+        } else {
+            call.await
+        };
+        let result = match response {
             Ok(text) => CallToolResult::success(vec![ContentBlock::text(text)]),
             Err(e) => CallToolResult::error(vec![ContentBlock::text(e.to_string())]),
         };
