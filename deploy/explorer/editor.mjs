@@ -95,6 +95,37 @@ async function openEditor(id,name) {
     metrics.append(row);
     date.onchange();
   }
+  const rules=el('qualityRules');
+  function quality(rule={}) {
+    const row=add(rules,'div','');
+    row.className='bar';
+    const field=control(row,'Check field',document.createElement('select'));
+    const kind=control(row,'Rule',document.createElement('select'));
+    for (const path of fields) field.add(new Option(path,path));
+    field.value=rule.field||boxes.find(b=>b.read.checked&&!b.tag.checked)?.field||fields[0];
+    for (const [key,title] of Object.entries({required:'Required',unique:'Unique (ignore nulls)',nonnegative:'Nonnegative number'}))
+      kind.add(new Option(title,key));
+    kind.value=rule.kind||'required';
+    row.definition=()=>({field:field.value,kind:kind.value});
+    button(row,'Remove',()=>{row.remove();review()});
+  }
+  function graph(s) {
+    const panel=el('draftGraph');
+    panel.replaceChildren();
+    const catalog=Object.fromEntries(Object.keys(objects).filter(n=>s.reads.some(f=>f.startsWith(n+'.'))).map(n=>[n,{links:Object.create(null)}]));
+    const first=Object.keys(catalog)[0];
+    if (!first) return text('draftGraph','Select readable fields to show objects.');
+    const edges=[];
+    for (const {source,target,label} of s.links) {
+      if (!label || !Object.hasOwn(catalog,source) || !Object.hasOwn(catalog,target)) continue;
+      catalog[source].links[label]={to:target};
+      edges.push({from:source,to:target,label,forward:true,incoming:true});
+    }
+    drawGraph(catalog,{name:first},edges,
+      n=>boxes.find(b=>b.field.startsWith(n+'.')).read.focus(),
+      (from,label)=>el('relationships').children[s.links.findIndex(l=>l.source===from&&l.label===label)].querySelector('input').focus(),
+      'Draft objects',true,panel);
+  }
   function spec() {
     return {
       purpose:el('spacePurpose').value.trim(),
@@ -103,12 +134,16 @@ async function openEditor(id,name) {
       identifiers:boxes.filter(b=>b.tag.checked).map(b=>b.field),
       metrics:Object.fromEntries([...metrics.children].map(row=>[row.path,row.definition()])),
       links:[...el('relationships').children].map(row=>row.definition()),
+      quality:[...rules.children].map(row=>row.definition()),
       reconcile:el('reconcile').value.trim(),
       column:el('tenantColumn').value.trim(),value:el('tenantValue').value.trim()
     };
   }
   function review() {
     const s=spec();
+    text('draftStatus','');
+    el('addRule').disabled=s.quality.length>=12;
+    if (el('modelMap').open) graph(s);
     const previous=measure.value;
     const choices=boxes.filter(b=>b.read.checked&&!b.tag.checked&&!Object.hasOwn(s.metrics,b.field)).map(b=>b.field);
     measure.replaceChildren(...choices.map(f=>new Option(f,f)));
@@ -119,6 +154,21 @@ async function openEditor(id,name) {
     const summary=document.createElement('p');
     summary.textContent=[s.column||s.value?s.column+' = '+s.value:'All rows',s.members.join(', ')||'No members',s.purpose||'Choose a purpose'].join(' · ');
     el('review').append(summary);
+    const before=selected()?.spec;
+    if (before) {
+      for (const [key,label] of [['reads','Fields'],['members','Members'],['identifiers','Identifiers']]) {
+        const old=before[key]||[];
+        const added=s[key].filter(v=>!old.includes(v)), removed=old.filter(v=>!s[key].includes(v));
+        if (added.length) add('review','p',label+' added · '+added.join(', '));
+        if (removed.length) add('review','p',label+' removed · '+removed.join(', '));
+      }
+      if (before.column && !s.column) add('review','strong','Tenant filter removed. All rows will be visible.');
+      for (const rule of before.quality||[]) {
+        if (!s.quality.some(r=>r.field===rule.field&&r.kind===rule.kind))
+          add('review','p','Removing check · '+rule.field+' · '+rule.kind);
+      }
+    }
+    for (const rule of s.quality) add('review','p','Check · '+rule.field+' · '+rule.kind);
     const check=document.createElement('p');
     check.textContent=s.reconcile?'Reference check required':selected()?.spec.reconcile?'Removing the reference check':'No reference check';
     el('review').append(check);
@@ -140,6 +190,7 @@ async function openEditor(id,name) {
     text('editError','');
     text('columns','');
     text('relationships','');
+    rules.replaceChildren();
     metrics.replaceChildren();
     boxes.length=0;
     for (const [obj,v] of Object.entries(objects)) {
@@ -160,30 +211,38 @@ async function openEditor(id,name) {
     }
     for (const [path,value] of Object.entries(s?.metrics||{})) metric(path,value);
     for (const item of s?.links||[]) link(item);
+    for (const rule of s?.quality||[]) quality(rule);
     review();
   }
   async function save(operation) {
     const w=selected(), model=spec(), title=el('spaceName').value.trim();
-    const question=operation==='publish'
+    const draft=operation==='validateWorkspace';
+    const question=draft?'':operation==='publish'
       ?'Publish '+title+' to '+model.members.join(', ')+' with '+model.reads.length+' fields and '+(model.column?model.column+' = '+model.value:'all rows')+'?'
       :'Revoke access for everyone in '+w.name+'?';
     const removing=operation==='publish' && w?.spec.reconcile && !model.reconcile;
-    if (!confirm(removing?'Remove the reference check? '+question:question)) return;
+    if (!draft && !confirm(removing?'Remove the reference check? '+question:question)) return;
+    text('draftStatus',draft?'Checking model, permissions and data…':'');
     form.inert=true;
     text('editError','');
     try {
       await projectRequest({operation,id,workspace:w?.id,version:w?.version,name:title,spec:model});
+      if (draft) return text('draftStatus','Draft passed. Accounts are checked on publication. No access changed.');
       dialog.close();
       await loadProjects(operation==='publish'?'Workspace published.':'Workspace unpublished.');
     } catch(error) {
       if (!dialog.open) return projectError(error);
+      text('draftStatus','');
       text('editError',error.message);
     } finally {form.inert=false}
   }
   editions.onchange=fill;
   form.oninput=review;
   el('addMetric').onclick=()=>metric(measure.value);
-  el('addLink').onclick=()=>link();
+  el('addLink').onclick=()=>{link();review()};
+  el('addRule').onclick=()=>{quality();review()};
+  el('modelMap').ontoggle=()=>{if (el('modelMap').open) graph(spec())};
+  el('validateWorkspace').onclick=()=>{if (form.reportValidity()) save('validateWorkspace')};
   el('unpublish').onclick=()=>save('unpublish');
   form.onsubmit=e=>{e.preventDefault();save('publish')};
   el('closeEditor').onclick=()=>dialog.close();

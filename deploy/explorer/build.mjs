@@ -123,6 +123,13 @@ const html=read('index.html').replaceAll('Local explorer','Explorer')
 <p>Link a field to another object's key. Both must be readable.</p>
 <div id="relationships"></div>
 <button type="button" id="addLink">Add relationship</button>
+<details id="modelMap"><summary>Workspace relationship map</summary>
+<p>Select an object to edit its fields or a link to edit its definition.</p>
+<div id="draftGraph"></div></details>
+<h2>Data quality</h2>
+<p>Check readable, non-identifier fields before publication and snapshot refresh. A failed check keeps the previous snapshot.</p>
+<div id="qualityRules"></div>
+<button type="button" id="addRule">Add quality rule</button>
 <h2>Tenant filter</h2>
 <p>Use the same column on every included object. Leave both blank to share all rows.</p>
 <div class="pair"><label>Column<input id="tenantColumn" placeholder="region"></label>
@@ -131,6 +138,8 @@ const html=read('index.html').replaceAll('Local explorer','Explorer')
 <label>Reference check SQL (optional)<textarea id="reconcile" rows="4" maxlength="16384" placeholder="SELECT SUM(amount) AS actual, CAST(500 AS BIGINT) AS expected FROM Orders"></textarea></label>
 <p>Return one row with two equal integers or decimals of the same type. Use an independent reference for the same population. This check runs with the workspace permissions and tenant filter before publication and every refresh. A mismatch keeps the previous project data for all workspaces.</p>
 <section id="review" aria-live="polite"></section>
+<button type="button" id="validateWorkspace">Validate draft</button>
+<p role="status" id="draftStatus"></p>
 <p role="alert" id="editError"></p>
 <div class="bar"><button class="primary" id="publishButton">Publish workspace</button>
 <button type="button" id="unpublish" hidden>Unpublish</button></div>
