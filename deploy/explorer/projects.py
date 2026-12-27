@@ -154,7 +154,7 @@ def handle(db, req, issuer, owner, scheduled):
             if hours:
                 item.update(hours=hours, due=due, status=status)
             items.append(item)
-        return dict(targets={k:v["kind"] for k,v in connected.targets(issuer,owner).items()}, connections={k:v["kind"] for k,v in catalog.items()},
+        return dict(targets=connected.catalog(issuer, owner), connections={k:v["kind"] for k,v in catalog.items()},
                     projects=items + workspaces.shared(ROOT, owner, req, worker, issuer))
     if op == "create":
         name = req["name"].strip()
