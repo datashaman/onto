@@ -562,6 +562,50 @@ project and delete the previous one when ready. The browser supports
 read-only exploration. File projects have no correction actions. Operators can grant
 [read-only MCP access](#connect-an-agent-to-a-hosted-project). You can also [import from a connection](#import-from-a-connection).
 
+### Import a private native ZIP
+
+Anyone with private projects enabled can import a native ZIP. **No operator
+approval or checksum registration is required.** Use this path for your own
+ontology, purposes, links, policy tests and multi-source SQL.
+
+1. Put `ontology.yaml` at the ZIP root. Include local files, SQL and tests
+   using relative paths. Leave out credentials, hidden files, state,
+   `connections/` and `output/`. Allow up to 256 entries, 8 MiB compressed
+   and 32 MiB expanded. Use simple file names starting with a letter,
+   digit or underscore.
+2. Choose **New project → Native project ZIP**, name the project and enter
+   a purpose declared in the model. This purpose governs exploration.
+   The owner can download the whole archive and run project-wide builds.
+3. Optionally select up to four authorized sources. Copy the displayed paths
+   into the model before zipping, for example
+   `source: connections/sales/Orders.json`. Registered live datasets use
+   `connections/live/Orders.json`. Choose distinct paths. Live datasets
+   with identifier fields are excluded. Each input must fit the connector's
+   8 MiB limit and the combined base64 payload must fit 12 MiB.
+4. Choose **Import native project**. Open **Private native** to explore,
+   or use **Activity and diagnostics** to compare purposes or suggest links.
+   **Plan** and **Test** check your project before you run **Build**.
+5. Write materializations under `output/`, for example
+   `materialize: {target: output/report.parquet}`. **Download last build**
+   returns up to 256 files totaling 32 MiB. Manual, hourly and daily builds
+   replace the saved output only on success. **Download project** returns
+   the original ZIP without fetched inputs or build results.
+
+Each run fetches selected data through separate authorized connectors.
+All model SQL can access those inputs. The ZIP runs in a disposable worker
+without network, host mounts or connector credentials. Access is checked
+again on each run. Revocation stops new fetches but does not erase previously
+saved output. Delete the project to remove the saved archive and results.
+
+For external publication, download and review the last build first. With
+an assigned [writer](#publish-a-saved-result), choose **Publish saved result**,
+enter the unique key and confirm the destination. The build must contain
+exactly one Parquet file up to 8 MiB. A separate writer receives that file
+and a generated model. It never runs the uploaded SQL. A changed build or
+destination requires fresh review. Scheduled private builds do not publish
+externally. Use a [managed project](#live-engine-projects) for direct network
+access, scheduled external writes, persistent corrections or privileged actions.
+
 ### Move a file project between Explorer and the CLI
 
 The picker labels private snapshots, live connections, managed engines and shared workspaces. Only the owner of an uploaded file project can select **Download project**. The ZIP contains `ontology.yaml` and the data files in `data/`, including fields omitted from published views. JSON arrays become one object per line. Protect the download as you would the original files.
@@ -570,7 +614,7 @@ The picker labels private snapshots, live connections, managed engines and share
 2. To bring the project back, choose **New project** and select the extracted data files together. Select `ontology.yaml` separately under **Optional native model**. Choose **Import files**. A new private copy appears. Existing projects and workspace assignments stay unchanged.
 3. Check a known record before sharing. Publish new views and assign members separately.
 
-Explorer verifies the model against fresh discovery. Use matching object names, keys, fields and relative paths such as `./data/Orders.csv`. The model can add identifier tags and links using `to` and `via`. Keep the single `local` purpose with `reads: ["*"]` and empty actions. The importer rejects other access rules, including an unconfigured empty read list, instead of widening access. The YAML limit is 128 KiB. Use a [managed engine project](#live-engine-projects) for other policies, actions, external sources and SQL definitions.
+Explorer verifies the model against fresh discovery. Use matching object names, keys, fields and relative paths such as `./data/Orders.csv`. The model can add identifier tags and links using `to` and `via`. Keep the single `local` purpose with `reads: ["*"]` and empty actions. The importer rejects other access rules, including an unconfigured empty read list, instead of widening access. The YAML limit is 128 KiB. Use a [private native ZIP](#import-a-private-native-zip) for other policies, links and SQL definitions, or a [managed engine project](#live-engine-projects) for actions and direct external access.
 
 Archives exclude credentials, edit history, schedules and memberships. For computed projects use [build files and export definitions](#build-files-and-export-definitions).
 
@@ -993,33 +1037,6 @@ across all configured targets independently of the operator's read purpose.
 Each request has one CPU, 768 MiB of memory, 96 MiB of temporary storage,
 40 seconds and a 2 MiB response cap. Live reads also use bounded MCP limits.
 Filter large queries and run longer builds outside Explorer.
-
-### Install a native ZIP
-
-Use a managed project when a transform joins several sources, needs native policies
-or actions, or publishes directly to storage. **Build** reads the configured
-sources and writes to the native targets without an intermediate browser
-snapshot. The worker limits above still apply.
-
-1. Put `ontology.yaml` at the ZIP root alongside SQL, tests and inputs. Leave
-   credentials, hidden files, edit state and the output directory out. Use
-   simple relative names. Allow up to 256 entries, 8 MiB compressed and
-   32 MiB expanded.
-2. As the host operator, review the sources, destinations, policies, actions
-   and SQL. Compute `shasum -a 256 project.zip` on that exact archive.
-   Prepare the [managed project directory](#live-engine-projects) with
-   `.onto` and `output` as above. Set `package_sha256` on the registry entry
-   to the lowercase digest. Set `"install": true` on the installer’s grant.
-3. In Projects and workspaces, choose **Native project ZIP** beside the
-   waiting project, then **Install native project**. The service verifies the
-   pin before unpacking. With `operate`, run **Plan** and **Test** before
-   **Build**. Choose hourly or daily publication if required.
-
-Stop existing schedules before changing the pin. A new pin makes the previous
-package unavailable until you install the new version or restore the old pin.
-All versions use the same edit store and output directory. Back up both and
-check schema compatibility before switching. Keep `projects/packages` private
-and include it in backups. Removing the pin selects the host directory again.
 
 ### Review native projects in Explorer
 
