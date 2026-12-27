@@ -1246,6 +1246,9 @@ async fn cli(args: Vec<String>) -> Result<()> {
         ["mcp", purpose] => {
             // stdout carries the protocol; nothing else may print to it on this path.
             use rmcp::ServiceExt;
+            if std::env::var_os("ONTO_BOUNDED_MCP").is_some() {
+                serve::limits::init(&serve::limits::load()?)?;
+            }
             let server = mcp::OntoMcp::new(o, storage::open().await?, &user, purpose);
             server.serve(rmcp::transport::stdio()).await?.waiting().await?;
         }

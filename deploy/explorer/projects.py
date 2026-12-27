@@ -3,6 +3,7 @@ import base64
 from contextlib import closing
 import workspaces
 import sources
+import engines
 import json
 from pathlib import Path
 import re
@@ -20,11 +21,18 @@ LIMIT = 8 * 1024 * 1024
 MAX_PACKET = 12 * 1024 * 1024
 
 
-def worker(payload, *, connector=False):
-    # Only host-approved imports have network access. Never forward a browser payload to that worker.
-    cmd = ["docker", "run", "--rm", "-i", "--network=bridge" if connector else "--network=none", "--read-only", "--cap-drop=ALL",
+def worker(payload, *, connector=False, engine=None, network=False):
+    # Mounts and network access come only from the private operator registry.
+    cmd = ["docker", "run", "--rm", "-i", "--network=bridge" if connector or network else "--network=none", "--read-only", "--cap-drop=ALL",
            "--security-opt=no-new-privileges", "--pids-limit=64", "--memory=768m", "--cpus=1",
            "--log-driver=none", "--tmpfs=/tmp:rw,noexec,nosuid,size=96m", "onto-project:1.36.0"]
+    if engine:
+        root = engine.absolute()
+        state = root / ".onto"
+        if state.is_symlink() or not state.is_dir():
+            raise Refused("Missing engine state directory.")
+        cmd[4:4] = ["--mount", f"type=bind,src={root},dst=/engine,readonly",
+                    "--mount", f"type=bind,src={state},dst=/engine/.onto"]
     if connector:
         cmd[4:4] = ["--entrypoint", "timeout"]
         cmd.extend(["-k", "2", "35", "python3", "-B", "/source_worker.py"])
@@ -106,11 +114,13 @@ def snapshot(db, key, source=None, failure=None):
 
 def handle(db, req, issuer, owner, scheduled):
     op = req["operation"]
+    if str(req.get("id", "")).startswith("engine-"):
+        return engines.handle(req, issuer, owner, worker)
     if op in ("edit", "publish", "unpublish"):
         return workspaces.edit(db, issuer, req, worker)
     if op == "list":
         catalog = sources.available(issuer, owner)
-        items = []
+        items = engines.listing(issuer, owner)
         for k, n, alias, at, source, sql, obj, key, built, hours, due, status in db.execute("""
                 select id,name,alias,c.refreshed,input,sql,object,t.key,t.refreshed,hours,due,status
                 from projects left join connections c on c.project=id

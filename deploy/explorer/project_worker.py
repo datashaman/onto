@@ -1,4 +1,4 @@
-"""Run once inside an offline container with a disposable working directory."""
+"""Run one snapshot or operator-managed engine request in a disposable container."""
 import base64
 import json
 import os
@@ -26,6 +26,15 @@ def rpc(tool, args, purpose="local"):
             return send("tools/call", dict(name=tool, arguments=args), 2)
         finally:
             proc.kill()
+
+
+def live(req):
+    os.environ.update(req["env"])
+    os.environ.update(USER=req["user"], ONTO_BOUNDED_MCP="1")
+    result = rpc(req["tool"], req["args"], req["purpose"])
+    if result.get("isError"):
+        return dict(error="Request refused. Check the project, permissions, fields and result size.")
+    return dict(result=result)
 
 
 def run(req):
@@ -73,6 +82,11 @@ def run(req):
 
 
 if __name__ == "__main__":
-    with tempfile.TemporaryDirectory() as folder:
-        os.chdir(folder)
-        print(json.dumps(run(json.load(sys.stdin))))
+    packet = json.load(sys.stdin)
+    if packet.get("engine"):
+        os.chdir("/engine")
+        print(json.dumps(live(packet)))
+    else:
+        with tempfile.TemporaryDirectory() as folder:
+            os.chdir(folder)
+            print(json.dumps(run(packet)))

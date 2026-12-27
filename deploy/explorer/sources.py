@@ -10,13 +10,17 @@ from admin import Refused
 REGISTRY = Path("private/sources.json")
 
 
-def available(issuer, owner):
-    if not REGISTRY.exists():
+def registry(path):
+    if not path.exists():
         return {}
-    mode = REGISTRY.lstat().st_mode
+    mode = path.lstat().st_mode
     if not stat.S_ISREG(mode) or mode & 0o077:
         raise Refused("Connection registry must be private.")
-    entries = json.loads(REGISTRY.read_text())
+    return json.loads(path.read_text())
+
+
+def available(issuer, owner):
+    entries = registry(REGISTRY)
     return {alias: entry for alias, entry in entries.items()
             if re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", alias)
             and entry["kind"] in ("postgres", "mysql", "s3", "sheets")
