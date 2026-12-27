@@ -33,8 +33,9 @@ def live(req):
     os.environ.update(USER=req["user"], ONTO_BOUNDED_MCP="1")
     if "record" in req:
         op, obj, key = req["record"]
-        args = [req["purpose"]] if op == "conflicts" else []
-        result = subprocess.run(["onto", op, *args, obj, key], stdout=subprocess.PIPE, text=True)
+        commands = {"history":["history",obj,key], "conflicts":["conflicts",req["purpose"],obj,key],
+                    "identityHistory":["reconcile",req["purpose"],obj,"--history",key]}
+        result = subprocess.run(["onto", *commands[op]], stdout=subprocess.PIPE, text=True)
         if result.returncode:
             return dict(error="Record review unavailable. Check permissions and version tracking.")
         return dict(report=result.stdout[:32000], truncated=len(result.stdout)>32000)

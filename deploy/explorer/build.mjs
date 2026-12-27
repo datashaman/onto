@@ -2,6 +2,7 @@ import {readFileSync,writeFileSync,appendFileSync} from 'node:fs';
 const read=file=>readFileSync(file,'utf8');
 const html=read('index.html').replaceAll('Local explorer','Explorer')
   .replace('/explorer.js','/explore/app.js').replace('/explorer.css','/explore/app.css')
+  .replace('<details id="activity"', '<section id="reviews" hidden></section><details id="activity"')
   .replace('<body>', '<body data-hosted="true">')
   .replace('<button id="disconnect"', '<a id="admin" hidden href="/explore/admin">Administration</a><button id="logout" hidden>Sign out</button><button id="disconnect"')
   .replace('>Disconnect<','>Switch workspace<')
