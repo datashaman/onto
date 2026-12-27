@@ -128,7 +128,7 @@ async function loadProjects(summary) {
         edit.textContent='Workspaces';
         edit.onclick=()=>openEditor(id,name).catch(projectError);
         row.append(edit);
-        if (project.live && ['postgres','mysql'].includes(targets[project.target]?.kind)) {
+        if (project.live && (project.target.startsWith(':') || ['postgres','mysql'].includes(targets[project.target]?.kind))) {
           const rotate=document.createElement('button');
           rotate.textContent='Update password';
           rotate.onclick=()=>liveDialog(targets,project);
@@ -263,13 +263,18 @@ function liveDialog(targets,project) {
   let revision;
   form.reset();
   dest.replaceChildren(...Object.entries(targets).map(([id,item])=>new Option(id+' · '+item.label,id)));
+  if (project?.target.startsWith(':')) {
+    const saved=JSON.parse(project.target.slice(1));
+    dest.add(new Option(saved.kind+' · '+saved.host+':'+saved.port+'/'+saved.database,project.target));
+  } else if (!project) {
+    dest.add(new Option('Public PostgreSQL',':postgres'));
+    dest.add(new Option('Public MySQL',':mysql'));
+  }
   dest.disabled=!!project;
   if (project) dest.value=project.target;
   text('liveTitle',project?'Update password for '+project.name:'Connect data');
-  text('liveNote',!dest.length?'Ask your operator to approve a database or file directory for your account.':
-    project?'Enter the existing username and new password. Published workspaces will use the new credentials.':
+  text('liveNote',project?'Enter the existing username and new password. Published workspaces will use the new credentials.':
     'Choose a destination to find tables or files. Queries read the current data each time.');
-  discover.hidden=!dest.length;
   discover.textContent=project?'Test and save password':'Test and discover';
   function reset() {
     el('credentials').hidden=el('credentials').disabled=!dest.length || targets[dest.value]?.kind==='files';
@@ -279,7 +284,17 @@ function liveDialog(targets,project) {
     text('liveStatus','');
     sample.textContent='';
   }
-  dest.onchange=()=>{el('dbPassword').value=el('dbUser').value='';reset()};
+  dest.onchange=()=>{
+    const mysql=dest.value===':mysql';
+    el('publicDb').hidden=el('publicDb').disabled=!!project || !dest.value.startsWith(':');
+    el('dbSchema').parentElement.hidden=el('dbSchema').disabled=mysql;
+    el('dbPort').value=mysql?'3306':'5432';
+    el('dbSchema').value='public';
+    el('dbPassword').value=el('dbUser').value='';
+    reset();
+  };
+  el('publicDb').oninput=()=>{el('dbPassword').value='';reset()};
+  dest.onchange();
   el('dbUser').oninput=el('dbPassword').oninput=reset;
   reset();
   dialog.onclose=()=>{form.reset();reset()};
@@ -291,7 +306,13 @@ function liveDialog(targets,project) {
     el('liveStatus').classList.remove('error');
     sample.hidden=true;
     try {
-      const reply=await projectRequest({operation,target:dest.value,pin:targets[dest.value].pin,username:el('dbUser').value,
+      let target=dest.value;
+      if (!el('publicDb').disabled) {
+        const kind=target.slice(1), database=el('dbName').value.trim();
+        target=':'+JSON.stringify({kind,host:el('dbHost').value.trim().toLowerCase(),port:Number(el('dbPort').value),
+          database,schema:kind==='mysql'?database:el('dbSchema').value.trim()});
+      }
+      const reply=await projectRequest({operation,target,pin:targets[dest.value]?.pin,username:el('dbUser').value,
         password:el('dbPassword').value,revision,datasets:selected,name:name.value,id:project?.id});
       if (operation==='inspect') {
         reset();

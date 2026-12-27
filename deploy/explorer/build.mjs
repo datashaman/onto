@@ -20,7 +20,15 @@ const html=read('index.html').replaceAll('Local explorer','Explorer')
 <form id="liveForm" method="dialog" autocomplete="off">
 <small>LIVE CONNECTION</small><h2 id="liveTitle">Connect data</h2>
 <p id="liveNote"></p>
-<label>Approved destination<select id="destination" required></select></label>
+<label>Destination<select id="destination" required></select></label>
+<fieldset id="publicDb" hidden disabled>
+<legend>Public database · verified TLS</legend>
+<label>Hostname<input id="dbHost" maxlength="253" placeholder="db.example.org" required></label>
+<label>Port<input type="number" id="dbPort" min="1" max="65535" required></label>
+<label>Database<input id="dbName" maxlength="64" required></label>
+<label>Schema<input id="dbSchema" maxlength="64" required></label>
+<p>Use a public IPv4 hostname. Private networks and file directories need operator approval.</p>
+</fieldset>
 <fieldset id="credentials">
 <legend>Read-only database account</legend>
 <label>Username<input id="dbUser" maxlength="1024" required autocomplete="off"></label>

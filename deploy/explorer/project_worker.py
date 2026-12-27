@@ -112,4 +112,9 @@ if __name__ == "__main__":
     else:
         with tempfile.TemporaryDirectory() as folder:
             os.chdir(folder)
-            print(json.dumps(run(packet)))
+            if packet.get("relay"):
+                import relay
+                with relay.listen(("127.0.0.1",15432), "/db.sock"):
+                    print(json.dumps(run(packet)))
+            else:
+                print(json.dumps(run(packet)))
