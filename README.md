@@ -103,6 +103,7 @@ granted by default. Review the plan, save and let Onto run the policy tests.
 Choose **y** to open Explorer. Paste the token from the private file named
 in the terminal. Stop with Ctrl-C and reopen with `onto serve --local local`.
 Keep this server on your machine. For teams, see the [shared service](docs/shared-service.md) and [hosted Explorer](docs/shared-service.md#sign-in-to-hosted-explorer).
+Use [Connect data](docs/shared-service.md#connect-data-in-explorer) to explore approved databases and file directories, preview datasets and share live views.
 For live joins, corrections and scheduled builds, operators can [install a native project](docs/shared-service.md#live-engine-projects).
 Operators can [manage people and workspaces](docs/shared-service.md#administer-hosted-explorer) in Explorer.
 
