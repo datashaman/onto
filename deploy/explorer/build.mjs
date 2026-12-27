@@ -14,8 +14,29 @@ const html=read('index.html').replaceAll('Local explorer','Explorer')
 </form>
 <section id="projects" hidden>
 <small>YOUR DATA</small>
-<div class="bar"><h2>Projects and workspaces</h2><button id="newProject">New project</button></div>
+<div class="bar"><h2>Projects and workspaces</h2><button id="newProject">New project</button><button id="connectLive">Connect data</button></div>
 <p id="projectStatus" role="status"></p>
+<dialog id="liveDialog" aria-labelledby="liveTitle">
+<form id="liveForm" method="dialog" autocomplete="off">
+<small>LIVE CONNECTION</small><h2 id="liveTitle">Connect data</h2>
+<p id="liveNote"></p>
+<label>Approved destination<select id="destination" required></select></label>
+<fieldset id="credentials">
+<legend>Read-only database account</legend>
+<label>Username<input id="dbUser" maxlength="1024" required autocomplete="off"></label>
+<label>Password<input type="password" id="dbPassword" maxlength="1024" required autocomplete="new-password"></label>
+<p>Onto encrypts saved credentials on the server. Workspace members only see the fields and rows you publish.</p>
+</fieldset>
+<button id="discoverLive" class="primary">Test and discover</button>
+<p id="liveStatus" role="status"></p>
+<fieldset id="datasets" hidden><legend>Choose datasets</legend><div id="liveObjects"></div>
+<p>Preview shows up to five rows and excludes detected identifiers. Review sensitive fields before sharing.</p>
+<pre id="sample" hidden></pre>
+<label>Project name<input id="liveName" maxlength="64"></label>
+<button id="registerLive" class="primary">Create live project</button>
+</fieldset>
+<button type="button" id="closeLive">Cancel</button>
+</form></dialog>
 <form id="upload" hidden>
 <label>Project name<input id="projectName" required maxlength="64" placeholder="Monthly sales"></label>
 <label>Source<select id="source"><option value="">Upload files</option></select></label>
@@ -113,6 +134,15 @@ body:has(#projects:not([hidden])) #login {margin:3vh auto;max-width:540px;box-sh
 #projectList button:last-child,#projectList .stale,#projectStatus.error {color:#923415}
 #sqlOptions {border:0;padding:0;margin:16px 0;min-width:0}
 #projectList pre {white-space:pre-wrap;overflow-wrap:anywhere}
+#liveDialog {color:inherit;width:min(540px,94%);max-height:90vh;border:0;border-radius:16px;padding:24px}
+#liveDialog::backdrop {background:#102a2480}
+#liveDialog fieldset {min-width:0;margin:14px 0;border:1px solid #d7dfd8;border-radius:10px}
+#liveDialog p {font-size:14px}
+#liveObjects label {display:block;margin:0}
+#liveObjects input {display:inline;width:auto;margin-right:8px}
+#liveObjects article {border-bottom:1px solid #d7dfd8;padding:12px 0}
+#sample {max-height:220px;overflow:auto;white-space:pre}
+#liveStatus.error {color:#923415}
 #upload {margin:12px 0 20px}
 #advanced {margin:16px 0}
 `);

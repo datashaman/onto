@@ -33,6 +33,22 @@ def cipher():
     return Fernet(KEY.read_bytes().strip())
 
 
+def catalog(issuer, owner):
+    result = {}
+    for alias, entry in targets(issuer, owner).items():
+        kind = entry["kind"]
+        label = "Files" if kind == "files" else (
+            f"{kind} · {entry['host']}:{entry.get('port',5432 if kind == 'postgres' else 3306)}"
+            f"/{entry['database']} · {entry['schema']}")
+        result[alias] = dict(kind=kind, label=label, pin=pin(entry))
+    return result
+
+
+def pin(entry):
+    data = {k:v for k,v in entry.items() if k != "subjects"}
+    return hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
+
+
 def destination(issuer, owner, alias):
     entry = targets(issuer, owner).get(alias)
     if not entry:
@@ -75,6 +91,8 @@ def handle(db, req, issuer, owner, run):
     op = req["operation"]
     alias = req["target"]
     entry, binding = destination(issuer, owner, alias)
+    if pin(entry) != req.get("pin"):
+        raise Refused("Destination changed. Reload Explorer.")
     auth = [] if entry["kind"] == "files" else [req["username"], req["password"]]
     if op == "rotate":
         key = req["id"]

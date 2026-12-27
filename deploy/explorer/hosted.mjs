@@ -48,7 +48,8 @@ let savedProjects=[];
 function projectName(id) {
   return savedProjects.find(p=>p.id===id)?.name || 'Private project';
 }
-function freshnessLabel({sourceAt,calculatedAt,warning,verified,engine,purpose}) {
+function freshnessLabel({sourceAt,calculatedAt,warning,verified,engine,purpose,live}) {
+  if (live) return "Live source";
   if (engine) return 'Live sources · '+purpose;
   const parts=[sourceAt?'Source snapshot '+sourceAt+' UTC':'Source time unknown'];
   if (calculatedAt && calculatedAt!==sourceAt) parts.push('Calculated '+calculatedAt+' UTC');
@@ -81,11 +82,12 @@ function projectError(error) {
   projectMessage(error.message,true);
 }
 async function loadProjects(summary) {
-  const {projects,connections={}}=await projectRequest({operation:'list'});
+  const {projects,connections={},targets={}}=await projectRequest({operation:'list'});
+  el('connectLive').onclick=()=>liveDialog(targets);
   const source=el('source');
   source.replaceChildren(new Option('Upload files',''));
   for (const [alias,kind] of Object.entries(connections)) source.add(new Option(alias+' · '+kind,alias));
-  for (const p of projects) if (!p.shared && !p.engine) source.add(new Option('SQL from '+p.name,'sql:'+p.id));
+  for (const p of projects) if (!p.shared && !p.engine && !p.live) source.add(new Option('SQL from '+p.name,'sql:'+p.id));
   source.onchange=()=>{
     const sql=source.value.startsWith('sql:');
     el('sqlOptions').hidden=el('sqlOptions').disabled=!sql;
@@ -103,7 +105,7 @@ async function loadProjects(summary) {
     const row=document.createElement('div');
     row.className='bar';
     const open=document.createElement('button'), remove=document.createElement('button');
-    open.textContent=(engine?'Live · ':shared?'Shared · ':'Private · ')+name+' →';
+    open.textContent=(project.live?(shared?'Live workspace · ':'Live · '):engine?'Live · ':shared?'Shared · ':'Private · ')+name+' →';
     open.onclick=async()=>{
       el('projects').inert=true;
       try {await connect('project:'+id)} finally {el('projects').inert=false}
@@ -111,7 +113,7 @@ async function loadProjects(summary) {
     remove.textContent='Delete';
     remove.setAttribute('aria-label','Delete '+name);
     remove.onclick=async()=>{
-      if (!confirm('Delete '+name+' and its uploaded files? This cannot be undone.')) return;
+      if (!confirm(project.live?'Delete '+name+' with its saved connection and workspaces? Source data stays intact.':'Delete '+name+' and its uploaded files? This cannot be undone.')) return;
       el('projects').inert=true;
       try {
         await projectRequest({operation:'delete',id});
@@ -126,6 +128,12 @@ async function loadProjects(summary) {
         edit.textContent='Workspaces';
         edit.onclick=()=>openEditor(id,name).catch(projectError);
         row.append(edit);
+        if (project.live && ['postgres','mysql'].includes(targets[project.target]?.kind)) {
+          const rotate=document.createElement('button');
+          rotate.textContent='Update password';
+          rotate.onclick=()=>liveDialog(targets,project);
+          row.append(rotate);
+        }
       }
       if (connection || transform || operate) {
         const input=transform?projectName(transform.input):connection;
@@ -247,3 +255,81 @@ el('upload').onsubmit=async event=>{
   } catch(error) {projectError(error);el('advanced').open=true}
   finally {el('projects').inert=false}
 };
+
+function liveDialog(targets,project) {
+  const dialog=el('liveDialog'), form=el('liveForm'), dest=el('destination');
+  const discover=el('discoverLive'), datasets=el('datasets'), objects=el('liveObjects');
+  const sample=el('sample'), name=el('liveName');
+  let revision;
+  form.reset();
+  dest.replaceChildren(...Object.entries(targets).map(([id,item])=>new Option(id+' · '+item.label,id)));
+  dest.disabled=!!project;
+  if (project) dest.value=project.target;
+  text('liveTitle',project?'Update password for '+project.name:'Connect data');
+  text('liveNote',!dest.length?'Ask your operator to approve a database or file directory for your account.':
+    project?'Enter the existing username and new password. Published workspaces will use the new credentials.':
+    'Choose a destination to find tables or files. Queries read the current data each time.');
+  discover.hidden=!dest.length;
+  discover.textContent=project?'Test and save password':'Test and discover';
+  function reset() {
+    el('credentials').hidden=el('credentials').disabled=!dest.length || targets[dest.value]?.kind==='files';
+    datasets.hidden=datasets.disabled=sample.hidden=true;
+    objects.replaceChildren();
+    revision=null;
+    text('liveStatus','');
+    sample.textContent='';
+  }
+  dest.onchange=()=>{el('dbPassword').value=el('dbUser').value='';reset()};
+  el('dbUser').oninput=el('dbPassword').oninput=reset;
+  reset();
+  dialog.onclose=()=>{form.reset();reset()};
+  el('closeLive').onclick=()=>dialog.close();
+  dialog.oncancel=event=>{if (form.inert) event.preventDefault()};
+  async function submit(operation,selected=[]) {
+    form.inert=true;
+    text('liveStatus','Checking the source…');
+    el('liveStatus').classList.remove('error');
+    sample.hidden=true;
+    try {
+      const reply=await projectRequest({operation,target:dest.value,pin:targets[dest.value].pin,username:el('dbUser').value,
+        password:el('dbPassword').value,revision,datasets:selected,name:name.value,id:project?.id});
+      if (operation==='inspect') {
+        reset();
+        revision=reply.revision;
+        for (const [id,item] of Object.entries(reply.objects)) {
+          const row=document.createElement('article'), label=document.createElement('label');
+          const box=document.createElement('input'), fields=document.createElement('p'), preview=document.createElement('button');
+          box.type='checkbox';box.value=id;
+          label.append(box,id+' · key '+item.key);
+          fields.textContent=item.fields.map(f=>item.identifiers.includes(f)?f+' (identifier)':f).join(', ');
+          preview.type='button';preview.textContent='Preview '+id;
+          preview.onclick=()=>submit('preview',[id]);
+          row.append(label,fields,preview);objects.append(row);
+        }
+        datasets.hidden=datasets.disabled=!objects.childElementCount;
+        text('liveStatus',objects.childElementCount+' datasets found.');
+      } else if (operation==='preview') {
+        text('liveStatus','Preview of '+selected[0]);
+        sample.textContent=JSON.stringify(reply.rows,null,2);
+        sample.hidden=false;
+        sample.scrollIntoView({block:'nearest'});
+      } else {
+        dialog.close();
+        await loadProjects(operation==='rotate'?'Password updated.':'Live project created. Use Workspaces to publish a restricted view.');
+      }
+    } catch(error) {
+      text('liveStatus',error.message);
+      el('liveStatus').classList.add('error');
+      if (!dialog.open) projectError(error);
+    } finally {form.inert=false}
+  }
+  form.onsubmit=event=>{
+    event.preventDefault();
+    if (project) return submit('rotate');
+    if (event.submitter!==el('registerLive')) return submit('inspect');
+    const selected=[...objects.querySelectorAll('input:checked')].map(box=>box.value);
+    if (!selected.length || !name.value.trim()) return text('liveStatus','Select datasets and enter a project name.');
+    return submit('register',selected);
+  };
+  dialog.showModal();
+}

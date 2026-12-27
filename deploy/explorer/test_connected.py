@@ -37,7 +37,7 @@ class Connections(unittest.TestCase):
         connected.TARGETS.chmod(0o600)
 
     def call(self, op, who="alice", **kw):
-        return projects.projects("issuer", who, dict(operation=op, **kw))
+        return projects.projects("issuer", who, dict(operation=op, pin=connected.pin(self.entry), **kw))
 
     def test_live(self):
         with self.assertRaises(projects.Refused):
@@ -83,5 +83,9 @@ class Connections(unittest.TestCase):
             self.assertIn("new-password",run.call_args.args[0]["env"]["SOURCE_DATABASE_URL"])
             self.entry["host"]="other.example.org"
             self.save()
+            run.reset_mock()
             with self.assertRaises(projects.Refused):
                 self.call("read",id=key,tool="describe",args={})
+            with self.assertRaises(projects.Refused):
+                projects.projects("issuer","alice",dict(operation="inspect",pin="stale",**auth))
+            run.assert_not_called()
