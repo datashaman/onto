@@ -53,10 +53,16 @@ def live(req):
 
 
 def run(req):
+    if "sourceEntry" in req:
+        from source_worker import prepare
+        env = {}
+        req["liveSource"] = prepare(req["sourceEntry"], env)
+        req["env"] = env
     if "liveSource" in req:
         os.environ.update(req["env"], ONTO_BOUNDED_MCP="1")
         if "ontology" not in req and "checks" not in req:
-            subprocess.run(["onto","init",*req["liveSource"]],stdout=subprocess.DEVNULL,check=True)
+            if req["liveSource"]:
+                subprocess.run(["onto","init",*req["liveSource"]],stdout=subprocess.DEVNULL,check=True)
             return dict(ontology=Path("ontology.yaml").read_text())
     Path("data").mkdir()
     source = "./data"

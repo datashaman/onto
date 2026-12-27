@@ -40,6 +40,33 @@ class Connections(unittest.TestCase):
     def call(self, op, who="alice", **kw):
         return projects.projects("issuer", who, dict(operation=op, pin=connected.pin(self.entry), **kw))
 
+    def test_cloud_sources(self):
+        for kind in ("s3", "sheets"):
+            self.entry.update(kind=kind, object="Orders", key="id", fields=["id","amount"],
+                              identifiers=["amount"], url="s3://example/orders.parquet",
+                              AWS_REGION="us-east-1", AWS_ACCESS_KEY_ID="example", AWS_SECRET_ACCESS_KEY="secret")
+            self.save()
+            def cloud(payload, network):
+                self.assertTrue(network)
+                self.assertEqual(payload["sourceEntry"]["kind"],kind)
+                if "ontology" in payload:
+                    return dict(result={})
+                if kind == "s3":
+                    return local_worker(payload)
+                return dict(ontology=json.dumps(dict(objects=dict(Orders=dict(key="id",
+                    source="sheets://source/0",properties=dict(id={},amount={},private={}))))))
+            with patch.object(projects,"worker",cloud):
+                revision=self.call("inspect",target="sales")
+                self.assertEqual(revision["objects"]["Orders"]["fields"],["id","amount"])
+                self.assertEqual(revision["objects"]["Orders"]["identifiers"],["amount"])
+                self.assertNotIn("secret",json.dumps(revision))
+                key=self.call("register",target="sales",datasets=["Orders"],revision=revision["revision"],name=kind)["id"]
+                self.call("read",id=key,tool="describe",args={})
+                self.entry["object"]="Replaced"
+                self.save()
+                with self.assertRaises(projects.Refused):
+                    self.call("read",id=key,tool="describe",args={})
+
     def test_live(self):
         with self.assertRaises(projects.Refused):
             self.call("inspect", "bob", target="sales")

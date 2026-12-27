@@ -298,7 +298,7 @@ function liveDialog(targets,project) {
     'Choose a destination to find tables or files. Queries read the current data each time.');
   discover.textContent=project?'Test and save password':'Test and discover';
   function reset() {
-    el('credentials').hidden=el('credentials').disabled=!dest.length || targets[dest.value]?.kind==='files';
+    el('credentials').hidden=el('credentials').disabled=!dest.length || ['files','s3','sheets'].includes(targets[dest.value]?.kind);
     datasets.hidden=datasets.disabled=sample.hidden=true;
     objects.replaceChildren();
     revision=null;
