@@ -1,5 +1,7 @@
 """Only operator-installed native projects may use mounts and source credentials."""
+import hashlib
 import json
+import uuid
 from pathlib import Path
 import re
 
@@ -11,6 +13,58 @@ import workspaces
 
 REGISTRY = Path("private/engines.json")
 ROOT = Path("engines")
+
+
+CONTROLS = {
+    "compare": "compare", "discover": "discover", "quality": "monitor", "drift": "monitor",
+    "saveSchema": "baseline", "promote": "baseline", "tenantReport": "inspect",
+    "scanMatches": "match", "previewMatch": "match", "confirmMatch": "match",
+}
+
+
+def field(req, key):
+    value = req.get(key)
+    if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}", value):
+        raise Refused("Enter a valid " + key + ".")
+    return value
+
+
+def control(db, req, grant, entry, payload):
+    op = req["operation"]
+    if grant.get(CONTROLS[op]) is not True:
+        raise Refused("Operator grant required.")
+    args = []
+    if op == "compare":
+        args = [field(req, "left"), field(req, "right")]
+    elif op == "tenantReport":
+        args = [field(entry, "dataset"), field(grant, "tenant")]
+        payload["env"] = entry.get("inspect_env", {})
+    elif op in ("saveSchema", "drift"):
+        args = [".onto/schema-" + field(req, "baseline") + ".json"]
+    elif op == "promote":
+        args = [field(req, "object"), "--observation", field(req, "observation")]
+    elif op.endswith("Match") or op == "scanMatches":
+        args = [field(req, "view")]
+    payload.update(control=op, params=args)
+    if op not in ("previewMatch", "confirmMatch"):
+        return
+    body = req.get("decision")
+    encoded = json.dumps([payload["purpose"], args, body], sort_keys=True).encode()
+    if not isinstance(body, dict) or len(encoded) > 60000:
+        raise Refused("Invalid decision.")
+    digest = hashlib.sha256(encoded).hexdigest()
+    payload["decision"] = body
+    db.execute("""create table if not exists match_previews(
+                  project text primary key, token text, digest text, expires integer)""")
+    if op == "confirmMatch":
+        with db:
+            if not db.execute("""delete from match_previews where project=? and token=?
+                              and digest=? and expires>unixepoch()""",
+                              (req["id"], field(req, "token"), digest)).rowcount:
+                raise Refused("Preview this decision again.")
+        payload["decision"] = dict(body, acknowledge=req.get("acknowledge") is True)
+    else:
+        return digest
 
 
 def available(issuer, owner):
@@ -29,7 +83,7 @@ def listing(db, issuer, owner):
     for key, (_, grant) in available(issuer, owner).items():
         item = dict(id=key, name=key[7:], engine=True, purpose=grant["purpose"],
                     history=grant.get("history") is True, correct=grant.get("correct") is True, operate=grant.get("operate") is True)
-        for permission in ("diagnose", "audit", "recover"):
+        for permission in ("diagnose", "audit", "recover", *CONTROLS.values()):
             item[permission] = grant.get(permission) is True
         schedule = db.execute("select hours,due,status from schedules where project=?", (key,)).fetchone()
         if schedule and item["operate"]:
@@ -49,7 +103,9 @@ def handle(db, req, issuer, owner, worker, trigger):
         raise Refused("Live project unavailable.")
     op = req["operation"]
     payload = dict(engine=True, env=entry.get("env", {}), user=owner, purpose=grant["purpose"])
-    if op in ("read", "correct"):
+    if op in CONTROLS:
+        digest = control(db, req, grant, entry, payload)
+    elif op in ("read", "correct"):
         tool, args = req["tool"], req["args"]
         if op == "correct":
             if grant.get("correct") is not True or not re.fullmatch(r"act_[A-Za-z0-9_]+", tool):
@@ -86,6 +142,11 @@ def handle(db, req, issuer, owner, worker, trigger):
     status = "Build failed"
     try:
         result = worker(payload, engine=folder, network=entry.get("network") is True)
+        if op == "previewMatch":
+            result["token"] = uuid.uuid4().hex
+            with db:
+                db.execute("insert or replace into match_previews values(?,?,?,unixepoch()+120)",
+                           (key, result["token"], digest))
         status = "Succeeded"
         return result
     finally:

@@ -104,6 +104,35 @@ actions:
         with self.assertRaises(projects.Refused):
             self.query(sql)
 
+    def test_controls(self):
+        for op in engines.CONTROLS:
+            with self.assertRaises(projects.Refused):
+                self.call(op)
+        self.entry["grants"]["alice"].update(compare=True,discover=True,monitor=True,baseline=True,
+                                               inspect=True,tenant="fixed",match=True)
+        self.entry["dataset"] = "only"
+        self.save()
+        self.assertIn("report",self.call("compare",left="analyst",right="analyst"))
+        self.assertIn("report",self.call("discover"))
+        self.assertIn("report",self.call("quality"))
+        self.call("saveSchema",baseline="initial")
+        self.assertIn("report",self.call("drift",baseline="initial"))
+        for value in ("initial","../escape","--help"):
+            with self.assertRaises(projects.Refused):
+                self.call("saveSchema",baseline=value)
+        with patch.object(projects,"worker",return_value={}) as worker:
+            self.call("tenantReport",tenant="other",dataset="other")
+            payload = worker.call_args.args[0]
+            self.assertEqual(payload["params"],["only","fixed"])
+            self.assertNotIn("API_TOKEN",payload["env"])
+            args = dict(view="Customer",decision={"reason":"test"})
+            token = self.call("previewMatch",**args)["token"]
+            with self.assertRaises(projects.Refused):
+                self.call("confirmMatch",token=token,view="Customer",decision={})
+            self.call("confirmMatch",token=token,**args)
+            with self.assertRaises(projects.Refused):
+                self.call("confirmMatch",token=token,**args)
+
     def test_maintenance(self):
         self.call("read",tool="describe",args={})
         for op in ("doctor","audit","verifyProjection","rebuildProjection"):

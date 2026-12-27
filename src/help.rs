@@ -197,7 +197,7 @@ const COMMANDS: &[Command] = &[
         group: "Check sources",
         name: "reconcile",
         summary: "Match identities across sources and review decisions.",
-        forms: &["<purpose> <view> [--json] [--check | --review | --history ID | --history-pair ANCHOR SOURCE KEY]"],
+        forms: &["<purpose> <view> [--json] [--check | --review | --preview-json | --confirm-json | --history ID | --history-pair ANCHOR SOURCE KEY]"],
         example: "steward Customer --check",
     },
     Command {

@@ -83,6 +83,93 @@ function projectMessage(message,error=false) {
 function projectError(error) {
   projectMessage(error.message,true);
 }
+function nativeControls(panel,project,output) {
+  const {id}=project;
+  const bar=add(panel,'div','');
+  bar.className='bar';
+  const run=async (operation,fields={})=>{
+    bar.inert=true;
+    output.textContent='Working…';
+    try {
+      const reply=await projectRequest({operation,id,...fields});
+      if (reply.data) downloadProjectFile(reply);
+      output.textContent=reply.review ? JSON.stringify(reply.review,null,2)
+        : (reply.report||'Complete')+(reply.truncated?'\nReport truncated.':'');
+      return reply;
+    } catch(error) {output.textContent=error.message; throw error}
+    finally {bar.inert=false}
+  };
+  function task(label,op,fields={},warning) {
+    pipeButton(bar,label,async()=>{
+      const values={};
+      for (const [name,title] of Object.entries(fields)) {
+        values[name]=prompt(title)?.trim();
+        if (!values[name]) return;
+      }
+      if (!warning || confirm(warning)) await run(op,values);
+    });
+  }
+  if (project.compare) task('Compare purposes','compare',{left:'Current purpose',right:'Proposed purpose'});
+  if (project.discover) task('Suggest links','discover');
+  if (project.monitor) {
+    task('Refresh quality','quality');
+    task('Check schema drift','drift',{baseline:'Saved schema name'});
+  }
+  if (project.baseline) {
+    task('Save schema','saveSchema',{baseline:'New schema name (existing names cannot be overwritten)'});
+    task('Approve baseline','promote',{object:'Object name',observation:'Observation ID from Refresh quality'},
+      'Replace the quality baseline with this reviewed observation?');
+  }
+  if (project.inspect) task('Export tenant inspection','tenantReport',{},'Download sensitive tenant activity to this device?');
+  if (!project.match) return;
+  const actions=add(panel,'div','');
+  pipeButton(bar,'Review matches',async()=>{
+    const view=prompt('Reconciliation view')?.trim();
+    if (!view) return;
+    actions.replaceChildren();
+    const {review}=await run('scanMatches',{view});
+    for (const row of review.anchors) {
+      const group=add(actions,'details','');
+      add(group,'summary',row.source+' · '+row.anchor+' · '+row.state);
+      add(group,'pre',JSON.stringify(row,null,2));
+      const choices=new Map();
+      for (const candidate of row.candidates) {
+        if (!choices.has(candidate.source)) {
+          const select=add(add(group,'label',candidate.source),'select','');
+          select.add(new Option('Skip',''));
+          choices.set(candidate.source,select);
+        }
+        choices.get(candidate.source).add(new Option(candidate.key,candidate.key));
+        pipeButton(group,'Reject '+candidate.source+' '+candidate.key,()=>preview({kind:'reject',source:candidate.source,key:candidate.key}));
+      }
+      pipeButton(group,'Preview match',()=>preview({kind:'confirm',members:Object.fromEntries(
+        [...choices].filter(([,s])=>s.value).map(([source,s])=>[source,s.value]))}));
+      for (const kind of ['detach','choose','reverse']) pipeButton(group,'Preview '+kind,async()=>{
+        const action={kind};
+        if (kind==='reverse') action.key=prompt('Latest decision ID');
+        else action.source=prompt('Source');
+        if (kind==='choose') action.field=prompt('Field');
+        if (Object.values(action).every(Boolean)) await preview(action);
+      });
+      async function preview(action) {
+        const reason=prompt('Reason for this decision')?.trim();
+        if (!reason) return;
+        const decision={revision:review.revision,action:{...action,anchor:row.anchor},reason};
+        const reply=await run('previewMatch',{view,decision});
+        actions.replaceChildren();
+        output.textContent='';
+        add(actions,'pre',JSON.stringify(reply.review,null,2));
+        const label=reply.review.competing?'Accept competing matches and confirm':'Confirm decision';
+        pipeButton(actions,label,async()=>{
+          actions.replaceChildren();
+          await run('confirmMatch',{view,decision,token:reply.token,acknowledge:true});
+        });
+        pipeButton(actions,'Cancel',async()=>{actions.replaceChildren();output.textContent='Cancelled.'});
+      }
+    }
+  });
+}
+
 async function loadProjects(summary) {
   const {projects,connections={},targets={},writers={}}=await projectRequest({operation:'list'});
   el('connectLive').onclick=()=>liveDialog(targets);
@@ -136,6 +223,7 @@ async function loadProjects(summary) {
     controls.className='bar';
     const output=add(panel,'pre','');
     output.setAttribute('role','status');
+    if (engine) nativeControls(panel,project,output);
     const tasks=[['activity','My activity']];
     if (engine && project.diagnose) tasks.push(['doctor','Check connections']);
     if (engine && project.audit) tasks.push(['audit','Identifier audit']);
