@@ -48,7 +48,8 @@ let savedProjects=[];
 function projectName(id) {
   return savedProjects.find(p=>p.id===id)?.name || 'Private project';
 }
-function freshnessLabel({sourceAt,calculatedAt,warning,verified}) {
+function freshnessLabel({sourceAt,calculatedAt,warning,verified,engine,purpose}) {
+  if (engine) return 'Live sources · '+purpose;
   const parts=[sourceAt?'Source snapshot '+sourceAt+' UTC':'Source time unknown'];
   if (calculatedAt && calculatedAt!==sourceAt) parts.push('Calculated '+calculatedAt+' UTC');
   if (verified!==undefined) parts.push(verified?'Reference check passed':'No reference check');
@@ -68,7 +69,7 @@ async function projectRequest(request) {
     const project=savedProjects.find(p=>p.id===request.id);
     const {sourceAt,calculatedAt,warning,verified}=reply;
     if (project) Object.assign(project,{sourceAt,calculatedAt,warning,verified});
-    text('purpose',projectName(request.id)+' · '+freshnessLabel(reply));
+    text('purpose',projectName(request.id)+' · '+freshnessLabel(project||reply));
   }
   return reply;
 }
@@ -84,7 +85,7 @@ async function loadProjects(summary) {
   const source=el('source');
   source.replaceChildren(new Option('Upload files',''));
   for (const [alias,kind] of Object.entries(connections)) source.add(new Option(alias+' · '+kind,alias));
-  for (const p of projects) if (!p.shared) source.add(new Option('SQL from '+p.name,'sql:'+p.id));
+  for (const p of projects) if (!p.shared && !p.engine) source.add(new Option('SQL from '+p.name,'sql:'+p.id));
   source.onchange=()=>{
     const sql=source.value.startsWith('sql:');
     el('sqlOptions').hidden=el('sqlOptions').disabled=!sql;
@@ -98,11 +99,11 @@ async function loadProjects(summary) {
   savedProjects=projects;
   el('projectList').replaceChildren();
   for (const project of projects) {
-    const {id,name,shared,connection,transform,hours=0,due,status,history=[]}=project;
+    const {id,name,shared,engine,operate,connection,transform,hours=0,due,status,history=[]}=project;
     const row=document.createElement('div');
     row.className='bar';
     const open=document.createElement('button'), remove=document.createElement('button');
-    open.textContent=(shared?'Shared · ':'Private · ')+name+' →';
+    open.textContent=(engine?'Live · ':shared?'Shared · ':'Private · ')+name+' →';
     open.onclick=async()=>{
       el('projects').inert=true;
       try {await connect('project:'+id)} finally {el('projects').inert=false}
@@ -120,33 +121,39 @@ async function loadProjects(summary) {
     };
     row.append(open);
     if (!shared) {
-      const edit=document.createElement('button');
-      edit.textContent='Workspaces';
-      edit.onclick=()=>openEditor(id,name).catch(projectError);
-      row.append(edit);
-      if (connection || transform) {
+      if (!engine) {
+        const edit=document.createElement('button');
+        edit.textContent='Workspaces';
+        edit.onclick=()=>openEditor(id,name).catch(projectError);
+        row.append(edit);
+      }
+      if (connection || transform || operate) {
         const input=transform?projectName(transform.input):connection;
-        const refresh=document.createElement('button');
-        refresh.textContent=transform?'Recalculate':'Refresh';
-        refresh.disabled=!!connection&&!Object.hasOwn(connections,connection);
-        refresh.onclick=async()=>{
-          const action=transform?'Recalculate '+name+' from the saved '+input+' snapshot without fetching new data':'Fetch new data for '+name+' from '+input;
-          if (!confirm(action+'? Members of published workspaces will see the result.')) return;
-          el('projects').inert=true;
-          projectMessage('Refreshing '+name+'…');
-          try {
-            await projectRequest({operation:'refresh',id});
-            await loadProjects((transform?'Recalculated ':'Refreshed ')+name+'.');
-          } catch(error) {
-            await loadProjects().catch(()=>{});
-            projectError(error);
-          }
-          finally {el('projects').inert=false}
-        };
-        row.append(refresh);
         const note=document.createElement('div');
+        const action=engine?'Verify and publish all configured targets for '+name:
+          transform?'Recalculate '+name+' from the saved '+input+' snapshot without fetching new data':'Fetch new data for '+name+' from '+input;
+        const jobs=engine?[['plan','Plan'],['test','Test'],['refresh','Build']]:[['refresh',transform?'Recalculate':'Refresh']];
+        for (const [operation,label] of jobs) {
+          const run=document.createElement('button');
+          run.textContent=label;
+          run.disabled=!!connection&&!Object.hasOwn(connections,connection);
+          run.onclick=async()=>{
+            if (operation==='refresh' && !confirm(action+(engine?'? This can replace published data.':'? Members of published workspaces will see the result.'))) return;
+            el('projects').inert=true;
+            projectMessage('Working on '+name+'…');
+            try {
+              const {report}=await projectRequest({operation,id});
+              await loadProjects(report||name+' updated.');
+            } catch(error) {
+              await loadProjects().catch(()=>{});
+              projectError(error);
+            } finally {el('projects').inert=false}
+          };
+          row.append(run);
+        }
         const info=document.createElement('p');
-        info.textContent=input+(refresh.disabled?' · Connection unavailable':'');
+        info.textContent=engine?'Build runs the project checks before publishing to configured destinations.':
+          input+(connection&&!Object.hasOwn(connections,connection)?' · Connection unavailable':'');
         note.append(info);
         if (transform) {
           const details=document.createElement('details'), title=document.createElement('summary'), sql=document.createElement('pre');
@@ -156,19 +163,19 @@ async function loadProjects(summary) {
           note.append(details);
         }
         const label=document.createElement('label'), schedule=document.createElement('select');
-        label.textContent='Refresh '+name;
+        label.textContent=(engine?'Build ':'Refresh ')+name;
         for (const [value,title] of [[0,'Manual'],[1,'Hourly'],[24,'Daily']]) schedule.add(new Option(title,value));
         schedule.value=String(hours);
         schedule.onchange=async()=>{
           const next=Number(schedule.value);
-          if (next && !confirm('Automatically replace '+name+' for you and all published workspaces?')) {
+          if (next && !confirm(engine?'Schedule verified builds for all configured destinations?':'Automatically replace '+name+' for you and all published workspaces?')) {
             schedule.value=String(hours);
             return;
           }
           el('projects').inert=true;
           try {
             await projectRequest({operation:'schedule',id,hours:next});
-            await loadProjects('Refresh schedule saved.');
+            await loadProjects('Schedule saved.');
           } catch(error) {schedule.value=String(hours);projectError(error)}
           finally {el('projects').inert=false}
         };
@@ -176,8 +183,8 @@ async function loadProjects(summary) {
         note.append(label);
         if (due) {
           const when=document.createElement('p');
-          when.textContent=status+' · Next refresh due '+due+' UTC';
-          if (status==='Failed') when.textContent+=' · Previous data kept.';
+          when.textContent=status+' · Next run due '+due+' UTC';
+          if (!engine && status==='Failed') when.textContent+=' · Previous data kept.';
           note.append(when);
         }
         if (history.length) {
@@ -193,7 +200,7 @@ async function loadProjects(summary) {
         }
         row.afterNote=note;
       }
-      row.append(remove);
+      if (!engine) row.append(remove);
     }
     el('projectList').append(row);
     const stamp=document.createElement('p');
