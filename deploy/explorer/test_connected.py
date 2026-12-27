@@ -89,3 +89,50 @@ class Connections(unittest.TestCase):
             with self.assertRaises(projects.Refused):
                 projects.projects("issuer","alice",dict(operation="inspect",pin="stale",**auth))
             run.assert_not_called()
+
+    @patch("public_db.routes")
+    @patch("public_db.socket.getaddrinfo")
+    def test_public(self, resolve, routes):
+        import socket
+        addr = lambda ip: (socket.AF_INET,socket.SOCK_STREAM,6,"",(ip,5432))
+        route = dict(dev="eth0",gateway="gateway")
+        routes.return_value = [route]
+        entry = dict(kind="postgres", host="db.example.org", port=6432,database="store",schema="public")
+        auth = dict(target=":"+json.dumps(entry),username="reader",password="example")
+        public = addr("1.1.1.1")
+        with patch.object(projects,"worker",return_value=dict(ontology='{"objects":{"T":{"key":"id","properties":{"id":{}}}}}')) as run:
+            for ip in ["127.0.0.1","10.0.0.1","169.254.169.254","100.64.0.1","168.63.129.16","::1","224.0.0.1"]:
+                resolve.return_value = [public,addr(ip)]
+                with self.assertRaises(projects.Refused):
+                    self.call("inspect",**auth)
+            resolve.return_value = [public]
+            routes.side_effect = [[dict(dev="lo")],[route]]
+            with self.assertRaises(projects.Refused):
+                self.call("inspect",**auth)
+            run.assert_not_called()
+            routes.side_effect = None
+            info = self.call("inspect",**auth)
+            self.assertEqual(run.call_args.kwargs,dict(public=("db.example.org",("1.1.1.1",6432))))
+            self.assertTrue(run.call_args.args[0]["env"]["SOURCE_DATABASE_URL"].endswith("@db.example.org:15432/store?sslmode=verify-full"))
+            key = self.call("register",**auth,revision=info["revision"],name="Store",datasets=["T"])["id"]
+            resolve.return_value = [addr("192.168.0.1")]
+            run.reset_mock()
+            with self.assertRaises(projects.Refused):
+                self.call("read",id=key,tool="describe",args={})
+            run.assert_not_called()
+
+    def test_relay(self):
+        import socket
+        import relay
+        with socket.socket() as db:
+            db.bind(("127.0.0.1",0))
+            db.listen()
+            db.settimeout(3)
+            with relay.listen(str(self.folder/"db.sock"),db.getsockname()) as path, \
+                 relay.listen(("127.0.0.1",0),path) as local, socket.create_connection(local,timeout=3) as client:
+                with db.accept()[0] as peer:
+                    peer.settimeout(3)
+                    peer.sendall(b"server")
+                    self.assertEqual(client.recv(6),b"server")
+                    client.sendall(b"client")
+                    self.assertEqual(peer.recv(6),b"client")

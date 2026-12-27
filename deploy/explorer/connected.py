@@ -11,6 +11,7 @@ import yaml
 
 from admin import Refused
 import sources
+import public_db
 import workspaces
 
 TARGETS = Path("private/targets.json")
@@ -50,6 +51,9 @@ def pin(entry):
 
 
 def destination(issuer, owner, alias):
+    if alias.startswith(":"):
+        entry = public_db.parse(alias)
+        return entry, json.dumps([owner,alias,entry],sort_keys=True)
     entry = targets(issuer, owner).get(alias)
     if not entry:
         raise Refused("Destination unavailable.")
@@ -73,10 +77,15 @@ def settings(entry, alias, auth):
             re.fullmatch(r"[a-zA-Z_][a-zA-Z0-9_]{0,63}", s) for s in (db, schema)):
         raise Refused("Check the configured database and schema.")
     port = int(entry.get("port", 5432 if kind == "postgres" else 3306))
-    url = f"{kind}://{quote(user,safe='')}:{quote(password,safe='')}@{host}:{port}/{db}"
+    options = dict(network=True)
+    client_port = port
+    if alias.startswith(":"):
+        options = dict(public=(host,public_db.resolve(host,port)))
+        client_port = 15432
+    url = f"{kind}://{quote(user,safe='')}:{quote(password,safe='')}@{host}:{client_port}/{db}"
     if kind == "postgres":
         url += "?sslmode=verify-full"
-    return {"SOURCE_DATABASE_URL":url}, [kind+"://source", "--schema", schema], dict(network=True)
+    return {"SOURCE_DATABASE_URL":url}, [kind+"://source", "--schema", schema], options
 
 
 def execute(run, entry, alias, auth, payload):
@@ -91,7 +100,7 @@ def handle(db, req, issuer, owner, run):
     op = req["operation"]
     alias = req["target"]
     entry, binding = destination(issuer, owner, alias)
-    if pin(entry) != req.get("pin"):
+    if not alias.startswith(":") and pin(entry) != req.get("pin"):
         raise Refused("Destination changed. Reload Explorer.")
     auth = [] if entry["kind"] == "files" else [req["username"], req["password"]]
     if op == "rotate":

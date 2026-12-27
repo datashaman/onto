@@ -1,6 +1,7 @@
 """Authenticated private projects. Only the disposable worker parses user files."""
 import base64
-from contextlib import closing
+from contextlib import closing, ExitStack
+import relay
 import workspaces
 import sources
 import engines
@@ -22,8 +23,8 @@ LIMIT = 8 * 1024 * 1024
 MAX_PACKET = 12 * 1024 * 1024
 
 
-def worker(payload, *, connector=False, engine=None, network=False, inputs=None):
-    # Mounts and network access come only from the private operator registry.
+def worker(payload, *, connector=False, engine=None, network=False, inputs=None, public=None):
+    # Only operator-managed destinations can use bridge networking.
     cmd = ["docker", "run", "--rm", "-i", "--network=bridge" if connector or network else "--network=none", "--read-only", "--cap-drop=ALL",
            "--security-opt=no-new-privileges", "--pids-limit=64", "--memory=768m", "--cpus=1",
            "--log-driver=none", "--tmpfs=/tmp:rw,noexec,nosuid,size=96m", "onto-project:1.38.0"]
@@ -44,7 +45,17 @@ def worker(payload, *, connector=False, engine=None, network=False, inputs=None)
     if connector:
         cmd[4:4] = ["--entrypoint", "timeout"]
         cmd.extend(["-k", "2", "35", "python3", "-B", "/source_worker.py"])
-    with tempfile.TemporaryFile() as out:
+    with ExitStack() as stack, tempfile.TemporaryFile() as out:
+        if public:
+            if connector or network or inputs or engine:
+                raise Refused("Public database workers must be isolated.")
+            host, endpoint = public
+            folder = stack.enter_context(tempfile.TemporaryDirectory(dir=ROOT.absolute()))
+            sock = Path(folder) / "db.sock"
+            stack.enter_context(relay.listen(str(sock), endpoint))
+            sock.chmod(0o666)  # Inside a host-private directory, mounted only into this worker.
+            cmd[4:4] = ["--add-host", host+":127.0.0.1", "--mount", f"type=bind,src={sock},dst=/db.sock,readonly"]
+            payload = dict(payload, relay=True)
         result = subprocess.run(cmd, input=json.dumps(payload).encode(), stdout=out,
                                 stderr=subprocess.DEVNULL, timeout=60)
         if result.returncode or out.tell() > (MAX_PACKET if connector or "sql" in payload else 2 * 1024 * 1024):

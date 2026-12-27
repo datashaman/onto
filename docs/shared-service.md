@@ -666,10 +666,12 @@ source reads but leaves its saved snapshots available for SQL.
 
 ### Connect data in Explorer
 
-Choose **Connect data** to create a private, read-only live project. Your
-operator approves the destinations available to your account. Each database
-destination identifies a server, database and schema. Each file destination
-identifies a directory. Ordinary uploads still create snapshots.
+Choose **Connect data** and select **Public PostgreSQL** or **Public MySQL**.
+Enter the database hostname, port and database name. For PostgreSQL, specify
+the schema too. Public connections require a DNS hostname with a public IPv4
+address and a trusted TLS certificate matching that name. You can connect
+directly without approval. For private databases and file directories, select
+a destination your operator has approved. Ordinary uploads still create snapshots.
 
 1. Check the displayed destination before entering your database username and
    password. Use a read-only account. File directories need no password.
@@ -694,10 +696,10 @@ They do not accept user-supplied YAML, writes, build credentials or scheduled
 builds. Use a [managed project](#live-engine-projects) for those operations.
 S3 and Google Sheets still use [operator connections](#register-a-connection).
 
-#### Approve a destination
+#### Enable public database connections
 
 Enable private projects on the Compose host first. For database connections
-install the system Python package `python3-cryptography`. Create a Fernet key
+install `iproute2` and `python3-cryptography` on the Linux host. Create a Fernet key
 once as root and store a separate protected recovery copy. Losing it requires
 registering database projects again. Keep the key separate from project
 database backups.
@@ -706,6 +708,24 @@ database backups.
 cd /opt/onto
 umask 077
 python3 -c 'from cryptography.fernet import Fernet; open("private/connections.key","xb").write(Fernet.generate_key())'
+```
+
+Public workers run with Docker networking disabled. For every worker the host
+resolves the hostname, rejects private, special or mixed answers and requires
+the chosen IPv4 route to use the default gateway. The worker reaches a single
+numeric address and port through a temporary socket. TLS passes through the
+relay and the database driver verifies the original hostname. IPv6-only
+destinations, literal IPs and hosts without a default gateway are unsupported.
+Allow outbound database traffic from the Compose host and restrict access to
+trusted Explorer users. Saved public connections remain usable without an
+entry in the private registry.
+
+#### Approve private destinations
+
+For a file directory, prepare the directory on the Compose host.
+
+```sh
+cd /opt/onto
 install -d -m700 inputs
 install -d -m755 inputs/inventory
 ```
@@ -918,7 +938,7 @@ Rebuild the worker when upgrading the engine.
 
 ```sh
 install -d -m700 /opt/onto/projects
-install -m644 deploy/explorer/{admin,users,projects,workspaces,sources,refresh,engines,connected}.py /opt/onto/admin/
+install -m644 deploy/explorer/{admin,users,projects,workspaces,sources,refresh,engines,connected,public_db,relay}.py /opt/onto/admin/
 install -m644 deploy/explorer/onto-projects* /etc/systemd/system/
 docker build -f deploy/explorer/Project.Dockerfile -t onto-project:1.38.0 deploy/explorer
 systemctl daemon-reload
