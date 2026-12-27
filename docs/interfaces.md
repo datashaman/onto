@@ -1,4 +1,34 @@
-# Choose an interface
+# Capability matrix and parity gaps
+
+## Capability matrix
+
+Compare the native CLI with hosted Explorer in Onto 1.46.0. **Yes** assumes access to the data. **Limited** means the browser supports only part of the task. **Grant** requires an operator to configure access. **No** means hosted Explorer has no control for that task.
+
+| Capability | Native CLI | Hosted Explorer |
+|---|---|---|
+| Browse records and follow links | Yes | Yes |
+| Import a native project | Yes | **Limited** to matching file projects with local full reads and no actions |
+| Compare access between two purposes | Yes | **No** |
+| Discover candidate relationships | Yes | **No** |
+| Build and publish SQL results | Yes | **Limited** to one owned project in the visual editor. External writes require approved destinations. |
+| Check required, unique and nonnegative fields | Yes | Yes, on project workspaces |
+| Approve an anomaly baseline | Yes | **No** |
+| Compare schemas against a saved baseline | Yes | **No** |
+| Decide identity matches | Yes | **No**. Managed projects can show identity history. |
+| Correct managed records | Yes | **Grant** for corrections |
+| Audit identifiers or rebuild current edits | Yes | **Grant** for each operation on a managed project |
+| Export a shared tenant inspection | Yes | **No** |
+
+## Remaining parity gaps
+
+- **Project portability.** A ZIP cannot bring arbitrary policies, external sources, actions or SQL definitions into the hosted editor. Ask an operator to [install the native project](shared-service.md#live-engine-projects) to run those definitions.
+- **Access review.** The workspace draft shows how access changes on publication. To [compare two purposes](usage.md#compare-purposes), run `onto compare` locally.
+- **Relationships.** The graph shows declared links. Run `onto discover --links` locally to suggest new ones. To decide identity matches, use [interactive review](reference.md#onto-reconcile) or open local Explorer with `onto serve --local`.
+- **Publishing.** Hosted publication uses a saved snapshot up to 8 MiB. The 32 MiB limit applies to downloads. For larger writes or scheduled publication, use a [managed build](shared-service.md#publish-a-saved-result).
+- **Monitoring.** Workspace rules cannot approve an anomaly baseline or compare source schemas. Use [`onto status --promote`](usage.md#check-data-quality) and [`onto drift`](usage.md#check-for-schema-drift) respectively.
+- **Tenant inspection.** Personal activity covers the last 100 operations per project. For a tenant export, run [`onto inspect`](reference.md#onto-inspect) with the appropriate access.
+
+## Choose an interface
 
 Start with the task and the data you can access. The [CLI](reference.md) runs against a native project. Local Explorer runs alongside it with `onto serve --local`. On a hosted installation, check which project or workspace you opened before looking for a control.
 

@@ -32,7 +32,7 @@ validation:
     anchors: warn
 nav:
   - Get started: README.md
-  - Choose an interface: interfaces.md
+  - Capability matrix and parity gaps: interfaces.md
   - Guides:
       - Compare Onto: comparison.md
       - Connect your data: usage.md
