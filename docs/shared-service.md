@@ -635,13 +635,63 @@ Clear the query and republish to remove a check. Unpublishing also removes
 it and always allows revocation. Existing workspaces have no reference
 check until their owner adds one.
 
+### Build a visual pipeline
+
+Choose **New pipeline** beside a private snapshot or a live project you
+registered with **Connect data**. A pipeline uses datasets from one project.
+For a join, include both inputs in that project. Workspace readers and
+operator-managed projects do not expose this editor.
+
+Start with a dataset at **stage0**. Add up to twelve steps. **Preview**
+on any card runs through that step, returns up to ten rows and shows the SQL.
+Enter a reason before previewing identifier fields. Each step uses the previous
+result. Removing a step renumbers later stages, so check any SQL references.
+
+For example, start with Orders and a Products dataset in the same project.
+
+1. **Filter** on quantity greater than zero. Select Number for numeric comparison.
+2. **Join** Orders.product_id to Products.id. Bring in category as product_group.
+   Left joins keep unmatched orders. Inner joins drop them.
+3. **Group** by product_group and sum quantity as units.
+4. Use **SQL** for a custom projection such as
+   `SELECT product_group, CAST(units AS BIGINT) AS units FROM stage3`.
+   Numeric filters and measures use double precision. For exact decimal
+   arithmetic, use a SQL step with an explicit decimal type instead.
+
+Enter a project name, a new object name and a unique nonblank key (in the
+example, product_group if every order has a match). **Publish snapshot** runs
+the query and checks the resulting dataset before saving a private project.
+Use **Workspaces** to share it. Output fields inherit identifier protection
+conservatively if any input field is tagged. Choose **Edit as copy** to change
+a saved pipeline without replacing its published views.
+
+The output must be nonempty and fit in 8 MiB. Revoking live access stops new
+reads and builds. Existing snapshots and downloads remain available.
+**Recalculate** replaces the snapshot after successful checks. Schedule
+refreshes as described below.
+
+#### Build files and export definitions
+
+Open **Build or export** beneath the saved pipeline. Choose Parquet or SQLite.
+**Build file** reruns the query against the current input, verifies the build
+and downloads the result (up to 8 MiB). It leaves the hosted snapshot alone.
+
+**Download YAML** exports a native `ontology.yaml` with the entire input
+model, a SQL object and a local target under `output/`. Keep this private.
+It includes owner permissions and SQL literals. Database credentials and
+input files are excluded. Restore the referenced files under `data/`, adjust
+host paths such as `/inputs`, or supply `SOURCE_DATABASE_URL` for a connected
+database. Run `onto build --all --verify` in a separate project directory.
+The SQLite target is `output/results.db` and uses the output object name as
+the table. Hosted builds never write to the connected source.
+
 ### Refresh automatically
 
 Connected and SQL projects start in **Manual** mode. Select **Hourly** or
 **Daily** to schedule replacements. Explorer shows the next due time in
 UTC. The host checks every five minutes and processes due projects in
-creation order for each enabled account. A SQL refresh reads the last
-saved input, even if its own connection failed to refresh. Schedule the
+creation order for each enabled account. A pipeline over a live connection reads current rows on each run.
+A calculation over a snapshot reads the last saved input, even if its own connection failed to refresh. Schedule the
 input too if you need fresh source data.
 
 Choose **Refresh** to fetch new source data. Choose **Recalculate** to
@@ -933,14 +983,14 @@ and backups. Enabling uploads allows every signed-in Explorer account with
 a valid Onto token to store files. Keep account creation restricted.
 
 Run these commands as root from the matching source release on the Linux
-Compose host. The worker image uses the locally built `onto:1.38.0` engine.
+Compose host. The worker image uses the locally built `onto:1.39.0` engine.
 Rebuild the worker when upgrading the engine.
 
 ```sh
 install -d -m700 /opt/onto/projects
-install -m644 deploy/explorer/{admin,users,projects,workspaces,sources,refresh,engines,connected,public_db,relay}.py /opt/onto/admin/
+install -m644 deploy/explorer/{admin,users,projects,workspaces,sources,refresh,engines,connected,public_db,relay,pipelines}.py /opt/onto/admin/
 install -m644 deploy/explorer/onto-projects* /etc/systemd/system/
-docker build -f deploy/explorer/Project.Dockerfile -t onto-project:1.38.0 deploy/explorer
+docker build -f deploy/explorer/Project.Dockerfile -t onto-project:1.39.0 deploy/explorer
 systemctl daemon-reload
 systemctl enable --now onto-projects.socket onto-projects-refresh.timer
 ```
