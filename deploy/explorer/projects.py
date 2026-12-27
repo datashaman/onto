@@ -227,7 +227,7 @@ def handle(db, req, issuer, owner, scheduled):
         return connected.handle(db, req, issuer, owner, worker)
     if str(req.get("id", "")).startswith("engine-"):
         return engines.handle(db, req, issuer, owner, worker, trigger)
-    if op in ("edit", "publish", "unpublish"):
+    if op in ("edit", "publish", "unpublish", "validateWorkspace"):
         return workspaces.edit(db, issuer, req, worker if op in ("edit","unpublish") else connected.runner(db, req["id"], issuer, owner, worker))
     if op == "publishPipeline":
         entry = connected.writers(issuer,owner).get(req["destination"])

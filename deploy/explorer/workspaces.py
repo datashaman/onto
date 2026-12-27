@@ -105,14 +105,45 @@ def setup(db):
         version text, unique(project,name))""")
 
 
+def quality_query(policy, spec):
+    rules = spec.get("quality", [])
+    if not isinstance(rules, list) or len(rules) > 12:
+        raise Refused("Choose up to twelve quality rules.")
+    if not rules:
+        return None
+    objects = json.loads(policy)["objects"]
+    checks = []
+    for rule in rules:
+        path = rule["field"]
+        if path not in spec["reads"] or not re.fullmatch(r"[a-zA-Z_][a-zA-Z0-9_]*\.[a-zA-Z_][a-zA-Z0-9_]*",path):
+            raise Refused("Choose a readable quality field with a simple name.")
+        name, field = path.split(".")
+        if "identifier" in objects[name]["properties"][field].get("tags", []):
+            raise Refused("Quality fields must be readable without justification.")
+        col = f'"{field}"'
+        if rule["kind"] == "unique":
+            count = f"COUNT({col}) - COUNT(DISTINCT {col})"
+        elif rule["kind"] == "required":
+            count = f"COUNT(CASE WHEN {col} IS NULL OR TRIM(CAST({col} AS VARCHAR)) = '' THEN 1 END)"
+        elif rule["kind"] == "nonnegative":
+            count = f"COUNT(CASE WHEN NOT COALESCE(TRY_CAST({col} AS DOUBLE) >= 0, false) THEN 1 END)"
+        else:
+            raise Refused("Unknown quality rule.")
+        checks.append(f'SELECT {count} AS violations FROM "{name.lower()}"')
+    return "SELECT CAST(SUM(violations) AS BIGINT) AS actual, CAST(0 AS BIGINT) AS expected FROM (" + " UNION ALL ".join(checks) + ") AS checks"
+
+
 def verify(files, views, run):
     checks = []
     for policy, spec in views:
         sql = spec.get("reconcile", "")
         if not isinstance(sql, str) or len(sql) > 16384:
             raise Refused("Use a reconciliation query of up to 16384 characters.")
+        quality = quality_query(policy, spec)
+        if quality:
+            checks.append((policy, spec["purpose"], quality, "Quality"))
         if sql:
-            checks.append((policy, spec["purpose"], sql))
+            checks.append((policy, spec["purpose"], sql, "Reconciliation"))
     if checks and run(dict(files=files, checks=checks)).get("verified") is not True:
         raise Refused("Reconciliation did not complete.")
 
@@ -153,7 +184,9 @@ def edit(db, issuer, req, run):
         if len(json.dumps(spec)) > 65536:
             raise Refused("Workspace definition too large.")
         policy = compile_policy(raw, spec)
-        audience = members(issuer, spec["members"], previous)
+        draft = req["operation"] == "validateWorkspace"
+        if not draft:
+            audience = members(issuer, spec["members"], previous)
         files = json.loads(files)
         verify(files, [(policy, spec)], run)
         try:
@@ -164,6 +197,8 @@ def edit(db, issuer, req, run):
             raise
         if result["result"].get("isError"):
             raise Refused("Model validation failed.")
+        if draft:
+            return dict(valid=True)
         try:
             db.execute("""insert into spaces values(?,?,?,?,?,?,?)
                         on conflict(id) do update set name=excluded.name,spec=excluded.spec,
