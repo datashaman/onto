@@ -31,6 +31,11 @@ def worker(payload, *, connector=False, engine=None, network=False):
         state = root / ".onto"
         if state.is_symlink() or not state.is_dir():
             raise Refused("Missing engine state directory.")
+        if payload.get("job") == "refresh":
+            output = root / "output"
+            if output.is_symlink() or not output.is_dir():
+                raise Refused("Missing engine output directory.")
+            cmd[4:4] = ["--mount", f"type=bind,src={output},dst=/engine/output"]
         cmd[4:4] = ["--mount", f"type=bind,src={root},dst=/engine,readonly",
                     "--mount", f"type=bind,src={state},dst=/engine/.onto"]
     if connector:
@@ -115,12 +120,12 @@ def snapshot(db, key, source=None, failure=None):
 def handle(db, req, issuer, owner, scheduled):
     op = req["operation"]
     if str(req.get("id", "")).startswith("engine-"):
-        return engines.handle(req, issuer, owner, worker)
+        return engines.handle(db, req, issuer, owner, worker)
     if op in ("edit", "publish", "unpublish"):
         return workspaces.edit(db, issuer, req, worker)
     if op == "list":
         catalog = sources.available(issuer, owner)
-        items = engines.listing(issuer, owner)
+        items = engines.listing(db, issuer, owner)
         for k, n, alias, at, source, sql, obj, key, built, hours, due, status in db.execute("""
                 select id,name,alias,c.refreshed,input,sql,object,t.key,t.refreshed,hours,due,status
                 from projects left join connections c on c.project=id
@@ -176,13 +181,7 @@ def handle(db, req, issuer, owner, scheduled):
             if not row:
                 raise Refused("Refresh unavailable.")
             if op == "schedule":
-                hours = req["hours"]
-                if type(hours) is not int or hours not in (0, 1, 24):
-                    raise Refused("Choose manual, hourly or daily.")
-                db.execute("delete from schedules where project=?", (key,))
-                if hours:
-                    db.execute("insert into schedules values(?,?,datetime('now',?), 'Waiting')",
-                               (key, hours, f"+{hours} hours"))
+                engines.schedule(db, key, req["hours"])
                 return {}
             ontology, alias, *fields = row
             recipe = None if alias else fields
