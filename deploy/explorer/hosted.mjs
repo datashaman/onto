@@ -84,6 +84,7 @@ function projectError(error) {
 async function loadProjects(summary) {
   const {projects,connections={},targets={}}=await projectRequest({operation:'list'});
   el('connectLive').onclick=()=>liveDialog(targets);
+  el('connectLive').disabled=false;
   const source=el('source');
   source.replaceChildren(new Option('Upload files',''));
   for (const [alias,kind] of Object.entries(connections)) source.add(new Option(alias+' · '+kind,alias));
@@ -128,6 +129,7 @@ async function loadProjects(summary) {
         edit.textContent='Workspaces';
         edit.onclick=()=>openEditor(id,name).catch(projectError);
         row.append(edit);
+        pipelineButtons(row,project);
         if (project.live && (project.target.startsWith(':') || ['postgres','mysql'].includes(targets[project.target]?.kind))) {
           const rotate=document.createElement('button');
           rotate.textContent='Update password';
@@ -139,7 +141,7 @@ async function loadProjects(summary) {
         const input=transform?projectName(transform.input):connection;
         const note=document.createElement('div');
         const action=engine?'Verify and publish all configured targets for '+name:
-          transform?'Recalculate '+name+' from the saved '+input+' snapshot without fetching new data':'Fetch new data for '+name+' from '+input;
+          transform?'Recalculate '+name+' from '+input:'Fetch new data for '+name+' from '+input;
         const jobs=engine?[['plan','Plan'],['test','Test'],['refresh','Build']]:[['refresh',transform?'Recalculate':'Refresh']];
         for (const [operation,label] of jobs) {
           const run=document.createElement('button');
@@ -216,6 +218,7 @@ async function loadProjects(summary) {
     if (project.warning) stamp.className='stale';
     el('projectList').append(stamp);
     if (row.afterNote) el('projectList').append(row.afterNote);
+    if (project.pipeline) pipelineDownloads(project);
   }
   projectMessage(summary||(projects.length?'Open a project to explore its data.':'Import a file to explore your own data.'));
 }

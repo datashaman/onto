@@ -14,7 +14,7 @@ const html=read('index.html').replaceAll('Local explorer','Explorer')
 </form>
 <section id="projects" hidden>
 <small>YOUR DATA</small>
-<div class="bar"><h2>Projects and workspaces</h2><button id="newProject">New project</button><button id="connectLive">Connect data</button></div>
+<div class="bar"><h2>Projects and workspaces</h2><button id="newProject">New project</button><button id="connectLive" disabled>Connect data</button></div>
 <p id="projectStatus" role="status"></p>
 <dialog id="liveDialog" aria-labelledby="liveTitle">
 <form id="liveForm" method="dialog" autocomplete="off">
@@ -67,6 +67,29 @@ const html=read('index.html').replaceAll('Local explorer','Explorer')
 </form>
 <div id="projectList"></div>
 </section>
+<dialog id="builder" aria-labelledby="builderTitle">
+<div class="bar"><div><small id="pipeOrigin"></small><h2 id="builderTitle">Build a pipeline</h2></div><button id="pipeClose">Close</button></div>
+<div class="pipeGrid">
+<div>
+<div id="steps"></div>
+<div class="bar" id="addStep"></div>
+</div>
+<div id="pipePanel">
+<small>INSPECT</small>
+<label id="whyLabel">Reason for reading identifiers<input id="pipeWhy" maxlength="512"></label>
+<p id="pipeStatus" role="status">Preview a step to check up to ten rows.</p>
+<div id="pipeRows"></div>
+<details id="pipeDetails" hidden><summary>Generated SQL</summary><pre id="pipeSql"></pre></details>
+<hr>
+<small>OUTPUT</small>
+<label>New project name<input id="pipeName" maxlength="64"></label>
+<div class="pipeFields"><label>Object<input id="pipeObject" maxlength="64"></label>
+<label>Unique key<input id="pipeKey" maxlength="64" list="outputFields"></label></div>
+<datalist id="outputFields"></datalist>
+<p>A private snapshot persists after source access ends. Publish up to 8 MiB, then schedule refreshes or build a file.</p>
+<button class="primary" id="pipeSave">Publish snapshot</button>
+</div></div>
+</dialog>
 <dialog id="editor" aria-labelledby="editTitle">
 <form id="publish">
 <div class="bar"><small>WORKSPACE EDITOR</small><button type="button" id="closeEditor">Close</button></div>
@@ -106,7 +129,7 @@ const html=read('index.html').replaceAll('Local explorer','Explorer')
 <a class="primary" href="/explore/login">Sign in →</a></section>
 <details id="connection" hidden><summary>Connect an MCP client</summary><p id="instructions"></p><pre id="config"></pre></details>`);
 writeFileSync('index.html',html);
-writeFileSync('app.js',['graph.js','explorer.js','identities.js','hosted.mjs','editor.mjs'].map(read).join('\n'));
+writeFileSync('app.js',['graph.js','explorer.js','identities.js','hosted.mjs','editor.mjs','pipeline.mjs'].map(read).join('\n'));
 appendFileSync('app.css',`
 #signin {margin:10vh auto;max-width:490px;background:white;border:1px solid #d7dfd8;padding:32px;border-radius:16px}
 #signin a {display:inline-block;text-decoration:none;border-radius:8px}
@@ -170,4 +193,24 @@ appendFileSync('app.css',`
 #editError,#unpublish {color:#923415}
 #editor .primary {margin-top:0}
 #projectList button:only-child {color:#174c40}
+`);
+appendFileSync('app.css',`
+#builder {color:inherit;width:min(1040px,96%);max-height:94vh;border:0;border-radius:18px;padding:clamp(16px,3vw,30px)}
+#builder::backdrop {background:#102a2480}
+#builder h2 {margin:4px 0 0;font-size:24px}
+.pipeGrid {margin-top:18px;display:grid;grid-template-columns:minmax(0,1.2fr) minmax(0,1fr);gap:24px}
+#steps article {position:relative;padding:16px;margin-bottom:22px;border-radius:12px}
+#steps article:after {position:absolute;content:'↓';left:22px;bottom:-22px;color:#256a56}
+#steps article:first-child {background:#eff6f1}
+#builder button,.pipelineFiles button {font-size:14px;padding:8px 12px}
+#steps button:last-child {margin-left:auto}
+.pipeFields {display:grid;grid-template-columns:repeat(auto-fit,minmax(135px,1fr));gap:0 12px}
+.pipeFields label,#pipePanel label {margin-top:12px;min-width:0}
+#pipePanel {border-radius:14px;background:#f5f6f1;padding:18px;min-width:0;position:sticky;top:0;align-self:start}
+#pipeRows,#pipeSql {overflow:auto;max-height:230px;background:white}
+#pipePanel hr {margin:20px 0;border:0;border-top:1px solid #d7dfd8}
+#pipeStatus.error {color:#923415}
+.pipelineFiles {padding:12px;background:#eff6f1;border-radius:10px;margin:10px 0}
+.pipelineFiles select {width:auto;margin:0}
+@media(max-width:760px){.pipeGrid{grid-template-columns:minmax(0,1fr)}#pipePanel{position:static}}
 `);
