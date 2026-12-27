@@ -1,3 +1,7 @@
+import base64
+import hashlib
+import io
+import zipfile
 import json
 import os
 from pathlib import Path
@@ -13,6 +17,7 @@ import projects
 
 def local(payload, *, engine, network):
     assert not network
+    engine = payload.pop("packageRoot", engine)
     script = "import project_worker,json,sys; print(json.dumps(project_worker.live(json.load(sys.stdin))))"
     result = subprocess.run([sys.executable, "-B", "-c", script], cwd=engine, timeout=45,
                             env=dict(os.environ, PYTHONPATH=str(Path(__file__).resolve().parent)),
@@ -103,6 +108,69 @@ actions:
         engines.REGISTRY.unlink()
         with self.assertRaises(projects.Refused):
             self.query(sql)
+
+    def test_identity(self):
+        self.entry["grants"]["alice"].update(match=True)
+        self.save()
+        (self.folder/"ontology.yaml").write_text("""
+objects:
+  LeftSource: {source: left.csv, key: id, properties: {id: {}, name: {}}}
+  RightSource: {source: right.csv, key: id, properties: {id: {}, name: {}}}
+reconciliation:
+  Customer:
+    sources: [LeftSource, RightSource]
+    match: [{fields: [name], normalize: [trim]}]
+    fields: [name]
+    reviewers: [analyst]
+purposes:
+  analyst: {reads: [LeftSource.*, RightSource.*, Customer.*]}
+actions: {}
+""")
+        (self.folder/"left.csv").write_text("id,name\nC1,Jane\n")
+        (self.folder/"right.csv").write_text("id,name\nB1,Jane\n")
+        scan = json.loads(self.call("scanMatches",view="Customer")["review"])
+        args = dict(view="Customer",decision=dict(revision=scan["revision"],reason="Checked",
+                    action=dict(kind="confirm",anchor="C1",members={"RightSource":"B1"})))
+        token = self.call("previewMatch",**args)["token"]
+        self.call("cancelMatch",token=token,**args)
+        with self.assertRaises(projects.Refused):
+            self.call("confirmMatch",token=token,**args)
+        token = self.call("previewMatch",**args)["token"]
+        result = self.call("confirmMatch",token=token,**args)
+        self.assertTrue(json.loads(result["review"])["recorded"])
+        with self.assertRaises(projects.Refused):
+            self.call("previewMatch",**args)
+
+    def test_package(self):
+        self.enterContext(patch.object(engines,"PACKAGES",projects.ROOT/"packages"))
+        def pin(extra):
+            raw = io.BytesIO()
+            with zipfile.ZipFile(raw,"w") as z:
+                for name in ("ontology.yaml","products.csv","orders.json"):
+                    z.write(self.folder/name,name)
+                z.writestr(extra,"SELECT * FROM Orders")
+            self.entry["package_sha256"] = hashlib.sha256(raw.getvalue()).hexdigest()
+            self.save()
+            return base64.b64encode(raw.getvalue()).decode()
+        archive = pin("queries/orders.sql")
+        self.assertFalse(self.call("list")["projects"][0]["installed"])
+        with self.assertRaises(projects.Refused):
+            self.call("installPackage",archive=archive)
+        self.entry["grants"]["alice"].update(install=True,operate=True)
+        self.save()
+        with self.assertRaises(projects.Refused):
+            self.call("installPackage",archive="YQ==")
+        self.call("installPackage",archive=archive)
+        self.assertTrue(self.call("list")["projects"][0]["installed"])
+        model = self.folder/"ontology.yaml"
+        model.rename(self.folder/"old.yaml")
+        self.assertIn("report",self.call("refresh"))
+        (self.folder/"old.yaml").rename(model)
+        for bad in ("../escape",".onto/store","output/file","/absolute"):
+            with self.assertRaises(projects.Refused):
+                self.call("installPackage",archive=pin(bad))
+        with self.assertRaises(projects.Refused):
+            self.call("plan")
 
     def test_controls(self):
         for op in engines.CONTROLS:

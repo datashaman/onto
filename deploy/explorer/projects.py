@@ -44,7 +44,9 @@ def worker(payload, *, connector=False, engine=None, network=False, inputs=None,
             if output.is_symlink() or not output.is_dir():
                 raise Refused("Missing engine output directory.")
             cmd[4:4] = ["--mount", f"type=bind,src={output},dst=/engine/output"]
-        cmd[4:4] = ["--mount", f"type=bind,src={root},dst=/engine,readonly",
+        # Package versions share this slot's existing edit store and published output.
+        source = payload.pop("packageRoot", root)
+        cmd[4:4] = ["--mount", f"type=bind,src={source},dst=/engine,readonly",
                     "--mount", f"type=bind,src={state},dst=/engine/.onto"]
     if connector:
         cmd[4:4] = ["--entrypoint", "timeout"]

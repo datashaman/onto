@@ -59,7 +59,7 @@ def live(req):
                     review.pop("decision")
                     if review["after"] and not review["before"]:
                         review["after"].pop("id", None)
-                return dict(review=review)
+                return dict(review=json.dumps(review))
             return dict(report=result.stdout[:32000], truncated=len(result.stdout)>32000)
     if "maintenance" in req:
         commands = {"doctor":["doctor","--connect"], "audit":["audit"],

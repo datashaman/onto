@@ -83,6 +83,15 @@ function projectMessage(message,error=false) {
 function projectError(error) {
   projectMessage(error.message,true);
 }
+function fileData(file) {
+  return new Promise((resolve,reject)=>{
+    const reader=new FileReader();
+    reader.onload=()=>resolve(reader.result.split(',')[1]);
+    reader.onerror=()=>reject(Error('Unable to read '+file.name));
+    reader.readAsDataURL(file);
+  });
+}
+
 function nativeControls(panel,project,output) {
   const {id}=project;
   const bar=add(panel,'div','');
@@ -93,8 +102,7 @@ function nativeControls(panel,project,output) {
     try {
       const reply=await projectRequest({operation,id,...fields});
       if (reply.data) downloadProjectFile(reply);
-      output.textContent=reply.review ? JSON.stringify(reply.review,null,2)
-        : (reply.report||'Complete')+(reply.truncated?'\nReport truncated.':'');
+      output.textContent=(reply.report||'Complete')+(reply.truncated?'\nReport truncated.':'');
       return reply;
     } catch(error) {output.textContent=error.message; throw error}
     finally {bar.inert=false}
@@ -121,53 +129,19 @@ function nativeControls(panel,project,output) {
       'Replace the quality baseline with this reviewed observation?');
   }
   if (project.inspect) task('Export tenant inspection','tenantReport',{},'Download sensitive tenant activity to this device?');
-  if (!project.match) return;
-  const actions=add(panel,'div','');
-  pipeButton(bar,'Review matches',async()=>{
-    const view=prompt('Reconciliation view')?.trim();
-    if (!view) return;
-    actions.replaceChildren();
-    const {review}=await run('scanMatches',{view});
-    for (const row of review.anchors) {
-      const group=add(actions,'details','');
-      add(group,'summary',row.source+' · '+row.anchor+' · '+row.state);
-      add(group,'pre',JSON.stringify(row,null,2));
-      const choices=new Map();
-      for (const candidate of row.candidates) {
-        if (!choices.has(candidate.source)) {
-          const select=add(add(group,'label',candidate.source),'select','');
-          select.add(new Option('Skip',''));
-          choices.set(candidate.source,select);
-        }
-        choices.get(candidate.source).add(new Option(candidate.key,candidate.key));
-        pipeButton(group,'Reject '+candidate.source+' '+candidate.key,()=>preview({kind:'reject',source:candidate.source,key:candidate.key}));
-      }
-      pipeButton(group,'Preview match',()=>preview({kind:'confirm',members:Object.fromEntries(
-        [...choices].filter(([,s])=>s.value).map(([source,s])=>[source,s.value]))}));
-      for (const kind of ['detach','choose','reverse']) pipeButton(group,'Preview '+kind,async()=>{
-        const action={kind};
-        if (kind==='reverse') action.key=prompt('Latest decision ID');
-        else action.source=prompt('Source');
-        if (kind==='choose') action.field=prompt('Field');
-        if (Object.values(action).every(Boolean)) await preview(action);
-      });
-      async function preview(action) {
-        const reason=prompt('Reason for this decision')?.trim();
-        if (!reason) return;
-        const decision={revision:review.revision,action:{...action,anchor:row.anchor},reason};
-        const reply=await run('previewMatch',{view,decision});
-        actions.replaceChildren();
-        output.textContent='';
-        add(actions,'pre',JSON.stringify(reply.review,null,2));
-        const label=reply.review.competing?'Accept competing matches and confirm':'Confirm decision';
-        pipeButton(actions,label,async()=>{
-          actions.replaceChildren();
-          await run('confirmMatch',{view,decision,token:reply.token,acknowledge:true});
-        });
-        pipeButton(actions,'Cancel',async()=>{actions.replaceChildren();output.textContent='Cancelled.'});
-      }
-    }
-  });
+}
+
+// Keep the reviewed inputs in this view only. The server binds the token to their digest.
+function managedReview(id,view) {
+  let decision, token;
+  return async (operation,args)=>{
+    if (operation==='preview') decision=args;
+    const reply=await projectRequest({id,view,operation:operation==='scan'?'scanMatches':operation+'Match',
+      decision,token,acknowledge:args.acknowledge});
+    token=reply.token;
+    if (operation==='cancel') return;
+    return JSON.parse(reply.review,(_,v,ctx)=>typeof v==='number' && !Number.isSafeInteger(v) ? ctx?.source ?? v : v);
+  };
 }
 
 async function loadProjects(summary) {
@@ -213,6 +187,23 @@ async function loadProjects(summary) {
       } catch(error) {projectError(error)}
       finally {el('projects').inert=false}
     };
+    if (engine && project.installed===false) {
+      add(row,'strong',name+' · awaiting approved native ZIP');
+      if (project.install) {
+        const input=add(add(row,'label','Native project ZIP'),'input','');
+        input.type='file';
+        input.accept='.zip';
+        pipeButton(row,'Install native project',async()=>{
+          const file=input.files[0];
+          if (!file || file.size>8388608) throw Error('Choose an approved ZIP up to 8 MiB.');
+          if (!confirm('Install this version for all users of '+name+'? Existing schedules may resume.')) return;
+          await projectRequest({operation:'installPackage',id,archive:await fileData(file)});
+          await loadProjects('Installed '+name+'. Check the plan before building.');
+        });
+      }
+      el('projectList').append(row);
+      continue;
+    }
     row.append(open);
     const panel=add(row,'details','');
     add(panel,'summary','Activity and diagnostics');
@@ -370,12 +361,7 @@ el('upload').onsubmit=async event=>{
     for (const file of selected) {
       const name=file.name.replace(/\.[^.]+$/,ext=>ext.toLowerCase());
       if (Object.hasOwn(files,name)) throw Error('Choose distinct file names.');
-      files[name]=await new Promise((resolve,reject)=>{
-        const reader=new FileReader();
-        reader.onload=()=>resolve(reader.result.split(',')[1]);
-        reader.onerror=()=>reject(Error('Unable to read '+name));
-        reader.readAsDataURL(file);
-      });
+      files[name]=await fileData(file);
     }
     const keys=el('keys').value.trim().split(/\s+/).filter(Boolean);
     const data=connection.startsWith('sql:')?{transform:{input:connection.slice(4),sql:el('transformSql').value.trim(),
