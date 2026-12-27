@@ -6,6 +6,7 @@ import workspaces
 import sources
 import engines
 import connected
+import pipelines
 import json
 from pathlib import Path
 import re
@@ -58,7 +59,7 @@ def worker(payload, *, connector=False, engine=None, network=False, inputs=None,
             payload = dict(payload, relay=True)
         result = subprocess.run(cmd, input=json.dumps(payload).encode(), stdout=out,
                                 stderr=subprocess.DEVNULL, timeout=60)
-        if result.returncode or out.tell() > (MAX_PACKET if connector or "sql" in payload else 2 * 1024 * 1024):
+        if result.returncode or out.tell() > (MAX_PACKET if connector or "sql" in payload or "artifact" in payload else 2 * 1024 * 1024):
             raise Refused("Could not process this request. Check file formats or request fewer rows.")
         out.seek(0)
         reply = json.load(out)
@@ -87,18 +88,17 @@ def upload(req):
     return files, keys
 
 
-def transform(db, recipe):
+def transform(db, recipe, issuer, owner):
     source, sql, name, key = recipe
     if not all(re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,63}", field) for field in (name, key)):
         raise Refused("Choose a simple object name and key column.")
     if not isinstance(sql, str) or not 1 <= len(sql) <= 16384 or sql.lstrip().startswith("-"):
         raise Refused("Use a read-only query up to 16384 characters.")
-    if db.execute("select 1 from live where project=?", (source,)).fetchone():
-        raise Refused("Choose a snapshot input.")
     row = db.execute("select files,ontology from projects where id=?", (source,)).fetchone()
     if not row:
         raise Refused("Input project unavailable.")
-    result = worker(dict(files=json.loads(row[0]), ontology=row[1], sql=sql, object=name))
+    run = connected.runner(db, source, issuer, owner, worker)
+    result = run(dict(files=json.loads(row[0]), ontology=row[1], sql=sql, object=name))
     sensitive = any(obj["identifiers"] for obj in workspaces.schema(row[1]).values())
     return dict(files=result["files"], keys=[name+"="+key], sensitive=sensitive)
 
@@ -119,7 +119,7 @@ def discover(data, recipe):
 def snapshot(db, key, source=None, failure=None):
     if failure:
         db.execute("update snapshots set warning=? where project=?", ("Refresh failed", key))
-    elif source:
+    elif source and not db.execute("select 1 from live where project=?", (source,)).fetchone():
         db.execute("""insert or replace into snapshots
                       select ?,origin,current_timestamp,
                       case when warning='Refresh failed' then 'Upstream refresh failed' else warning end
@@ -141,6 +141,27 @@ def handle(db, req, issuer, owner, scheduled):
         return engines.handle(db, req, issuer, owner, worker)
     if op in ("edit", "publish", "unpublish"):
         return workspaces.edit(db, issuer, req, worker if op in ("edit","unpublish") else connected.runner(db, req["id"], issuer, owner, worker))
+    if op in ("exportPipeline", "buildPipeline"):
+        recipe = pipelines.export(db, req["id"], req["destination"])
+        if op == "exportPipeline":
+            return recipe
+        source, files = db.execute("""select t.input,p.files from transforms t join projects p
+            on p.id=t.input where t.project=?""", (req["id"],)).fetchone()
+        run = connected.runner(db, source, issuer, owner, worker)
+        return run(dict(files=json.loads(files),ontology=recipe["yaml"],artifact=req["destination"]))
+    if op in ("pipeline", "sample"):
+        row = db.execute("select ontology,files from projects where id=?", (req["id"],)).fetchone()
+        if not row:
+            raise Refused("Input project unavailable.")
+        if op == "pipeline":
+            return dict(objects=workspaces.schema(row[0]))
+        sql = pipelines.build_sql(row[0], req["pipeline"])
+        run = connected.runner(db, req["id"], issuer, owner, worker)
+        reply = run(dict(files=json.loads(row[1]),ontology=row[0],tool="query",
+                         args=dict(sql=sql+" LIMIT 10",format="json",justification=req.get("justification",""))))
+        if reply["result"].get("isError"):
+            raise Refused("Preview failed. Check columns, types and SQL.")
+        return dict(rows=json.loads(reply["result"]["content"][0]["text"]),sql=sql)
     if op == "list":
         catalog = sources.available(issuer, owner)
         live = dict(db.execute("select project,target from live"))
@@ -156,6 +177,9 @@ def handle(db, req, issuer, owner, scheduled):
                 item.update(connection=alias, refreshed=at)
             if source:
                 item.update(transform=dict(input=source, sql=sql, object=obj, key=key), refreshed=built)
+                spec = db.execute("select spec from pipelines where project=?", (k,)).fetchone()
+                if spec:
+                    item["pipeline"] = json.loads(spec[0])
             if k not in live:
                 item.update(workspaces.freshness(db, k))
             if alias or source:
@@ -176,14 +200,20 @@ def handle(db, req, issuer, owner, scheduled):
         if "transform" in req:
             if alias:
                 raise Refused("Choose one input.")
-            recipe = tuple(req["transform"][k] for k in ("input", "sql", "object", "key"))
+            t = req["transform"]
+            if "pipeline" in req:
+                row = db.execute("select ontology from projects where id=?", (t["input"],)).fetchone()
+                if not row or t["object"].lower() in {n.lower() for n in workspaces.schema(row[0])}:
+                    raise Refused("Choose an owned project and a new output object name.")
+                t["sql"] = pipelines.build_sql(row[0], req["pipeline"])
+            recipe = tuple(t[k] for k in ("input", "sql", "object", "key"))
         with db:
             db.execute("begin immediate")
             if db.execute("select count(*) from projects").fetchone()[0] >= 10:
                 raise Refused("Delete a project before adding another. Limit 10.")
             if db.execute("select 1 from projects where name=?", (name,)).fetchone():
                 raise Refused("Choose a different project name.")
-            data = transform(db, recipe) if recipe else sources.fetch(issuer, owner, alias, worker) if alias else req
+            data = transform(db, recipe, issuer, owner) if recipe else sources.fetch(issuer, owner, alias, worker) if alias else req
             files, result = discover(data, recipe)
             key = uuid.uuid4().hex
             db.execute("insert into projects values(?,?,?,?)", (key, name, json.dumps(files), result["ontology"]))
@@ -191,6 +221,8 @@ def handle(db, req, issuer, owner, scheduled):
                 db.execute("insert into connections(project,alias) values(?,?)", (key, alias))
             if recipe:
                 db.execute("insert into transforms(project,input,sql,object,key) values(?,?,?,?,?)", (key,*recipe))
+                if "pipeline" in req:
+                    db.execute("insert into pipelines values(?,?)", (key,json.dumps(req["pipeline"])))
             snapshot(db, key, recipe[0] if recipe else None)
         return dict(id=key, summary=result["summary"])
     key = req["id"]
@@ -210,7 +242,7 @@ def handle(db, req, issuer, owner, scheduled):
             failure = None
             stage = "SQL calculation" if recipe else "Source import"
             try:
-                data = transform(db, recipe) if recipe else sources.fetch(issuer, owner, alias, worker)
+                data = transform(db, recipe, issuer, owner) if recipe else sources.fetch(issuer, owner, alias, worker)
                 stage = "Discovery"
                 files, result = discover(data, recipe)
                 stage = "Schema change"
@@ -245,6 +277,7 @@ def handle(db, req, issuer, owner, scheduled):
             db.execute("delete from snapshots where project=?", (key,))
             db.execute("delete from refresh_history where project=?", (key,))
             db.execute("delete from schedules where project=?", (key,))
+            db.execute("delete from pipelines where project=?", (key,))
             db.execute("delete from transforms where project=?", (key,))
             db.execute("delete from live where project=?", (key,))
             db.execute("delete from connections where project=?", (key,))
@@ -275,6 +308,7 @@ def projects(issuer, subject, req, *, scheduled=False):
                       object text,key text,refreshed text default current_timestamp)""")
         db.execute("create table if not exists schedules(project text primary key,hours integer,due text,status text)")
         db.execute("create table if not exists live(project text primary key,target text,token blob)")
+        db.execute("create table if not exists pipelines(project text primary key,spec text)")
         workspaces.setup(db)
         if not db.execute("select 1 from sqlite_master where name='snapshots'").fetchone():
             with db:

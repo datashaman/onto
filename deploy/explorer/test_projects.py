@@ -294,3 +294,44 @@ class Projects(unittest.TestCase):
             self.assertNotIn("private",Path("ontology.yaml").read_text())
         finally:
             os.chdir(current)
+
+class Pipelines(unittest.TestCase):
+    def test_pipeline(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.object(projects, "ROOT", root))
+        if not os.getenv("TEST_PROJECT_DOCKER"):
+            self.enterContext(patch.object(projects, "worker", local_worker))
+        def call(op, who="alice", **kw):
+            return projects.projects("issuer", who, dict(operation=op, **kw))
+        files = {"Orders.csv":b"id,product,qty\n1,1,2\n2,2,1\n3,1,4\n","Products.csv":b"id,region\n1,East\n2,West\n"}
+        key = call("create", name="Store",files={n:base64.b64encode(raw).decode() for n,raw in files.items()},keys=["Orders=id","Products=id"])["id"]
+        spec = dict(source="Orders",steps=[
+            dict(kind="filter",field="qty",op=">",numeric=True,value="1"),
+            dict(kind="join",join="LEFT",table="Products",left="product",right="id",field="region",alias="area"),
+            dict(kind="aggregate",group="area",fn="SUM",field="qty",alias="units"),
+            dict(kind="sql",sql="SELECT area, CAST(units AS BIGINT) AS total FROM stage3")])
+        with self.assertRaises(projects.Refused):
+            call("sample","bob",id=key,pipeline=spec)
+        with self.assertRaises(projects.Refused):
+            call("sample",id=key,pipeline=dict(source="Orders",steps=[dict(kind="sql",sql="DELETE FROM Orders")]))
+        result = call("sample",id=key,pipeline=spec)
+        self.assertEqual(str(result["rows"][0]["total"]), "6")
+        out = call("create",name="Output",transform=dict(input=key,object="Totals",key="area"),pipeline=spec)["id"]
+        self.assertEqual(next(p for p in call("list")["projects"] if p["id"]==out)["pipeline"],spec)
+        call("refresh",id=out)
+        with self.assertRaises(projects.Refused):
+            call("exportPipeline","bob",id=out,destination="sqlite")
+        (root/"data").mkdir()
+        (root/"output").mkdir()
+        for name,raw in files.items():
+            (root/"data"/name).write_bytes(raw)
+        for destination,filename in [("parquet","Totals.parquet"),("sqlite","results.db")]:
+            policy=call("exportPipeline",id=out,destination=destination)["yaml"]
+            artifact=call("buildPipeline",id=out,destination=destination)
+            self.assertEqual(artifact["name"],filename)
+            self.assertTrue(base64.b64decode(artifact["data"]).startswith(b"PAR1" if destination=="parquet" else b"SQLite"))
+            if not os.getenv("TEST_PROJECT_DOCKER"):
+                (root/"ontology.yaml").write_text(policy)
+                subprocess.run(["onto","build","--all","--verify"],cwd=root,check=True,stdout=subprocess.DEVNULL)
+                self.assertTrue((root/"output"/filename).is_file())
+        call("delete",id=out)

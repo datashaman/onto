@@ -78,6 +78,14 @@ def run(req):
         return dict(verified=True)
     if "ontology" in req:
         config.write_text(req["ontology"])
+        if "artifact" in req:
+            folder = Path("output")
+            folder.mkdir()
+            result = subprocess.run(["onto","build","--all","--verify"],stdout=subprocess.DEVNULL)
+            files = list(folder.glob("*.parquet" if req["artifact"] == "parquet" else "*.db"))
+            if result.returncode or len(files) != 1 or files[0].stat().st_size > 8*1024*1024:
+                return dict(error="Build failed. Check unique keys, output fields and the 8 MiB file limit.")
+            return dict(name=files[0].name, data=base64.b64encode(files[0].read_bytes()).decode())
         if "sql" in req:
             from source_worker import materialize
             try:

@@ -27,8 +27,9 @@ class Connections(unittest.TestCase):
         self.file.write_text("id,amount,region\n1,45,east\n2,60,west\n")
         self.file.chmod(0o644)
         if not os.getenv("TEST_PROJECT_DOCKER"):
-            def run(payload, inputs):
-                payload["liveSource"] = [str(inputs)]
+            def run(payload, inputs=None):
+                if inputs:
+                    payload["liveSource"] = [str(inputs)]
                 return local_worker(payload)
             self.enterContext(patch.object(projects, "worker", run))
 
@@ -59,10 +60,18 @@ class Connections(unittest.TestCase):
         result = str(self.call("read","bob", id=view["id"], **query))
         self.assertIn("555", result)
         self.assertNotIn("666", result)
+        out = self.call("create",name="Copy",transform=dict(input=key,object="Sales",key="id"),
+                        pipeline=dict(source="Orders",steps=[]))["id"]
+        self.file.write_text("id,amount,region\n1,777,east\n2,666,west\n")
+        self.call("refresh",id=out)
+        self.assertIn("777",str(self.call("read",id=out,tool="get",args=dict(object="Sales",key="1"))))
         self.entry["subjects"] = []
         self.save()
         with self.assertRaises(projects.Refused):
             self.call("read","bob",id=view["id"], **query)
+        with self.assertRaises(projects.Refused):
+            self.call("refresh",id=out)
+        self.call("delete",id=out)
         self.call("delete",id=key)
         self.assertFalse(self.call("list","bob")["projects"])
 
