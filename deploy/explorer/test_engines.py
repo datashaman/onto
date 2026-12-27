@@ -114,6 +114,13 @@ actions:
         with self.assertRaises(projects.Refused):
             self.call("correct", tool="act_Adjust", args=dict(key="1", reason="test", amount=-2))
         self.call("correct", **args)
+        with self.assertRaises(projects.Refused):
+            self.call("history",object="Orders",key="1")
+        self.entry["grants"]["alice"]["history"] = True
+        self.save()
+        with self.assertRaises(projects.Refused):
+            self.call("history",object="Orders",key="--help")
+        self.assertIn("25",self.call("history",object="Orders",key="1")["report"])
         self.assertEqual(self.query("SELECT amount FROM Report"), [dict(amount=25)])
         (self.folder / "onto.tests.yaml").write_text("cases: [{purpose: analyst, read: Orders.private, expect: denied}]")
         self.assertIn("Report", self.call("plan")["report"])
