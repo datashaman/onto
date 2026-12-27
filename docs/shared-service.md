@@ -562,6 +562,50 @@ project and delete the previous one when ready. The browser supports
 read-only exploration. File projects have no correction actions. Operators can grant
 [read-only MCP access](#connect-an-agent-to-a-hosted-project). You can also [import from a connection](#import-from-a-connection).
 
+### Import a private native ZIP
+
+Anyone with private projects enabled can import a native ZIP. **No operator
+approval or checksum registration is required.** Use this path for your own
+ontology, purposes, links, policy tests and multi-source SQL.
+
+1. Put `ontology.yaml` at the ZIP root. Include local files, SQL and tests
+   using relative paths. Leave out credentials, hidden files, state,
+   `connections/` and `output/`. Allow up to 256 entries, 8 MiB compressed
+   and 32 MiB expanded. Use simple file names starting with a letter,
+   digit or underscore.
+2. Choose **New project → Native project ZIP**, name the project and enter
+   a purpose declared in the model. This purpose governs exploration.
+   The owner can download the whole archive and run project-wide builds.
+3. Optionally select up to four authorized sources. Copy the displayed paths
+   into the model before zipping, for example
+   `source: connections/sales/Orders.json`. Registered live datasets use
+   `connections/live/Orders.json`. Choose distinct paths. Live datasets
+   with identifier fields are excluded. Each input must fit the connector's
+   8 MiB limit and the combined base64 payload must fit 12 MiB.
+4. Choose **Import native project**. Open **Private native** to explore,
+   or use **Activity and diagnostics** to compare purposes or suggest links.
+   **Plan** and **Test** check your project before you run **Build**.
+5. Write materializations under `output/`, for example
+   `materialize: {target: output/report.parquet}`. **Download last build**
+   returns up to 256 files totaling 32 MiB. Manual, hourly and daily builds
+   replace the saved output only on success. **Download project** returns
+   the original ZIP without fetched inputs or build results.
+
+Each run fetches selected data through separate authorized connectors.
+All model SQL can access those inputs. The ZIP runs in a disposable worker
+without network, host mounts or connector credentials. Access is checked
+again on each run. Revocation stops new fetches but does not erase previously
+saved output. Delete the project to remove the saved archive and results.
+
+For external publication, download and review the last build first. With
+an assigned [writer](#publish-a-saved-result), choose **Publish saved result**,
+enter the unique key and confirm the destination. The build must contain
+exactly one Parquet file up to 8 MiB. A separate writer receives that file
+and a generated model. It never runs the uploaded SQL. A changed build or
+destination requires fresh review. Scheduled private builds do not publish
+externally. Use a [managed project](#live-engine-projects) for direct network
+access, scheduled external writes, persistent corrections or privileged actions.
+
 ### Move a file project between Explorer and the CLI
 
 The picker labels private snapshots, live connections, managed engines and shared workspaces. Only the owner of an uploaded file project can select **Download project**. The ZIP contains `ontology.yaml` and the data files in `data/`, including fields omitted from published views. JSON arrays become one object per line. Protect the download as you would the original files.
@@ -570,7 +614,7 @@ The picker labels private snapshots, live connections, managed engines and share
 2. To bring the project back, choose **New project** and select the extracted data files together. Select `ontology.yaml` separately under **Optional native model**. Choose **Import files**. A new private copy appears. Existing projects and workspace assignments stay unchanged.
 3. Check a known record before sharing. Publish new views and assign members separately.
 
-Explorer verifies the model against fresh discovery. Use matching object names, keys, fields and relative paths such as `./data/Orders.csv`. The model can add identifier tags and links using `to` and `via`. Keep the single `local` purpose with `reads: ["*"]` and empty actions. The importer rejects other access rules, including an unconfigured empty read list, instead of widening access. The YAML limit is 128 KiB. Use a [managed engine project](#live-engine-projects) for other policies, actions, external sources and SQL definitions.
+Explorer verifies the model against fresh discovery. Use matching object names, keys, fields and relative paths such as `./data/Orders.csv`. The model can add identifier tags and links using `to` and `via`. Keep the single `local` purpose with `reads: ["*"]` and empty actions. The importer rejects other access rules, including an unconfigured empty read list, instead of widening access. The YAML limit is 128 KiB. Use a [private native ZIP](#import-a-private-native-zip) for other policies, links and SQL definitions, or a [managed engine project](#live-engine-projects) for actions and direct external access.
 
 Archives exclude credentials, edit history, schedules and memberships. For computed projects use [build files and export definitions](#build-files-and-export-definitions).
 
@@ -976,8 +1020,7 @@ entire project's edit log. **Edit history** can disclose values and reasons
 outside the current read purpose. **Source conflicts** uses the assigned
 purpose. On unified records use **Identity history** to inspect prior decisions
 and the field source controls to trace contributing records. Reports stop at
-32,000 characters. Use the native CLI for complete reports and local Explorer
-for [identity decisions](usage.md#reconcile-records-across-sources).
+32,000 characters. Use the native CLI for complete text reports.
 
 Grant `operate` only to trusted operators. Builds process the full project
 across all configured targets independently of the operator's read purpose.
@@ -994,6 +1037,27 @@ across all configured targets independently of the operator's read purpose.
 Each request has one CPU, 768 MiB of memory, 96 MiB of temporary storage,
 40 seconds and a 2 MiB response cap. Live reads also use bounded MCP limits.
 Filter large queries and run longer builds outside Explorer.
+
+### Review native projects in Explorer
+
+Set each permission below to `true` on the individual managed grant. Open
+**Activity and diagnostics** beside the project unless indicated otherwise.
+
+| Grant | Workflow |
+|---|---|
+| `compare` | **Compare purposes** takes two declared purpose names. It can disclose access rules across the project. |
+| `discover` | **Suggest links** scans the assigned purpose. Verify suggestions before changing the model. |
+| `monitor` | **Refresh quality** shows current measurements and eligible observation IDs. **Check schema drift** compares live sources with a named schema. |
+| `baseline` | **Save schema** creates a new name under `.onto`. **Approve baseline** requires an object and a current observation ID. These operations affect the whole project. |
+| `match` | Open a unified view and choose **Reconcile records**. The assigned purpose must also be a reviewer. [Preview the evidence](usage.md#reconcile-records-across-sources), acknowledge competing matches and confirm within two minutes. A new preview replaces the previous one for that account and project. |
+| `inspect` | **Export tenant inspection** downloads the [sensitive HTML report](#inspect-a-shared-project) for a fixed assignment. |
+
+For inspection, use a dedicated managed entry containing a copy of the
+shared ontology. Set `dataset` and `inspect_env` on that entry, including
+a read-only `DATABASE_URL` for the shared store in `inspect_env`. Set
+`tenant` alongside `inspect` on the individual grant. Configure restricted
+network access to the store. The browser cannot choose the scope or credentials.
+The report must fit the 2 MiB response limit after encoding.
 
 ### Register a connection
 
@@ -1186,14 +1250,14 @@ and backups. Enabling uploads allows every signed-in Explorer account with
 a valid Onto token to store files. Keep account creation restricted.
 
 Run these commands as root from the matching source release on the Linux
-Compose host. The worker image uses the locally built `onto:1.46.0` engine.
+Compose host. The worker image uses the locally built `onto:1.47.0` engine.
 Rebuild the worker when upgrading the engine.
 
 ```sh
 install -d -m700 /opt/onto/projects
 install -m644 deploy/explorer/{admin,users,projects,workspaces,sources,refresh,engines,connected,public_db,relay,pipelines,operations}.py /opt/onto/admin/
 install -m644 deploy/explorer/onto-projects* /etc/systemd/system/
-docker build -f deploy/explorer/Project.Dockerfile -t onto-project:1.46.0 deploy/explorer
+docker build -f deploy/explorer/Project.Dockerfile -t onto-project:1.47.0 deploy/explorer
 systemctl daemon-reload
 systemctl enable --now onto-projects.socket onto-projects-refresh.timer
 ```

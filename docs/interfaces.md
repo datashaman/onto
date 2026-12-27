@@ -2,31 +2,31 @@
 
 ## Capability matrix
 
-Compare the native CLI with hosted Explorer in Onto 1.46.0. **Yes** assumes access to the data. **Limited** means the browser supports only part of the task. **Grant** requires an operator to configure access. **No** means hosted Explorer has no control for that task.
+Compare the native CLI with hosted Explorer in Onto 1.47.0. **Yes** assumes access to the data. **Grant** requires an operator to configure access.
 
 | Capability | Native CLI | Hosted Explorer |
 |---|---|---|
 | Browse records and follow links | Yes | Yes |
-| Import a native project | Yes | **Limited** to matching file projects with local full reads and no actions |
-| Compare access between two purposes | Yes | **No** |
-| Discover candidate relationships | Yes | **No** |
-| Build and publish SQL results | Yes | **Limited** to one owned project in the visual editor. External writes require approved destinations. |
+| Import a native project | Yes | Yes · [Import a private native ZIP](shared-service.md#import-a-private-native-zip) |
+| Compare access between two purposes | Yes | Yes on private ZIPs · Compare purposes |
+| Discover candidate relationships | Yes | Yes on private ZIPs · Suggest links |
+| Build and publish SQL results | Yes | Yes for private builds · External publication requires an assigned writer |
 | Check required, unique and nonnegative fields | Yes | Yes, on project workspaces |
-| Approve an anomaly baseline | Yes | **No** |
-| Compare schemas against a saved baseline | Yes | **No** |
-| Decide identity matches | Yes | **No**. Managed projects can show identity history. |
+| Approve an anomaly baseline | Yes | **Grant** · Refresh quality, then Approve baseline |
+| Compare schemas against a saved baseline | Yes | **Grant** · Save schema and Check schema drift |
+| Decide identity matches | Yes | **Grant** · Reconcile records on a unified view |
 | Correct managed records | Yes | **Grant** for corrections |
 | Audit identifiers or rebuild current edits | Yes | **Grant** for each operation on a managed project |
-| Export a shared tenant inspection | Yes | **No** |
+| Export a shared tenant inspection | Yes | **Grant** · Export tenant inspection for a fixed tenant |
 
 ## Remaining parity gaps
 
-- **Project portability.** A ZIP cannot bring arbitrary policies, external sources, actions or SQL definitions into the hosted editor. Ask an operator to [install the native project](shared-service.md#live-engine-projects) to run those definitions.
-- **Access review.** The workspace draft shows how access changes on publication. To [compare two purposes](usage.md#compare-purposes), run `onto compare` locally.
-- **Relationships.** The graph shows declared links. Run `onto discover --links` locally to suggest new ones. To decide identity matches, use [interactive review](reference.md#onto-reconcile) or open local Explorer with `onto serve --local`.
-- **Publishing.** Hosted publication uses a saved snapshot up to 8 MiB. The 32 MiB limit applies to downloads. For larger writes or scheduled publication, use a [managed build](shared-service.md#publish-a-saved-result).
-- **Monitoring.** Workspace rules cannot approve an anomaly baseline or compare source schemas. Use [`onto status --promote`](usage.md#check-data-quality) and [`onto drift`](usage.md#check-for-schema-drift) respectively.
-- **Tenant inspection.** Personal activity covers the last 100 operations per project. For a tenant export, run [`onto inspect`](reference.md#onto-inspect) with the appropriate access.
+All tasks above have a hosted path. The project type determines what you can do.
+
+- **Private snapshots** use the [restricted file importer](shared-service.md#move-a-file-project-between-explorer-and-the-cli). The visual editor starts with one project. Its saved results are limited to 8 MiB and downloads to 32 MiB.
+- **Private native projects** support [self-service ZIP imports](shared-service.md#import-a-private-native-zip), local policies, links and SQL. Edit YAML outside Explorer. Scheduled builds save private files. You can manually publish a reviewed Parquet result to an authorized destination.
+- **Managed projects** support direct access to external sources and scheduled external writes. Operators configure the credentials and grants.
+- **Operator reports** use [separate grants](shared-service.md#review-native-projects-in-explorer). Text reports stop at 32,000 characters. Use the CLI for longer reports, interactive schema rename review and jobs exceeding the hosted limits.
 
 ## Choose an interface
 
@@ -35,13 +35,13 @@ Start with the task and the data you can access. The [CLI](reference.md) runs ag
 | Task | Native CLI | Hosted Explorer |
 |---|---|---|
 | Start a project | `demo`, `init`, `auth`, `author` | [Import or export a file project](shared-service.md#move-a-file-project-between-explorer-and-the-cli) or [connect a database, S3 or Google Sheets](shared-service.md#connect-data-in-explorer). Use local Author for the full YAML draft. |
-| Check configuration and permissions | `doctor`, `test`, `explain`, `policies`, `compare`, `diff` | [Review workspace access and validate drafts](shared-service.md#publish-a-project-workspace). Operators can test installed builds. Review Cedar and compare purpose changes locally before deployment. |
-| Explore records | `get`, `query`, `metrics`, `discover` | Browse, query and follow links. Define [workspace metrics](shared-service.md#define-a-metric-for-workspace-members) on private projects. Run relationship discovery locally. |
+| Check configuration and permissions | `doctor`, `test`, `explain`, `policies`, `compare`, `diff` | [Review workspace access and validate drafts](shared-service.md#publish-a-project-workspace). Operators can test installed builds. Use Compare purposes to review access. Review Cedar locally. |
+| Explore records | `get`, `query`, `metrics`, `discover` | Browse, query and follow links. Define [workspace metrics](shared-service.md#define-a-metric-for-workspace-members) on private projects. Select Suggest links on a private native or managed project. |
 | Transform and publish | `build`, `refresh` | [Visual pipelines](shared-service.md#build-a-visual-pipeline) start from one owned project. Downloads support Parquet and SQLite up to 32 MiB. [Publish a saved result](shared-service.md#publish-a-saved-result) to approved S3, PostgreSQL or MySQL destinations. Use a managed build for larger external results. |
-| Monitor sources | `status`, `drift`, `runs` | [Workspace rules](shared-service.md#check-workspace-data-quality) check required, unique and nonnegative fields. [Pipeline operations](shared-service.md#pipeline-operations) show freshness, dependencies and recent runs. Use the CLI to approve a quality baseline or check schema drift. |
-| Correct data | `act`, `approvals`, `conflicts`, `reconcile` | Managed projects require a correction grant. [Shared corrections, approval decisions and refund reconciliation](shared-service.md#review-shared-changes-in-explorer) require operator setup. Use local Explorer to decide identity matches. |
+| Monitor sources | `status`, `drift`, `runs` | [Workspace rules](shared-service.md#check-workspace-data-quality) check required, unique and nonnegative fields. [Pipeline operations](shared-service.md#pipeline-operations) show freshness, dependencies and recent runs. Use Activity and diagnostics for quality baselines and schema drift. |
+| Correct data | `act`, `approvals`, `conflicts`, `reconcile` | Managed projects require a correction grant. [Shared corrections, approval decisions and refund reconciliation](shared-service.md#review-shared-changes-in-explorer) require operator setup. Use Reconcile records for identity decisions. |
 | Investigate changes | `history`, `snapshot`, `changes`, `events`, `audit` | Managed projects can grant edit history, identity history and source conflict reports. Use [Activity and diagnostics](shared-service.md#inspect-activity-and-recover-managed-edits) for recent operations and managed identifier audit. |
-| Operate the service | `serve`, `mcp`, `projection`, `inspect` | [Administer access](shared-service.md#administer-hosted-explorer) in the console. Managed operators can check connections and verify or rebuild edits. Use the CLI for shared tenant exports. |
+| Operate the service | `serve`, `mcp`, `projection`, `inspect` | [Administer access](shared-service.md#administer-hosted-explorer) in the console. Managed operators can check connections and verify or rebuild edits. Use Export tenant inspection for an assigned tenant. |
 
 ## Which workspace did I open?
 
