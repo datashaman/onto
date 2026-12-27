@@ -688,7 +688,7 @@ refreshes as described below.
 
 Open **Build or export** beneath the saved pipeline. Choose Parquet or SQLite.
 **Build file** reruns the query against the current input, verifies the build
-and downloads the result (up to 8 MiB). It leaves the hosted snapshot alone.
+and downloads the result (up to 32 MiB). It leaves the hosted snapshot alone.
 
 **Download YAML** exports a native `ontology.yaml` with the entire input
 model, a SQL object and a local target under `output/`. Keep this private.
@@ -698,6 +698,27 @@ host paths such as `/inputs`, or supply `SOURCE_DATABASE_URL` for a connected
 database. Run `onto build --all --verify` in a separate project directory.
 The SQLite target is `output/results.db` and uses the output object name as
 the table. Hosted builds never write to the connected source.
+
+#### Publish a saved result
+
+Under **Build or export**, choose a configured writer and review its exact destination. **Publish saved result** replaces that destination with the stored pipeline snapshot. Check the calculation time and confirm the replacement. A changed result, freshness warning or expired age limit blocks publication. Recalculate and review before retrying. The hosted snapshot limit remains 8 MiB. For larger external outputs or scheduled writes, [run a managed build](#live-engine-projects).
+
+The writer receives only the saved output and runs a generated query with `onto build --all --verify`. It has no access to the original connection or user SQL. On failure inspect the destination before retrying. Publishing is manual and separate from automatic snapshot refreshes.
+
+Operators can add `/opt/onto/private/writers.json` as a root-owned file with mode `0600`. Use a dedicated account restricted to the named output. Anyone granted a writer can replace its contents with any of their saved pipeline results. Never grant a source as its own destination. Keep the file and its backups private.
+
+```json
+{
+  "weekly": {
+    "issuer": "https://login.example.org/realms/onto",
+    "subjects": ["replace-with-user-uuid"],
+    "target": "postgres://warehouse/reporting/weekly",
+    "env": {"WAREHOUSE_BUILD_DATABASE_URL": "postgres://writer:REPLACE@db.example.org/reports?sslmode=verify-full"}
+  }
+}
+```
+
+For MySQL use `mysql://warehouse/reporting/weekly` with the corresponding [writer URL](usage.md#publish-to-a-database). For [S3](usage.md#publish-to-s3), use a fixed location such as `s3://example/reports/weekly.parquet` and supply AWS credentials and region in `env`. The browser receives the destination and a revision fingerprint. Credentials remain on the host and inside the disposable writer.
 
 ### Pipeline operations
 
@@ -784,7 +805,11 @@ Source records and previous server backups are unaffected.
 Live projects created here use the same worker limits as managed live projects.
 They do not accept user-supplied YAML, writes, build credentials or scheduled
 builds. Use a [managed project](#live-engine-projects) for those operations.
-S3 and Google Sheets still use [operator connections](#register-a-connection).
+For live S3 and Google Sheets choose an approved alias in **Connect data**. The host supplies credentials. Select **Test and discover** and preview the configured fields before registering. For a private copy instead, use [snapshot import](#import-from-a-connection).
+
+#### Configure live S3 and Google Sheets
+
+Set up the [connection encryption key](#enable-public-database-connections) first. Add an entry to the private [target registry](#approve-private-destinations) with the same fields as an [S3 or Sheets connection](#register-a-connection), plus the exact `issuer`. Include the key in `fields`. Use `identifiers` for a list of sensitive field names. For Sheets use the exact tab name as the object. For S3 use a credential-free location because exported pipeline definitions include it. Only grant read access to the intended data. A credential or target change requires registering the live project again. Removing a grant stops new reads, leaving previously saved copies intact.
 
 #### Enable public database connections
 
@@ -825,7 +850,7 @@ Place only approved CSV, JSON or Parquet files readable by UID 65534 in
 nested mounts. Every approved owner can discover all its supported files.
 
 Add entries to `/opt/onto/private/targets.json` (root, mode 0600). Replace
-the issuer and immutable Keycloak subject IDs. Do not put passwords here.
+the issuer and immutable Keycloak subject IDs. Keep database passwords out of the registry. Protect cloud credentials and backups as secrets.
 
 ```json
 {
@@ -1023,14 +1048,14 @@ and backups. Enabling uploads allows every signed-in Explorer account with
 a valid Onto token to store files. Keep account creation restricted.
 
 Run these commands as root from the matching source release on the Linux
-Compose host. The worker image uses the locally built `onto:1.42.0` engine.
+Compose host. The worker image uses the locally built `onto:1.43.0` engine.
 Rebuild the worker when upgrading the engine.
 
 ```sh
 install -d -m700 /opt/onto/projects
 install -m644 deploy/explorer/{admin,users,projects,workspaces,sources,refresh,engines,connected,public_db,relay,pipelines,operations}.py /opt/onto/admin/
 install -m644 deploy/explorer/onto-projects* /etc/systemd/system/
-docker build -f deploy/explorer/Project.Dockerfile -t onto-project:1.42.0 deploy/explorer
+docker build -f deploy/explorer/Project.Dockerfile -t onto-project:1.43.0 deploy/explorer
 systemctl daemon-reload
 systemctl enable --now onto-projects.socket onto-projects-refresh.timer
 ```
