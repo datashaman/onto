@@ -19,7 +19,7 @@ Start with the task and the data you can access. The [CLI](reference.md) runs ag
 - **Managed engine project** — An operator installs a native project and grants access by identity. Reading, correcting and operating builds have separate permissions.
 - **Shared MCP workspace** — The browser forwards only the tools below. For other [MCP tools](mcp-tools.md), [connect an authorized client](shared-service.md#sign-in-to-hosted-explorer). The server still checks your purpose.
 
-Browser tools: `describe`, `query`, `get`, `list_runs`, `get_run`.
+Browser tools: `describe`, `query`, `get`, `list_runs`, `get_run`, `approval_status`.
 
 ## From a browser pipeline to a native build
 

@@ -28,7 +28,7 @@ def listing(db, issuer, owner):
     items = []
     for key, (_, grant) in available(issuer, owner).items():
         item = dict(id=key, name=key[7:], engine=True, purpose=grant["purpose"],
-                    correct=grant.get("correct") is True, operate=grant.get("operate") is True)
+                    history=grant.get("history") is True, correct=grant.get("correct") is True, operate=grant.get("operate") is True)
         schedule = db.execute("select hours,due,status from schedules where project=?", (key,)).fetchone()
         if schedule and item["operate"]:
             item.update(hours=schedule[0], due=schedule[1], status=schedule[2])
@@ -52,11 +52,17 @@ def handle(db, req, issuer, owner, worker, trigger):
         if op == "correct":
             if grant.get("correct") is not True or not re.fullmatch(r"act_[A-Za-z0-9_]+", tool):
                 raise Refused("Correction unavailable.")
-        elif tool not in ("describe", "query", "get"):
+        elif tool not in ("describe", "query", "get", "reconcile_provenance"):
             raise Refused("Operation unavailable.")
         if not isinstance(args, dict) or len(json.dumps(args)) > 65536 or "run_id" in args:
             raise Refused("Invalid arguments.")
         payload.update(tool=tool, args=args)
+    elif op in ("history", "conflicts") and grant.get("history") is True:
+        obj, record = req["object"], req["key"]
+        if (not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*",obj) or not isinstance(record,str)
+                or not record.isprintable() or not 1 <= len(record) <= 512 or record.startswith("-")):
+            raise Refused("Choose a record with a simple key.")
+        payload["record"] = [op, obj, record]
     elif grant.get("operate") is True and op in ("plan", "test", "refresh", "schedule"):
         if op == "schedule":
             with db:

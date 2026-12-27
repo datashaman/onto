@@ -10,6 +10,8 @@ services:
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
     environment:
+      ONTO_BROWSER_ACTIONS: ${ONTO_BROWSER_ACTIONS:-}
+      ONTO_BROWSER_REVIEW: ${ONTO_BROWSER_REVIEW:-0}
       ORIGIN: ${ORIGIN:?public HTTPS origin}
       ISSUER: ${ISSUER:?Keycloak realm URL}
       CLIENT_ID: ${CLIENT_ID:-explorer}

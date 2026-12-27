@@ -31,6 +31,13 @@ def rpc(tool, args, purpose="local"):
 def live(req):
     os.environ.update(req["env"])
     os.environ.update(USER=req["user"], ONTO_BOUNDED_MCP="1")
+    if "record" in req:
+        op, obj, key = req["record"]
+        args = [req["purpose"]] if op == "conflicts" else []
+        result = subprocess.run(["onto", op, *args, obj, key], stdout=subprocess.PIPE, text=True)
+        if result.returncode:
+            return dict(error="Record review unavailable. Check permissions and version tracking.")
+        return dict(report=result.stdout[:32000], truncated=len(result.stdout)>32000)
     if "job" in req:
         jobs = {"plan": [["build", "--plan"]], "refresh": [["build", "--all", "--verify"]],
                 "test": [["test", "transforms"]]}
