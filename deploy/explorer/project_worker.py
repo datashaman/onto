@@ -59,7 +59,7 @@ def live(req):
                     review.pop("decision")
                     if review["after"] and not review["before"]:
                         review["after"].pop("id", None)
-                return dict(review=review)
+                return dict(review=json.dumps(review))
             return dict(report=result.stdout[:32000], truncated=len(result.stdout)>32000)
     if "maintenance" in req:
         commands = {"doctor":["doctor","--connect"], "audit":["audit"],
@@ -99,7 +99,55 @@ def live(req):
     return dict(result=result)
 
 
+def native_project(req):
+    import io
+    import re
+    import zipfile
+
+    raw = base64.b64decode(req["native"], validate=True)
+    if len(raw)>8*1024*1024:
+        return dict(error="Use a ZIP up to 8 MiB.")
+    with zipfile.ZipFile(io.BytesIO(raw)) as archive:
+        files = archive.infolist()
+        if len(files)>256 or sum(f.file_size for f in files)>32*1024*1024:
+            return dict(error="Use up to 256 entries and 32 MiB expanded.")
+        for item in files:
+            parts = item.filename.removesuffix("/").split("/")
+            if (parts[0] in ("output","connections") or len(parts)>12 or
+                    not all(re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_. -]{0,127}", part) for part in parts)):
+                return dict(error="Use relative paths without hidden files, connections or output.")
+            if not item.is_dir():
+                path = Path(*parts)
+                path.parent.mkdir(parents=True, exist_ok=True)
+                with path.open("xb") as out:
+                    out.write(archive.read(item))
+    if not Path("ontology.yaml").is_file():
+        return dict(error="Include ontology.yaml at the ZIP root.")
+    for alias, files in req["sources"].items():
+        folder = Path("connections") / alias
+        folder.mkdir(parents=True)
+        for name, content in files.items():
+            if not re.fullmatch(r"[A-Za-z0-9_]+\.json",name):
+                return dict(error="Invalid connection file.")
+            (folder/name).write_bytes(base64.b64decode(content,validate=True))
+    output = Path("output")
+    output.mkdir()
+    result = live(dict(req,env={},user="owner"))
+    if req.get("job") == "refresh" and "error" not in result:
+        paths = [p for p in output.rglob("*") if p.is_file() and not p.is_symlink()]
+        if not paths or len(paths)>256 or sum(p.stat().st_size for p in paths)>32*1024*1024:
+            return dict(error="Write 1–256 files totaling up to 32 MiB under output/.")
+        data = io.BytesIO()
+        with zipfile.ZipFile(data,"w") as archive:
+            for path in paths:
+                archive.write(path)
+        result["output"] = base64.b64encode(data.getvalue()).decode()
+    return result
+
+
 def run(req):
+    if "native" in req:
+        return native_project(req)
     if "sourceEntry" in req:
         from source_worker import prepare
         env = {}

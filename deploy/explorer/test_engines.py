@@ -104,6 +104,38 @@ actions:
         with self.assertRaises(projects.Refused):
             self.query(sql)
 
+    def test_identity(self):
+        self.entry["grants"]["alice"].update(match=True)
+        self.save()
+        (self.folder/"ontology.yaml").write_text("""
+objects:
+  LeftSource: {source: left.csv, key: id, properties: {id: {}, name: {}}}
+  RightSource: {source: right.csv, key: id, properties: {id: {}, name: {}}}
+reconciliation:
+  Customer:
+    sources: [LeftSource, RightSource]
+    match: [{fields: [name], normalize: [trim]}]
+    fields: [name]
+    reviewers: [analyst]
+purposes:
+  analyst: {reads: [LeftSource.*, RightSource.*, Customer.*]}
+actions: {}
+""")
+        (self.folder/"left.csv").write_text("id,name\nC1,Jane\n")
+        (self.folder/"right.csv").write_text("id,name\nB1,Jane\n")
+        scan = json.loads(self.call("scanMatches",view="Customer")["review"])
+        args = dict(view="Customer",decision=dict(revision=scan["revision"],reason="Checked",
+                    action=dict(kind="confirm",anchor="C1",members={"RightSource":"B1"})))
+        token = self.call("previewMatch",**args)["token"]
+        self.call("cancelMatch",token=token,**args)
+        with self.assertRaises(projects.Refused):
+            self.call("confirmMatch",token=token,**args)
+        token = self.call("previewMatch",**args)["token"]
+        result = self.call("confirmMatch",token=token,**args)
+        self.assertTrue(json.loads(result["review"])["recorded"])
+        with self.assertRaises(projects.Refused):
+            self.call("previewMatch",**args)
+
     def test_controls(self):
         for op in engines.CONTROLS:
             with self.assertRaises(projects.Refused):

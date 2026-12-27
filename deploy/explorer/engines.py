@@ -13,12 +13,10 @@ import workspaces
 
 REGISTRY = Path("private/engines.json")
 ROOT = Path("engines")
-
-
 CONTROLS = {
     "compare": "compare", "discover": "discover", "quality": "monitor", "drift": "monitor",
     "saveSchema": "baseline", "promote": "baseline", "tenantReport": "inspect",
-    "scanMatches": "match", "previewMatch": "match", "confirmMatch": "match",
+    "scanMatches": "match", "previewMatch": "match", "confirmMatch": "match", "cancelMatch": "match",
 }
 
 
@@ -46,7 +44,7 @@ def control(db, req, grant, entry, payload):
     elif op.endswith("Match") or op == "scanMatches":
         args = [field(req, "view")]
     payload.update(control=op, params=args)
-    if op not in ("previewMatch", "confirmMatch"):
+    if op not in ("previewMatch", "confirmMatch", "cancelMatch"):
         return
     body = req.get("decision")
     encoded = json.dumps([payload["purpose"], args, body], sort_keys=True).encode()
@@ -56,7 +54,7 @@ def control(db, req, grant, entry, payload):
     payload["decision"] = body
     db.execute("""create table if not exists match_previews(
                   project text primary key, token text, digest text, expires integer)""")
-    if op == "confirmMatch":
+    if op in ("confirmMatch","cancelMatch"):
         with db:
             if not db.execute("""delete from match_previews where project=? and token=?
                               and digest=? and expires>unixepoch()""",
@@ -80,7 +78,7 @@ def available(issuer, owner):
 
 def listing(db, issuer, owner):
     items = []
-    for key, (_, grant) in available(issuer, owner).items():
+    for key, (entry, grant) in available(issuer, owner).items():
         item = dict(id=key, name=key[7:], engine=True, purpose=grant["purpose"],
                     history=grant.get("history") is True, correct=grant.get("correct") is True, operate=grant.get("operate") is True)
         for permission in ("diagnose", "audit", "recover", *CONTROLS.values()):
@@ -105,6 +103,8 @@ def handle(db, req, issuer, owner, worker, trigger):
     payload = dict(engine=True, env=entry.get("env", {}), user=owner, purpose=grant["purpose"])
     if op in CONTROLS:
         digest = control(db, req, grant, entry, payload)
+        if op == "cancelMatch":
+            return {}
     elif op in ("read", "correct"):
         tool, args = req["tool"], req["args"]
         if op == "correct":

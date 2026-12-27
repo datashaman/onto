@@ -52,7 +52,7 @@ function showRuns(id) {
     const li=add(parent,'li'), alerts=runAlerts(p);
     const button=add(li,'button',p.name,alerts.length?'stale':'');
     button.setAttribute('aria-pressed',String(p===current));
-    const kind=p.engine?'Managed build':p.live?'Live input':p.transform?'Transform':p.connection?'Connection':'Upload';
+    const kind=p.native?'Private build':p.engine?'Managed build':p.live?'Live input':p.transform?'Transform':p.connection?'Connection':'Upload';
     add(button,'span',kind+' · '+(alerts[0]||p.history?.[0]?.outcome||p.status||'Available'));
     button.onclick=()=>{
       showRuns(p.id);
@@ -117,7 +117,7 @@ function showRuns(id) {
     add(panel,'h3',current.engine?'Build history':'Refresh history');
     const action=add(panel,'button',current.engine?'Build now':current.transform?'Recalculate now':'Refresh now');
     action.onclick=()=>{
-      if (confirm(current.engine?'Publish all configured targets again? Inspect previous writes before retrying.':
+      if (confirm(current.native?'Replace the private build output?':current.engine?'Publish all configured targets again? Inspect previous writes before retrying.':
           'Replace '+current.name+' for its readers using the current input, even if stale?')) {
         reload({operation:'refresh',id:current.id});
       }

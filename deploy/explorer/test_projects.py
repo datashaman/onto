@@ -33,6 +33,92 @@ class Projects(unittest.TestCase):
         if not os.getenv("TEST_PROJECT_DOCKER"):
             self.enterContext(patch.object(projects, "worker", local_worker))
 
+    def test_native_zip(self):
+        import io
+        import zipfile
+        def call(op, who="alice", **kw):
+            return projects.projects("issuer", who, dict(operation=op, **kw))
+        def package(source="orders.csv", extra="queries/report.sql"):
+            data = io.BytesIO()
+            with zipfile.ZipFile(data,"w") as z:
+                z.writestr("ontology.yaml",f"""
+objects:
+  Orders:
+    source: {source}
+    key: id
+    properties: {{id: {{}}, amount: {{}}}}
+  Report:
+    sql: SELECT id, amount FROM Orders
+    key: id
+    properties: {{id: {{}}, amount: {{}}}}
+    materialize: {{target: output/report.parquet}}
+purposes:
+  analyst: {{reads: [Report.*]}}
+actions: {{}}
+""")
+                z.writestr("orders.csv","id,amount\n1,42\n")
+                z.writestr(extra,"SELECT * FROM Orders")
+            return base64.b64encode(data.getvalue()).decode()
+        def create_zip(archive,**kw):
+            return call("create",name="Sales",native=archive,purpose="analyst",**kw)["id"]
+        for bad in ("../escape",".onto/store","output/file","/absolute","connections/x"):
+            with self.assertRaises(projects.Refused):
+                create_zip(package(extra=bad))
+        key = create_zip(package(),env={"SECRET":"injected"},network=True,engine=True)
+        self.assertTrue(call("list")["projects"][0]["native"])
+        self.assertEqual(call("list","bob")["projects"],[])
+        for op in ("audit","correct","tenantReport","rebuildProjection","publishPipeline"):
+            with self.assertRaises(projects.Refused):
+                call(op,id=key)
+        self.assertIn("42",str(call("read",id=key,tool="query",args={"sql":"SELECT * FROM report"})))
+        for op in ("plan","test","refresh"):
+            self.assertIn("report",call(op,id=key))
+        with self.assertRaises(projects.Refused):
+            call("downloadBuild","bob",id=key)
+        result = call("downloadBuild",id=key)
+        with zipfile.ZipFile(io.BytesIO(base64.b64decode(result["data"]))) as z:
+            self.assertTrue(z.read("output/report.parquet").startswith(b"PAR1"))
+        entry = dict(target="s3://example/output.parquet",env={"TOKEN":"writer-only"})
+        run = projects.worker
+        def writer(payload,network=False):
+            if not network:
+                return run(payload)
+            self.assertEqual(payload["writer"],entry["env"])
+            self.assertNotIn("native",payload)
+            self.assertNotIn("orders.csv",payload["ontology"])
+            self.assertIn("SELECT * FROM published_input",payload["ontology"])
+            return dict(published=True)
+        revision = call("list")["projects"][0]["revision"]
+        args = dict(id=key,key="id",destination="selected",revision=revision,pin=projects.connected.pin(entry))
+        with self.assertRaises(projects.Refused):
+            call("publishNative",**args)
+        with patch.object(projects.connected,"writers",return_value={"selected":entry}), patch.object(projects,"worker",writer):
+            for change in (dict(pin="wrong"),dict(revision="old")):
+                with self.assertRaises(projects.Refused):
+                    call("publishNative",**dict(args,**change))
+            self.assertTrue(call("publishNative",**args)["published"])
+        call("schedule",id=key,hours=1)
+        call("delete",id=key)
+        self.assertFalse(call("list")["projects"])
+        offline = projects.worker
+        def isolated(payload, **opts):
+            self.assertFalse(opts)
+            self.assertNotIn("private-url",str(payload))
+            return offline(payload)
+        with patch.object(projects.sources,"available") as entries:
+            entries.return_value = {"sales":dict(object="Orders",key="id",url="private-url")}
+            def route(payload, **opts):
+                if opts.get("connector"):
+                    self.assertNotIn("native",payload)
+                    return dict(files={"Orders.json":base64.b64encode(b'{"id":2,"amount":77}').decode()})
+                return isolated(payload,**opts)
+            with patch.object(projects,"worker",route):
+                key = create_zip(package("connections/sales/Orders.json"),aliases=["sales"])
+                self.assertIn("77",str(call("read",id=key,tool="query",args={"sql":"SELECT * FROM report"})))
+                entries.return_value = {}
+                with self.assertRaises(projects.Refused):
+                    call("refresh",id=key)
+
     def test_project_mcp(self):
         import admin
         import io

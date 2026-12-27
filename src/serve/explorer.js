@@ -975,13 +975,16 @@ function show(description, tools) {
   if (privateProject()) {
     const project=savedProjects.find(p=>p.id===token.slice(8));
     if (project) text("purpose",project.name+" · "+freshnessLabel(project));
+    if (project?.engine && project.match) {
+      for (const item of Object.values(catalog)) if (item.unified) item.review=true;
+    }
     if (project?.engine && project.correct) {
       editable = Object.entries(description.actions || {}).filter(([,a]) => !a.execute && !a.may_return_pending)
         .map(([tool,a]) => ({...a,name:tool.slice(4),live:true}));
     }
     const shared=token.startsWith("project:shared-");
     text("endpoint",project?.engine?"Live project":shared?"Shared workspace":"Private project");
-    text("access",project?.engine?(editable.length?"Open a record to correct it. Changes apply to all project users.":"Read-only live data."):shared?"Read-only published view.":"Private owner view. Published workspaces have separate permissions.");
+    text("access",project?.engine?(editable.length?"Open a record to correct it. Changes apply to all project users." :project.match?"Open a unified view to review matches.":"Read-only live data."):shared?"Read-only published view.":"Private owner view. Published workspaces have separate permissions.");
   }
   el("actions").hidden = !actions.length;
   if (actions.length) add("actions", "h2", "Agent actions");

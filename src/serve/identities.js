@@ -2,7 +2,9 @@ async function identities() {
   const current = attempt, name = view.name;
   text("title", "Reconcile records · "+name);
   text("notice", "Checking current sources…");
+  const managed = privateProject() && managedReview(token.slice(8),name);
   const request = async (operation, args={}) => {
+    if (managed) return managed(operation,args);
     const response = await fetch("/reconcile", {
       method:"POST", cache:"no-store", redirect:"error",
       headers:{"Content-Type":"application/json", Authorization:"Bearer "+token, "Mcp-Session-Id":session},

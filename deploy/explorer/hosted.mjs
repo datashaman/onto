@@ -50,8 +50,9 @@ let savedProjects=[];
 function projectName(id) {
   return savedProjects.find(p=>p.id===id)?.name || 'Private project';
 }
-function freshnessLabel({sourceAt,calculatedAt,warning,verified,engine,purpose,live}) {
+function freshnessLabel({native,sourceAt,calculatedAt,warning,verified,engine,purpose,live}) {
   if (live) return "Live source";
+  if (native) return 'Isolated native project · '+purpose;
   if (engine) return 'Live sources · '+purpose;
   const parts=[sourceAt?'Source snapshot '+sourceAt+' UTC':'Source time unknown'];
   if (calculatedAt && calculatedAt!==sourceAt) parts.push('Calculated '+calculatedAt+' UTC');
@@ -83,6 +84,15 @@ function projectMessage(message,error=false) {
 function projectError(error) {
   projectMessage(error.message,true);
 }
+function fileData(file) {
+  return new Promise((resolve,reject)=>{
+    const reader=new FileReader();
+    reader.onload=()=>resolve(reader.result.split(',')[1]);
+    reader.onerror=()=>reject(Error('Unable to read '+file.name));
+    reader.readAsDataURL(file);
+  });
+}
+
 function nativeControls(panel,project,output) {
   const {id}=project;
   const bar=add(panel,'div','');
@@ -93,8 +103,7 @@ function nativeControls(panel,project,output) {
     try {
       const reply=await projectRequest({operation,id,...fields});
       if (reply.data) downloadProjectFile(reply);
-      output.textContent=reply.review ? JSON.stringify(reply.review,null,2)
-        : (reply.report||'Complete')+(reply.truncated?'\nReport truncated.':'');
+      output.textContent=(reply.report||'Complete')+(reply.truncated?'\nReport truncated.':'');
       return reply;
     } catch(error) {output.textContent=error.message; throw error}
     finally {bar.inert=false}
@@ -121,70 +130,46 @@ function nativeControls(panel,project,output) {
       'Replace the quality baseline with this reviewed observation?');
   }
   if (project.inspect) task('Export tenant inspection','tenantReport',{},'Download sensitive tenant activity to this device?');
-  if (!project.match) return;
-  const actions=add(panel,'div','');
-  pipeButton(bar,'Review matches',async()=>{
-    const view=prompt('Reconciliation view')?.trim();
-    if (!view) return;
-    actions.replaceChildren();
-    const {review}=await run('scanMatches',{view});
-    for (const row of review.anchors) {
-      const group=add(actions,'details','');
-      add(group,'summary',row.source+' · '+row.anchor+' · '+row.state);
-      add(group,'pre',JSON.stringify(row,null,2));
-      const choices=new Map();
-      for (const candidate of row.candidates) {
-        if (!choices.has(candidate.source)) {
-          const select=add(add(group,'label',candidate.source),'select','');
-          select.add(new Option('Skip',''));
-          choices.set(candidate.source,select);
-        }
-        choices.get(candidate.source).add(new Option(candidate.key,candidate.key));
-        pipeButton(group,'Reject '+candidate.source+' '+candidate.key,()=>preview({kind:'reject',source:candidate.source,key:candidate.key}));
-      }
-      pipeButton(group,'Preview match',()=>preview({kind:'confirm',members:Object.fromEntries(
-        [...choices].filter(([,s])=>s.value).map(([source,s])=>[source,s.value]))}));
-      for (const kind of ['detach','choose','reverse']) pipeButton(group,'Preview '+kind,async()=>{
-        const action={kind};
-        if (kind==='reverse') action.key=prompt('Latest decision ID');
-        else action.source=prompt('Source');
-        if (kind==='choose') action.field=prompt('Field');
-        if (Object.values(action).every(Boolean)) await preview(action);
-      });
-      async function preview(action) {
-        const reason=prompt('Reason for this decision')?.trim();
-        if (!reason) return;
-        const decision={revision:review.revision,action:{...action,anchor:row.anchor},reason};
-        const reply=await run('previewMatch',{view,decision});
-        actions.replaceChildren();
-        output.textContent='';
-        add(actions,'pre',JSON.stringify(reply.review,null,2));
-        const label=reply.review.competing?'Accept competing matches and confirm':'Confirm decision';
-        pipeButton(actions,label,async()=>{
-          actions.replaceChildren();
-          await run('confirmMatch',{view,decision,token:reply.token,acknowledge:true});
-        });
-        pipeButton(actions,'Cancel',async()=>{actions.replaceChildren();output.textContent='Cancelled.'});
-      }
-    }
-  });
+}
+
+// Keep the reviewed inputs in this view only. The server binds the token to their digest.
+function managedReview(id,view) {
+  let decision, token;
+  return async (operation,args)=>{
+    if (operation==='preview') decision=args;
+    const reply=await projectRequest({id,view,operation:operation==='scan'?'scanMatches':operation+'Match',
+      decision,token,acknowledge:args.acknowledge});
+    token=reply.token;
+    if (operation==='cancel') return;
+    return JSON.parse(reply.review,(_,v,ctx)=>typeof v==='number' && !Number.isSafeInteger(v) ? ctx?.source ?? v : v);
+  };
 }
 
 async function loadProjects(summary) {
-  const {projects,connections={},targets={},writers={}}=await projectRequest({operation:'list'});
+  const {projects,connections={},targets={},writers={},nativeInputs={}}=await projectRequest({operation:'list'});
   el('connectLive').onclick=()=>liveDialog(targets);
   el('connectLive').disabled=false;
   const source=el('source');
-  source.replaceChildren(new Option('Upload files',''));
-  for (const [alias,kind] of Object.entries(connections)) source.add(new Option(alias+' · '+kind,alias));
+  source.replaceChildren(new Option('Upload files',''),new Option('Native project ZIP','zip:'));
+  el('zipSources').replaceChildren();
+  for (const [alias,kind] of Object.entries(connections)) {
+    source.add(new Option(alias+' · '+kind,alias));
+  }
+  for (const [alias,{label,path}] of Object.entries(nativeInputs)) {
+    const input=add(add(el('zipSources'),'label',label+' · '+path),'input','');
+    input.type='checkbox';
+    input.value=alias;
+  }
   for (const p of projects) if (!p.shared && !p.engine && !p.live) source.add(new Option('SQL from '+p.name,'sql:'+p.id));
   source.onchange=()=>{
+    const zip=source.value==='zip:';
+    el('zipOptions').hidden=el('zipOptions').disabled=!zip;
     const sql=source.value.startsWith('sql:');
     el('sqlOptions').hidden=el('sqlOptions').disabled=!sql;
-    text('saveProject',sql?'Materialize project':source.value?'Import snapshot':'Import files');
+    text('saveProject',zip?'Import native project':sql?'Materialize project':source.value?'Import snapshot':'Import files');
     const connected=!!source.value;
     el('fileOptions').hidden=el('files').disabled=connected;
-    text('sourceNote',sql?'Run against the saved snapshot. SQL is stored with this private result. Return at least one row and at most 8 MiB.':connected?'Import a private copy. Refresh replaces it for you and all published workspaces.':
+    text('sourceNote',zip?'Include ontology.yaml at the ZIP root. No secrets or network access. Put build targets in output/. Up to 8 MiB compressed and 32 MiB expanded.':sql?'Run against the saved snapshot. SQL is stored with this private result. Return at least one row and at most 8 MiB.':connected?'Import a private copy. Refresh replaces it for you and all published workspaces.':
       Object.keys(connections).length===0?'Ask your operator to enable PostgreSQL, MySQL, S3 or Google Sheets for your account.':'');
   };
   source.onchange();
@@ -197,7 +182,7 @@ async function loadProjects(summary) {
     row.className='bar';
     const open=document.createElement('button'), remove=document.createElement('button');
     const kind={snapshot:'Private snapshot',live:'Live connection',managed:'Managed engine',workspace:project.live?'Live workspace':'Shared workspace'};
-    open.textContent=kind[project.kind]+' · '+name+' →';
+    open.textContent=(project.native?'Private native':kind[project.kind])+' · '+name+' →';
     open.onclick=async()=>{
       el('projects').inert=true;
       try {await connect('project:'+id)} finally {el('projects').inert=false}
@@ -263,7 +248,7 @@ async function loadProjects(summary) {
       if (connection || transform || operate) {
         const input=transform?projectName(transform.input):connection;
         const note=document.createElement('div');
-        const action=engine?'Verify and publish all configured targets for '+name:
+        const action=project.native?'Replace the private build output for '+name:engine?'Verify and publish all configured targets for '+name:
           transform?'Recalculate '+name+' from '+input:'Fetch new data for '+name+' from '+input;
         const jobs=engine?[['plan','Plan'],['test','Test'],['refresh','Build']]:[['refresh',transform?'Recalculate':'Refresh']];
         for (const [operation,label] of jobs) {
@@ -271,7 +256,7 @@ async function loadProjects(summary) {
           run.textContent=label;
           run.disabled=!!connection&&!Object.hasOwn(connections,connection);
           run.onclick=async()=>{
-            if (operation==='refresh' && !confirm(action+(engine?'? This can replace published data.':'? Members of published workspaces will see the result.'))) return;
+            if (operation==='refresh' && !confirm(action+(project.native?'?':engine?'? This can replace published data.':'? Members of published workspaces will see the result.'))) return;
             el('projects').inert=true;
             projectMessage('Working on '+name+'…');
             try {
@@ -285,7 +270,7 @@ async function loadProjects(summary) {
           row.append(run);
         }
         const info=document.createElement('p');
-        info.textContent=engine?'Build runs the project checks before publishing to configured destinations.':
+        info.textContent=project.native?'Build runs in isolation and saves output/ for download. Sources: '+(project.aliases.map(a=>nativeInputs[a]?.label||'Unavailable').join(', ')||'ZIP only'):engine?'Build runs the project checks before publishing to configured destinations.':
           input+(connection&&!Object.hasOwn(connections,connection)?' · Connection unavailable':'');
         note.append(info);
         if (transform) {
@@ -301,7 +286,7 @@ async function loadProjects(summary) {
         schedule.value=String(hours);
         schedule.onchange=async()=>{
           const next=Number(schedule.value);
-          if (next && !confirm(engine?'Schedule verified builds for all configured destinations?':'Automatically replace '+name+' for you and all published workspaces?')) {
+          if (next && !confirm(project.native?'Schedule private builds with the selected sources?':engine?'Schedule verified builds for all configured destinations?':'Automatically replace '+name+' for you and all published workspaces?')) {
             schedule.value=String(hours);
             return;
           }
@@ -338,7 +323,14 @@ async function loadProjects(summary) {
         }
         row.afterNote=note;
       }
-      if (!engine) row.append(remove);
+      if (project.native) {
+        pipeButton(row,'Download project',async()=>downloadProjectFile(await projectRequest({operation:'exportProject',id})));
+        if (project.calculatedAt) {
+          pipeButton(row,'Download last build',async()=>downloadProjectFile(await projectRequest({operation:'downloadBuild',id})));
+          publishControls(project,writers,row,add(row,'span','Built '+project.calculatedAt+' UTC'));
+        }
+      }
+      if (!engine || project.native) row.append(remove);
     }
     el('projectList').append(row);
     const stamp=document.createElement('p');
@@ -367,15 +359,20 @@ el('upload').onsubmit=async event=>{
   el('projects').inert=true;
   projectMessage('Inspecting files and checking keys…');
   try {
+    if (connection==='zip:') {
+      const zip=el('projectZip').files[0];
+      if (!zip || zip.size>8388608) throw Error('Choose a ZIP up to 8 MiB.');
+      const aliases=[...el('zipSources').querySelectorAll(':checked')].map(input=>input.value);
+      const reply=await projectRequest({operation:'create',name:el('projectName').value,
+        native:await fileData(zip),purpose:el('zipPurpose').value.trim(),aliases});
+      toggleUpload(false);
+      await loadProjects(reply.summary);
+      return;
+    }
     for (const file of selected) {
       const name=file.name.replace(/\.[^.]+$/,ext=>ext.toLowerCase());
       if (Object.hasOwn(files,name)) throw Error('Choose distinct file names.');
-      files[name]=await new Promise((resolve,reject)=>{
-        const reader=new FileReader();
-        reader.onload=()=>resolve(reader.result.split(',')[1]);
-        reader.onerror=()=>reject(Error('Unable to read '+name));
-        reader.readAsDataURL(file);
-      });
+      files[name]=await fileData(file);
     }
     const keys=el('keys').value.trim().split(/\s+/).filter(Boolean);
     const data=connection.startsWith('sql:')?{transform:{input:connection.slice(4),sql:el('transformSql').value.trim(),
