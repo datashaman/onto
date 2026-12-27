@@ -138,9 +138,9 @@ export function explorer(config, origin, upstream, assets, admins=[], manage=con
       let data;
       try {data=JSON.parse(raw)} catch {return end(400)}
       const op=data?.operation, id=data?.approval_id;
-      if (['list','unsettled'].includes(op)) body=JSON.stringify({operation:op});
+      if (['list','unsettled'].includes(op) && Object.keys(data).length===1) body=JSON.stringify({operation:op});
       else if (['show','approve','reject','reconcile','cancel'].includes(op) &&
-          typeof id==='string' && /^[0-9a-f-]{36}$/.test(id))
+          Object.keys(data).length===2 && typeof id==='string' && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(id))
         body=JSON.stringify({operation:op,approval_id:id});
       else return end(400);
       endpoint='/approvals';

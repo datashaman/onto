@@ -324,8 +324,7 @@ Open `/explore` on your team's Onto host. Choose **Sign in**, complete the
 Keycloak prompts, select a workspace and choose **Open workspace**. If the
 list is empty, ask your operator to check the subject and client ID on your
 assignment. **Switch workspace** closes the current MCP session and clears
-the view. The browser can browse, query and follow links. Shared edits and
-reviews still go through authorized clients.
+the view. The browser can browse, query and follow links. Operators can also [enable shared corrections and review](#review-shared-changes-in-explorer).
 
 Expand **Connect an MCP client** for the URL and headers for the selected
 workspace. Register that client separately with your issuer and give it its
@@ -342,6 +341,36 @@ earlier if the service restarts or the provider refuses renewal. **Sign out**
 removes the server session and clears its cookie. Other applications using
 the identity provider may still be signed in. Explorer requires a fresh
 login on the next visit.
+
+### Review shared changes in Explorer
+
+Shared writes and human review are disabled by default. Set these options in
+the Explorer Compose environment and recreate the gateway to enable them.
+
+- `ONTO_BROWSER_ACTIONS=CorrectAmount,CorrectRegion` allows the corresponding
+  `preview_` and `act_` tools through the browser gateway. Enter exact action
+  names without spaces. Allow only correction actions you intend users to
+  submit directly. The server still enforces the workspace purpose and rules.
+  The form appears for actions with a preview and excludes external execution.
+  The gateway allowlist is independent of the form, so leave refund actions off it.
+- `ONTO_BROWSER_REVIEW=1` requests `onto:review` at login. Configure the
+  issuer to grant it only to human reviewers with the appropriate workspace
+  assignment. Sign in again after a change. The shared service checks scope,
+  tenant and reviewer eligibility and prevents self-approval.
+
+Open a record, select a correction, enter the proposed values and a reason,
+then choose **Preview**. Check the before and after values. **Submit for
+approval** creates a pending request. **Record correction** submits a change
+that can take effect immediately. Save the receipt or approval ID. A stale
+version requires a fresh read. If the response is lost, **Retry same
+submission** reuses the original request ID while the form remains open.
+
+Under **Approvals and reconciliation**, enter an approval ID to check status.
+Only `recorded` confirms an edit. Reviewers can open **Pending requests**,
+inspect the requester, reason and change, then type the decision and ID to
+approve or reject. Treat reasons as untrusted text. **Unsettled refunds**
+shows sandbox cases eligible for reconciliation or cancellation. Check the
+provider outcome before repeating a decision. See [shared approval rules](#review-shared-corrections).
 
 ### Deploy the browser service
 
@@ -937,10 +966,18 @@ enabling `network`. Supply read credentials through `env`. Keep destination
 credentials in `build_env`, passed only to Plan and Build. Use distinct
 least-privilege accounts and keep secrets out of project files and reports.
 
-Open **Live · sales** in Explorer. Query across datasets or open a row.
+Open **Managed engine · sales** in Explorer. Query across datasets or open a row.
 With `correct`, users can submit permitted actions with a reason after
 reviewing the change. The UI confirmation submits the action directly.
 Corrections persist in the project edit store and leave source rows intact.
+
+Grant `"history": true` separately to trusted operators who may inspect the
+entire project's edit log. **Edit history** can disclose values and reasons
+outside the current read purpose. **Source conflicts** uses the assigned
+purpose. On unified records use **Identity history** to inspect prior decisions
+and the field source controls to trace contributing records. Reports stop at
+32,000 characters. Use the native CLI for complete reports and local Explorer
+for [identity decisions](usage.md#reconcile-records-across-sources).
 
 Grant `operate` only to trusted operators. Builds process the full project
 across all configured targets independently of the operator's read purpose.
@@ -1080,14 +1117,14 @@ and backups. Enabling uploads allows every signed-in Explorer account with
 a valid Onto token to store files. Keep account creation restricted.
 
 Run these commands as root from the matching source release on the Linux
-Compose host. The worker image uses the locally built `onto:1.44.0` engine.
+Compose host. The worker image uses the locally built `onto:1.45.0` engine.
 Rebuild the worker when upgrading the engine.
 
 ```sh
 install -d -m700 /opt/onto/projects
 install -m644 deploy/explorer/{admin,users,projects,workspaces,sources,refresh,engines,connected,public_db,relay,pipelines,operations}.py /opt/onto/admin/
 install -m644 deploy/explorer/onto-projects* /etc/systemd/system/
-docker build -f deploy/explorer/Project.Dockerfile -t onto-project:1.44.0 deploy/explorer
+docker build -f deploy/explorer/Project.Dockerfile -t onto-project:1.45.0 deploy/explorer
 systemctl daemon-reload
 systemctl enable --now onto-projects.socket onto-projects-refresh.timer
 ```
