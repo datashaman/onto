@@ -92,6 +92,29 @@ class Projects(unittest.TestCase):
                 projects.upload(req)
 
     @patch("workspaces.users.directory")
+    def test_workspace_quality(self, directory):
+        directory.return_value.return_value = [dict(id="bob", enabled=True)]
+        def call(op, **args):
+            return projects.projects("issuer","alice",dict(operation=op,**args))
+        upload = create("Orders.csv", b"id,region,amount\n1,east,10\n2,west,-1\n3,west,-1\n4,north, \n")
+        key = projects.projects("issuer","alice",upload)["id"]
+        rules = [dict(field="Orders.amount",kind=k) for k in ("required","nonnegative","unique")]
+        spec = dict(members=["bob"], purpose="sales", reads=["Orders.id","Orders.amount"],
+                    column="region", value="east", quality=rules)
+        args = dict(name="East",id=key,spec=spec)
+        self.assertTrue(call("validateWorkspace",**args)["valid"])
+        self.assertFalse(call("edit",id=key)["workspaces"])
+        for region, rule in zip(("north","west","west"), rules):
+            with self.assertRaisesRegex(projects.Refused,"Quality check failed"):
+                call("validateWorkspace", **dict(args,spec=dict(spec,value=region,quality=[rule])))
+        for bad in (dict(value="west"),dict(identifiers=["Orders.amount"]),
+                    dict(quality=[dict(field="Orders.region",kind="required")]),dict(quality=rules*5)):
+            with self.assertRaises(projects.Refused):
+                call("publish",**dict(args,spec=dict(spec,**bad)))
+        call("publish",**args)
+        self.assertEqual(call("edit",id=key)["workspaces"][0]["spec"]["quality"],rules)
+
+    @patch("workspaces.users.directory")
     def test_publish_and_revoke(self, directory):
         directory.return_value.return_value = [dict(id="bob", enabled=True)]
         def call(req, who="alice"):
