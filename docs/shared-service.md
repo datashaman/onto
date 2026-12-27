@@ -1021,12 +1021,20 @@ view unchanged.
    fields as identifiers to require a reason. Detected tags stay in force.
 3. Choose **Add relationship** to link a readable field such as
    `Orders.buyer_id` to the key of `Buyers`. Give the link a name such
-   as `buyer`. Check that the related keys refer to the intended rows.
+   as `buyer`. Open **Workspace relationship map** to see the selected
+   objects and named links. Select an object to edit its fields or a link
+   to edit its definition. Check that the keys refer to the intended rows.
 4. To limit access to one tenant, enter a column and value such as
    `region` and `east`. Every included object must have the column.
    The filter applies independently to each object, even when the column
    is hidden. **Leaving both blank shares all rows of the selected objects.**
-5. Review the fields and members and select **Publish workspace**.
+5. Optionally [add data quality rules](#check-workspace-data-quality).
+   Select **Validate draft** to test the model, permissions and checks
+   against the current data. This leaves access unchanged. Account lookup
+   happens when you publish.
+6. Review the fields and members. For an existing workspace, check the
+   additions and removals, especially removed identifier tags, quality
+   checks or tenant filters. Select **Publish workspace**.
    Members can reload Explorer and open the shared view. They cannot
    change the model, grant access or delete the project.
 
@@ -1040,6 +1048,30 @@ The service uses the configured Keycloak directory to resolve usernames.
 Access is available in Explorer only. The administrator-managed shared MCP
 service continues to use its own assignments.
 
+#### Check workspace data quality
+
+In **Workspaces**, select **Add quality rule**. Choose a readable field
+that does not require justification. The checks use the workspace purpose
+and tenant filter, so each workspace tests the rows it shares.
+
+| Rule | What fails |
+|---|---|
+| Required | A null, empty string or string containing only spaces |
+| Unique | A repeated non-null value within the visible rows |
+| Nonnegative number | A missing value, failed numeric conversion or value below zero |
+
+For example, mark `Orders.amount` as **Nonnegative number** and add
+**Required** and **Unique** to `Orders.reference`. Choose **Validate draft**
+before publishing. Use up to twelve rules with simple object and field names.
+Use a [reference check](#verify-a-workspace-total-before-publishing) when a
+delivery must include a particular total. Field rules alone allow zero rows.
+
+Publication and snapshot refresh both rerun the checks. A failure keeps
+the previous snapshot for all workspaces on the project. For live data the
+checks run at validation and publication. Subsequent source changes can
+affect reads immediately. Use [native quality checks](usage.md#check-data-quality)
+for anomaly baselines and scheduled observations.
+
 ### Enable private projects on a host
 
 Start with the [console deployment](#enable-the-console-on-a-compose-host).
@@ -1048,14 +1080,14 @@ and backups. Enabling uploads allows every signed-in Explorer account with
 a valid Onto token to store files. Keep account creation restricted.
 
 Run these commands as root from the matching source release on the Linux
-Compose host. The worker image uses the locally built `onto:1.43.0` engine.
+Compose host. The worker image uses the locally built `onto:1.44.0` engine.
 Rebuild the worker when upgrading the engine.
 
 ```sh
 install -d -m700 /opt/onto/projects
 install -m644 deploy/explorer/{admin,users,projects,workspaces,sources,refresh,engines,connected,public_db,relay,pipelines,operations}.py /opt/onto/admin/
 install -m644 deploy/explorer/onto-projects* /etc/systemd/system/
-docker build -f deploy/explorer/Project.Dockerfile -t onto-project:1.43.0 deploy/explorer
+docker build -f deploy/explorer/Project.Dockerfile -t onto-project:1.44.0 deploy/explorer
 systemctl daemon-reload
 systemctl enable --now onto-projects.socket onto-projects-refresh.timer
 ```
