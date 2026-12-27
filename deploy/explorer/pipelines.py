@@ -99,6 +99,10 @@ def publish(db, key, destination, run):
     if not row:
         raise Refused("Choose an owned pipeline.")
     files, raw, name = row
+    return write_result(json.loads(files),raw,name,destination,run)
+
+
+def write_result(files,raw,name,destination,run):
     model = yaml.safe_load(raw)
     obj = model["objects"].pop(name)
     # Only the saved result enters the writer. Never run user SQL with write credentials.
@@ -107,7 +111,7 @@ def publish(db, key, destination, run):
     model["objects"][name] = dict(key=obj["key"], properties=obj["properties"],
         sql=f"SELECT * FROM {source}", materialize=dict(target=destination["target"]))
     try:
-        return run(dict(files=json.loads(files), ontology=json.dumps(model),
+        return run(dict(files=files, ontology=json.dumps(model),
                         writer=destination["env"]), network=True)
     except Exception:
         raise Refused("Publish failed. Check the destination before retrying.") from None

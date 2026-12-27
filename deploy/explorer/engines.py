@@ -1,9 +1,5 @@
 """Only operator-installed native projects may use mounts and source credentials."""
-import base64
 import hashlib
-import io
-import tempfile
-import zipfile
 import json
 import uuid
 from pathlib import Path
@@ -17,53 +13,6 @@ import workspaces
 
 REGISTRY = Path("private/engines.json")
 ROOT = Path("engines")
-PACKAGES = Path("projects/packages")
-
-
-def package(entry, key):
-    digest = entry["package_sha256"]
-    if not isinstance(digest, str) or not re.fullmatch("[a-f0-9]{64}", digest):
-        raise Refused("Invalid native package pin.")
-    return PACKAGES / key / digest
-
-
-def install(entry, key, encoded):
-    dest = package(entry, key)
-    raw = base64.b64decode(encoded, validate=True)
-    if len(raw) > 8*1024*1024 or hashlib.sha256(raw).hexdigest() != dest.name:
-        raise Refused("Choose the exact ZIP approved by the operator (up to 8 MiB).")
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    if dest.exists():
-        raise Refused("This version is already installed.")
-    with tempfile.TemporaryDirectory(dir=dest.parent) as temp, zipfile.ZipFile(io.BytesIO(raw)) as archive:
-        root = Path(temp)
-        files = archive.infolist()
-        if len(files)>256 or sum(f.file_size for f in files)>32*1024*1024:
-            raise Refused("Use up to 256 entries and 32 MiB expanded.")
-        for item in files:
-            parts = item.filename.removesuffix("/").split("/")
-            if (parts[0] == "output" or len(parts)>12 or
-                    not all(re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_. -]{0,127}", part) for part in parts)):
-                raise Refused("Use simple relative paths without private state or output.")
-            if item.is_dir():
-                continue
-            path = root.joinpath(*parts)
-            path.parent.mkdir(parents=True, exist_ok=True)
-            with path.open("xb") as out:
-                out.write(archive.read(item))
-            path.chmod(0o644)
-        if not (root/"ontology.yaml").is_file():
-            raise Refused("Include ontology.yaml at the ZIP root.")
-        for name in (".onto","output"):
-            (root/name).mkdir()
-        for folder in [root, *root.rglob("*")]:
-            if folder.is_dir():
-                folder.chmod(0o755)
-        root.rename(dest)
-    return {}
-
-
-
 CONTROLS = {
     "compare": "compare", "discover": "discover", "quality": "monitor", "drift": "monitor",
     "saveSchema": "baseline", "promote": "baseline", "tenantReport": "inspect",
@@ -134,9 +83,6 @@ def listing(db, issuer, owner):
                     history=grant.get("history") is True, correct=grant.get("correct") is True, operate=grant.get("operate") is True)
         for permission in ("diagnose", "audit", "recover", *CONTROLS.values()):
             item[permission] = grant.get(permission) is True
-        if "package_sha256" in entry:
-            item["installed"] = package(entry, key).is_dir()
-            item["install"] = grant.get("install") is True
         schedule = db.execute("select hours,due,status from schedules where project=?", (key,)).fetchone()
         if schedule and item["operate"]:
             item.update(hours=schedule[0], due=schedule[1], status=schedule[2])
@@ -155,13 +101,6 @@ def handle(db, req, issuer, owner, worker, trigger):
         raise Refused("Live project unavailable.")
     op = req["operation"]
     payload = dict(engine=True, env=entry.get("env", {}), user=owner, purpose=grant["purpose"])
-    if "package_sha256" in entry:
-        if op == "installPackage" and grant.get("install") is True:
-            return install(entry, key, req["archive"])
-        source = package(entry, key)
-        if not source.is_dir():
-            raise Refused("Install the approved native project first.")
-        payload["packageRoot"] = str(source.absolute())
     if op in CONTROLS:
         digest = control(db, req, grant, entry, payload)
         if op == "cancelMatch":

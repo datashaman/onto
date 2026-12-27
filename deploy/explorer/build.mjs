@@ -59,6 +59,13 @@ const html=read('index.html').replaceAll('Local explorer','Explorer')
 <label>Project name<input id="projectName" required maxlength="64" placeholder="Monthly sales"></label>
 <label>Source<select id="source"><option value="">Upload files</option></select></label>
 <p id="sourceNote"></p>
+<fieldset id="zipOptions" hidden disabled>
+<legend>Private native project</legend>
+<label>Native project ZIP<input type="file" required id="projectZip" accept=".zip"></label>
+<label>Purpose from ontology.yaml<input id="zipPurpose" required value="local" maxlength="128"></label>
+<p>Optional source connections · selected data is available to all SQL in this project.</p>
+<div id="zipSources"></div>
+</fieldset>
 <fieldset id="sqlOptions" hidden disabled>
 <legend>Materialize a query</legend>
 <label>Read-only SQL<textarea id="transformSql" rows="5" maxlength="16384" required placeholder="SELECT id, CAST(amount AS BIGINT) * 2 AS total FROM Orders"></textarea></label>

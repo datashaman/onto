@@ -1,7 +1,3 @@
-import base64
-import hashlib
-import io
-import zipfile
 import json
 import os
 from pathlib import Path
@@ -17,7 +13,6 @@ import projects
 
 def local(payload, *, engine, network):
     assert not network
-    engine = payload.pop("packageRoot", engine)
     script = "import project_worker,json,sys; print(json.dumps(project_worker.live(json.load(sys.stdin))))"
     result = subprocess.run([sys.executable, "-B", "-c", script], cwd=engine, timeout=45,
                             env=dict(os.environ, PYTHONPATH=str(Path(__file__).resolve().parent)),
@@ -140,37 +135,6 @@ actions: {}
         self.assertTrue(json.loads(result["review"])["recorded"])
         with self.assertRaises(projects.Refused):
             self.call("previewMatch",**args)
-
-    def test_package(self):
-        self.enterContext(patch.object(engines,"PACKAGES",projects.ROOT/"packages"))
-        def pin(extra):
-            raw = io.BytesIO()
-            with zipfile.ZipFile(raw,"w") as z:
-                for name in ("ontology.yaml","products.csv","orders.json"):
-                    z.write(self.folder/name,name)
-                z.writestr(extra,"SELECT * FROM Orders")
-            self.entry["package_sha256"] = hashlib.sha256(raw.getvalue()).hexdigest()
-            self.save()
-            return base64.b64encode(raw.getvalue()).decode()
-        archive = pin("queries/orders.sql")
-        self.assertFalse(self.call("list")["projects"][0]["installed"])
-        with self.assertRaises(projects.Refused):
-            self.call("installPackage",archive=archive)
-        self.entry["grants"]["alice"].update(install=True,operate=True)
-        self.save()
-        with self.assertRaises(projects.Refused):
-            self.call("installPackage",archive="YQ==")
-        self.call("installPackage",archive=archive)
-        self.assertTrue(self.call("list")["projects"][0]["installed"])
-        model = self.folder/"ontology.yaml"
-        model.rename(self.folder/"old.yaml")
-        self.assertIn("report",self.call("refresh"))
-        (self.folder/"old.yaml").rename(model)
-        for bad in ("../escape",".onto/store","output/file","/absolute"):
-            with self.assertRaises(projects.Refused):
-                self.call("installPackage",archive=pin(bad))
-        with self.assertRaises(projects.Refused):
-            self.call("plan")
 
     def test_controls(self):
         for op in engines.CONTROLS:

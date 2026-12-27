@@ -77,9 +77,29 @@ class Connections(unittest.TestCase):
             self.call("register", **dict(spec,revision="old"),name="Store")
         self.assertEqual(len(self.call("preview", **spec)["rows"]),2)
         key = self.call("register", **spec,name="Store")["id"]
+        import io, zipfile, base64
+        alias = "live:"+key+":Orders"
+        self.assertIn(alias,self.call("list")["nativeInputs"])
+        data = io.BytesIO()
+        with zipfile.ZipFile(data,"w") as archive:
+            archive.writestr("ontology.yaml","""
+objects:
+  Orders:
+    source: connections/live/Orders.json
+    key: id
+    properties: {id: {}, amount: {}, region: {}}
+purposes:
+  local: {reads: ["Orders.*"]}
+actions: {}
+""")
+        args = dict(name="Live ZIP",native=base64.b64encode(data.getvalue()).decode(),purpose="local",aliases=[alias])
+        with self.assertRaises(projects.Refused):
+            self.call("create","bob",**args)
+        native = self.call("create",**args)["id"]
         self.file.write_text("id,amount,region\n1,555,east\n2,666,west\n")
         query = dict(tool="query",args=dict(sql="SELECT * FROM Orders",format="json"))
         self.assertIn("555",str(self.call("read", id=key, **query)))
+        self.assertIn("555",str(self.call("read", id=native, **query)))
         with patch("workspaces.members", return_value={"bob":connected.workspaces.identity("issuer","bob")}):
             self.call("publish",id=key,name="East",spec=dict(purpose="sales",members=["bob"],
                       reads=["Orders.id","Orders.amount"],column="region",value="east"))
@@ -98,6 +118,9 @@ class Connections(unittest.TestCase):
             self.call("read","bob",id=view["id"], **query)
         with self.assertRaises(projects.Refused):
             self.call("refresh",id=out)
+        with self.assertRaises(projects.Refused):
+            self.call("read",id=native,**query)
+        self.call("delete",id=native)
         self.call("delete",id=out)
         self.call("delete",id=key)
         self.assertFalse(self.call("list","bob")["projects"])

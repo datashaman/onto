@@ -169,9 +169,9 @@ def handle(db, req, issuer, owner, run):
     token = cipher().encrypt(json.dumps([binding,key,auth]).encode()) if entry["kind"] != "files" else b""
     with db:
         db.execute("begin immediate")
-        if db.execute("select count(*) from projects").fetchone()[0] >= 10:
+        if db.execute("select (select count(*) from projects)+(select count(*) from native)").fetchone()[0] >= 10:
             raise Refused("Limit of ten projects.")
-        if db.execute("select 1 from projects where name=?", (name,)).fetchone():
+        if db.execute("select 1 from projects where name=? union select 1 from native where name=?", (name,name)).fetchone():
             raise Refused("Choose a different project name.")
         db.execute("insert into projects values(?,?,?,?)", (key,name,"{}",policy))
         db.execute("insert into live values(?,?,?)", (key,alias,token))
