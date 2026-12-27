@@ -96,6 +96,41 @@ actions:
                 f.write(f"{i}," + "a"*900 + "\n")
         self.assertGreater((self.folder / "products.csv").stat().st_size, projects.LIMIT)
         self.assertEqual(self.query("SELECT count(*) AS n FROM Products"), [dict(n=10001)])
+        self.entry["env"]["ONTO_MAX_RESULT_ROWS"] = "1"
+        self.save()
+        with self.assertRaises(projects.Refused):
+            self.query("SELECT code FROM Products LIMIT 2")
         engines.REGISTRY.unlink()
         with self.assertRaises(projects.Refused):
             self.query(sql)
+
+    def test_jobs_and_edits(self):
+        args = dict(tool="act_Adjust", args=dict(key="1", reason="test", amount=25))
+        for op in ["test", "plan", "refresh", "schedule", "correct"]:
+            with self.assertRaises(projects.Refused):
+                self.call(op, **args)
+        self.entry["grants"]["alice"].update(correct=True, operate=True)
+        self.save()
+        with self.assertRaises(projects.Refused):
+            self.call("correct", tool="act_Adjust", args=dict(key="1", reason="test", amount=-2))
+        self.call("correct", **args)
+        self.assertEqual(self.query("SELECT amount FROM Report"), [dict(amount=25)])
+        (self.folder / "onto.tests.yaml").write_text("cases: [{purpose: analyst, read: Orders.private, expect: denied}]")
+        self.assertIn("Report", self.call("plan")["report"])
+        self.assertIn("pass", self.call("test")["report"])
+        self.assertIn("built", self.call("refresh")["report"])
+        output = self.folder / "output/report.parquet"
+        self.assertTrue(output.is_file())
+        self.call("schedule", hours=24)
+        self.assertEqual(self.call("list")["projects"][0]["hours"], 24)
+        import refresh
+        import sqlite3
+        path = projects.ROOT / (engines.workspaces.identity("issuer", "alice")+".sqlite")
+        with projects.closing(sqlite3.connect(path)) as db, db:
+            db.execute("update schedules set due='2000-01-01'")
+        refresh.refresh_owner("issuer", "alice", path)
+        self.assertEqual(self.call("list")["projects"][0]["status"], "Succeeded")
+        self.call("schedule", hours=0)
+        (self.folder / "onto.metrics.yaml").write_text("bad: {purpose: analyst, assert: SELECT false}")
+        with self.assertRaises(projects.Refused):
+            self.call("test")

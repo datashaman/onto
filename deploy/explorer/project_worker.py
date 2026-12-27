@@ -31,6 +31,21 @@ def rpc(tool, args, purpose="local"):
 def live(req):
     os.environ.update(req["env"])
     os.environ.update(USER=req["user"], ONTO_BOUNDED_MCP="1")
+    if "job" in req:
+        jobs = {"plan": [["build", "--plan"]], "refresh": [["build", "--all", "--verify"]],
+                "test": [["test", "transforms"]]}
+        commands = jobs[req["job"]]
+        if req["job"] in ("test", "refresh") and Path("onto.tests.yaml").is_file():
+            commands.insert(0, ["test"])
+        if req["job"] == "test" and Path("onto.metrics.yaml").is_file():
+            commands.append(["test", "metrics"])
+        output = []
+        for command in commands:
+            result = subprocess.run(["onto", *command], stdout=subprocess.PIPE, text=True)
+            if result.returncode:
+                return dict(error="Failed: onto " + " ".join(command) + ". Check the project and destination before retrying.")
+            output.append(result.stdout.strip() or "Passed: onto " + " ".join(command))
+        return dict(report="\n".join(output)[:16000])
     result = rpc(req["tool"], req["args"], req["purpose"])
     if result.get("isError"):
         return dict(error="Request refused. Check the project, permissions, fields and result size.")

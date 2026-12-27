@@ -28,8 +28,9 @@ def refresh_owner(issuer, subject, path):
     with closing(sqlite3.connect(path, timeout=10)) as db:
         if not db.execute("select 1 from sqlite_master where name='schedules'").fetchone():
             return
-        for key, in db.execute("""select project from schedules join projects on id=project
-                                  where due<=current_timestamp order by projects.rowid""").fetchall():
+        for key, in db.execute("""select project from schedules left join projects on id=project
+                                  where due<=current_timestamp and (id is not null or project like 'engine-%')
+                                  order by projects.rowid""").fetchall():
             with db:
                 if not db.execute("""update schedules set due=datetime('now','+'||hours||' hours'),
                                   status='Failed' where project=? and due<=current_timestamp""", (key,)).rowcount:

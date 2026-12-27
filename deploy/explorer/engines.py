@@ -22,12 +22,19 @@ def available(issuer, owner):
     return result
 
 
-def listing(issuer, owner):
-    return [dict(id=key, name=key[7:], engine=True, purpose=grant["purpose"])
-            for key, (_, grant) in available(issuer, owner).items()]
+def listing(db, issuer, owner):
+    items = []
+    for key, (_, grant) in available(issuer, owner).items():
+        item = dict(id=key, name=key[7:], engine=True, purpose=grant["purpose"],
+                    correct=grant.get("correct") is True, operate=grant.get("operate") is True)
+        schedule = db.execute("select hours,due,status from schedules where project=?", (key,)).fetchone()
+        if schedule and item["operate"]:
+            item.update(hours=schedule[0], due=schedule[1], status=schedule[2])
+        items.append(item)
+    return items
 
 
-def handle(req, issuer, owner, worker):
+def handle(db, req, issuer, owner, worker):
     key = req["id"]
     access = available(issuer, owner).get(key)
     if not access:
@@ -36,11 +43,43 @@ def handle(req, issuer, owner, worker):
     folder = ROOT / key[7:]
     if folder.is_symlink() or not folder.is_dir():
         raise Refused("Live project unavailable.")
-    if req["operation"] != "read" or req["tool"] not in ("describe", "query", "get"):
+    op = req["operation"]
+    payload = dict(engine=True, env=entry.get("env", {}), user=owner, purpose=grant["purpose"])
+    if op in ("read", "correct"):
+        tool, args = req["tool"], req["args"]
+        if op == "correct":
+            if grant.get("correct") is not True or not re.fullmatch(r"act_[A-Za-z0-9_]+", tool):
+                raise Refused("Correction unavailable.")
+        elif tool not in ("describe", "query", "get"):
+            raise Refused("Operation unavailable.")
+        if not isinstance(args, dict) or len(json.dumps(args)) > 65536 or "run_id" in args:
+            raise Refused("Invalid arguments.")
+        payload.update(tool=tool, args=args)
+    elif grant.get("operate") is True and op in ("plan", "test", "refresh", "schedule"):
+        if op == "schedule":
+            with db:
+                schedule(db, key, req["hours"])
+            return {}
+        payload["job"] = op
+        if op in ("plan", "refresh"):
+            payload["env"] = {**payload["env"], **entry.get("build_env", {})}
+    else:
         raise Refused("Operation unavailable.")
-    args = req["args"]
-    if not isinstance(args, dict) or len(json.dumps(args)) > 65536 or "run_id" in args:
-        raise Refused("Invalid arguments.")
-    payload = dict(engine=True, env=entry.get("env", {}), user=owner, purpose=grant["purpose"],
-                   tool=req["tool"], args=args)
-    return worker(payload, engine=folder, network=entry.get("network") is True)
+    status = "Failed"
+    try:
+        result = worker(payload, engine=folder, network=entry.get("network") is True)
+        status = "Succeeded"
+        return result
+    finally:
+        if op == "refresh":
+            with db:
+                db.execute("update schedules set status=? where project=?", (status, key))
+
+
+def schedule(db, key, hours):
+    if type(hours) is not int or hours not in (0, 1, 24):
+        raise Refused("Choose manual, hourly or daily.")
+    db.execute("delete from schedules where project=?", (key,))
+    if hours:
+        db.execute("insert into schedules values(?,?,datetime('now',?), 'Waiting')",
+                   (key, hours, f"+{hours} hours"))
