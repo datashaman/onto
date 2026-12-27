@@ -29,6 +29,8 @@ def listing(db, issuer, owner):
     for key, (_, grant) in available(issuer, owner).items():
         item = dict(id=key, name=key[7:], engine=True, purpose=grant["purpose"],
                     history=grant.get("history") is True, correct=grant.get("correct") is True, operate=grant.get("operate") is True)
+        for permission in ("diagnose", "audit", "recover"):
+            item[permission] = grant.get(permission) is True
         schedule = db.execute("select hours,due,status from schedules where project=?", (key,)).fetchone()
         if schedule and item["operate"]:
             item.update(hours=schedule[0], due=schedule[1], status=schedule[2])
@@ -63,6 +65,13 @@ def handle(db, req, issuer, owner, worker, trigger):
                 or not record.isprintable() or not 1 <= len(record) <= 512 or record.startswith("-")):
             raise Refused("Choose a record with a simple key.")
         payload["record"] = [op, obj, record]
+    elif op in ("doctor","audit","verifyProjection","rebuildProjection"):
+        permission = {"doctor":"diagnose","audit":"audit","verifyProjection":"recover","rebuildProjection":"recover"}[op]
+        if grant.get(permission) is not True:
+            raise Refused("Operator grant required.")
+        if op == "rebuildProjection" and req.get("confirm") != key:
+            raise Refused("Confirm the project before rebuilding.")
+        payload["maintenance"] = op
     elif grant.get("operate") is True and op in ("plan", "test", "refresh", "schedule"):
         if op == "schedule":
             with db:
