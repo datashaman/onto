@@ -33,6 +33,39 @@ class Projects(unittest.TestCase):
         if not os.getenv("TEST_PROJECT_DOCKER"):
             self.enterContext(patch.object(projects, "worker", local_worker))
 
+    def test_project_mcp(self):
+        import admin
+        import io
+        key = projects.projects("issuer","alice",create("Orders.csv",b"id,amount\n1,42\n"))["id"]
+        clients = projects.ROOT/"clients.json"
+        self.enterContext(patch.object(projects,"CLIENTS",clients))
+        grant = dict(issuer="issuer",subject="alice",project=key)
+        clients.write_text(json.dumps(dict(agent=[grant])))
+        clients.chmod(0o600)
+        claims = dict(active=True,sub="alice",iss="issuer",client_id="agent",
+                      aud="resource",scope="onto:use",exp=9999999999)
+        self.enterContext(patch.dict(os.environ,ISSUER="https://issuer"))
+        self.enterContext(patch.object(admin,"PRIVATE",projects.ROOT))
+        for name in ("client_id","client_secret"):
+            (projects.ROOT/name).write_text("test")
+        self.enterContext(patch("admin.urlopen",side_effect=lambda *a,**kw:io.BytesIO(json.dumps(claims).encode())))
+        def call(method, **params):
+            return projects.project_mcp("token",dict(issuer="issuer",resource="resource"),
+                dict(client="agent",id=key,rpc=dict(method=method,params=params)))
+        self.assertIn("capabilities",call("initialize")["result"])
+        self.assertEqual([t["name"] for t in call("tools/list")["result"]["tools"]],["describe","query","get"])
+        self.assertIn("42",str(call("tools/call",name="get",arguments=dict(object="Orders",key="1"))))
+        self.assertIn("error",call("tools/call",name="act_Adjust"))
+        self.assertIn("error",call("tools/call",name="query",arguments=dict(sql="select 1",run_id="spoof")))
+        for field,value in dict(client_id="other",sub="bob",scope="",aud="other").items():
+            with patch.dict(claims,{field:value}), self.assertRaises(projects.Refused):
+                call("tools/list")
+        events = projects.projects("issuer","alice",dict(operation="activity",id=key))["events"]
+        self.assertEqual(events[0]["operation"], "MCP agent · get")
+        clients.unlink()
+        with self.assertRaises(projects.Refused):
+            call("tools/list")
+
     def test_native_round_trip(self):
         import io
         import zipfile

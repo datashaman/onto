@@ -27,7 +27,7 @@ const tools = new Set(['describe', 'query', 'get', 'list_runs', 'get_run', 'appr
 const cookie = (sid, age) => `__Host-onto=${sid}; Secure; HttpOnly; SameSite=Lax; Path=/; Max-Age=${age}`;
 
 export function explorer(config, origin, upstream, assets, admins=[], manage=control, projects=process.env.ONTO_PROJECTS==='1',
-    actions=process.env.ONTO_BROWSER_ACTIONS||'', review=process.env.ONTO_BROWSER_REVIEW==='1') {
+    actions=process.env.ONTO_BROWSER_ACTIONS||'', review=process.env.ONTO_BROWSER_REVIEW==='1', projectMcp=process.env.ONTO_PROJECT_MCP==='1') {
   const allowed=new Set(actions.split(',').filter(name=>/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)));
   let uploads=0;
   const pending = new Map(), sessions = new Map();
@@ -53,6 +53,33 @@ export function explorer(config, origin, upstream, assets, admins=[], manage=con
       const [type, file] = files.get(path);
       res.setHeader('Content-Type', type + '; charset=utf-8');
       return end(200, assets.get(file));
+    }
+    const route=projects && projectMcp && /^\/explore\/project-mcp\/([a-zA-Z0-9_-]{1,64})\/([a-zA-Z0-9_-]{1,80})$/.exec(path);
+    if (route) {
+      if (req.method!=='POST') return end(405);
+      if (req.headers.origin && req.headers.origin!==origin) return end(403);
+      const bearer=/^Bearer (\S+)$/i.exec(req.headers.authorization||'');
+      if (!bearer) return end(401);
+      if (!/^application\/json(?:;|$)/i.test(req.headers['content-type']||'')) return end(415);
+      if (uploads>=2) return end(429);
+      uploads++;
+      try {
+        let raw='';
+        req.setEncoding('utf8');
+        for await (const chunk of req) {
+          raw+=chunk;
+          if (raw.length>65536) return end(413);
+        }
+        let rpc;
+        try {rpc=JSON.parse(raw)} catch {return end(400)}
+        if (rpc?.jsonrpc!=='2.0' || typeof rpc.method!=='string' ||
+            (rpc.method!=='notifications/initialized' && typeof rpc.id!=='string' && !Number.isSafeInteger(rpc.id))) return end(400);
+        const reply=await manage(bearer[1],{operation:'projectMcp',client:route[1],id:route[2],rpc},'projects');
+        if (!reply.mcp) return end(403);
+        if (rpc.method==='notifications/initialized') return end(202);
+        res.setHeader('Content-Type','application/json');
+        return end(200,JSON.stringify({jsonrpc:'2.0',id:rpc.id,...reply.mcp}));
+      } finally {uploads--}
     }
     if (!get && req.headers.origin !== origin) return end(403);
     const sid = req.headers.cookie?.match(/(?:^|; *)__Host-onto=([a-f0-9-]+)(?:;|$)/)?.[1];
