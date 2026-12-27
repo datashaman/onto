@@ -52,7 +52,7 @@ jobs:
         shell: bash
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends dbus-daemon gnome-keyring
+          sudo apt-get install -y --no-install-recommends dbus-daemon gnome-keyring python3-cryptography
           tmp="$(mktemp -d)"
           trap 'rm -rf "$tmp"' EXIT
           export CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}" RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}"
@@ -89,7 +89,7 @@ jobs:
           python3 -B -m unittest discover -s tests -p test_benchmark.py
           python3 -B tests/benchmark.py --smoke --binary target/debug/onto --output "$RUNNER_TEMP/benchmark.json"
       - name: Check private project discovery and isolation
-        run: cd deploy/explorer && PATH="$GITHUB_WORKSPACE/target/debug:$PATH" /usr/bin/python3 -B -m unittest test_projects test_engines
+        run: cd deploy/explorer && PATH="$GITHUB_WORKSPACE/target/debug:$PATH" /usr/bin/python3 -B -m unittest test_projects test_engines test_connected
       - name: Exercise the deployment kit
         run: python3 tests/compose.py
 

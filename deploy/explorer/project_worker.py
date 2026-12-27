@@ -53,9 +53,14 @@ def live(req):
 
 
 def run(req):
+    if "liveSource" in req:
+        os.environ.update(req["env"], ONTO_BOUNDED_MCP="1")
+        if "ontology" not in req and "checks" not in req:
+            subprocess.run(["onto","init",*req["liveSource"]],stdout=subprocess.DEVNULL,check=True)
+            return dict(ontology=Path("ontology.yaml").read_text())
     Path("data").mkdir()
     source = "./data"
-    for name, content in req["files"].items():
+    for name, content in req.get("files", {}).items():
         raw = base64.b64decode(content, validate=True)
         if name.endswith(".json") and raw.lstrip().startswith(b"["):
             raw = b"\n".join(json.dumps(row, ensure_ascii=False).encode() for row in json.loads(raw))
@@ -79,7 +84,10 @@ def run(req):
                 return dict(files=materialize(req["object"], req["sql"]))
             except (ValueError, subprocess.CalledProcessError):
                 return dict(error="Check the read-only SQL and return between one row and 8 MiB.")
-        return dict(result=rpc(req["tool"], req["args"], req.get("purpose", "local")))
+        result = rpc(req["tool"], req["args"], req.get("purpose", "local"))
+        if "liveSource" in req and result.get("isError"):
+            return dict(error="Live query failed.")
+        return dict(result=result)
     init = subprocess.run(["onto", "init", source, *req["keys"]], capture_output=True, text=True)
     report = init.stdout + init.stderr
     if init.returncode or (source == "./data" and "Skipped " in init.stderr):
