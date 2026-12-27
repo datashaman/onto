@@ -25,3 +25,9 @@ if not allowlist:
     sys.exit("Cannot find shared Explorer tool allowlist")
 tools = next((row for row in guide.splitlines() if row.startswith("Browser tools:")), "")
 check("browser tools", set(ast.literal_eval(allowlist[1])), set(re.findall(r"`([\w-]+)`", tools)))
+
+projects = ast.parse(Path("deploy/explorer/projects.py").read_text())
+names = next(ast.literal_eval(node.value) for node in projects.body
+             if isinstance(node, ast.Assign) and getattr(node.targets[0], "id", "") == "READ_TOOLS")
+project_tools = next((row for row in guide.splitlines() if row.startswith("Project MCP tools:")), "")
+check("project MCP tools", set(names), set(re.findall(r"`([\w-]+)`", project_tools)))

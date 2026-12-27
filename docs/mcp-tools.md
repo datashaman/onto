@@ -1,6 +1,8 @@
 # MCP tools
 
-Every Onto MCP session offers **`describe`**, **`query`**, **`get`** and the activity tools.
+Every Onto MCP session offers **`describe`**, **`query`** and **`get`**.
+[Hosted project MCP](shared-service.md#connect-an-agent-to-a-hosted-project) exposes just those three read tools.
+Use native MCP for activity tools.
 The other tools depend on the connection, project and permissions.
 Start with [client setup](agents.md#agents-mcp) if you haven't connected yet.
 
