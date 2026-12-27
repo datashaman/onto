@@ -31,6 +31,36 @@ def rpc(tool, args, purpose="local"):
 def live(req):
     os.environ.update(req["env"])
     os.environ.update(USER=req["user"], ONTO_BOUNDED_MCP="1")
+    if "control" in req:
+        op, args = req["control"], req["params"]
+        commands = {
+            "compare": ["compare", *args], "discover": ["discover", "--links", req["purpose"]],
+            "quality": ["status", "--refresh"], "promote": ["status", "--promote", *args],
+            "drift": ["drift", "--from", *args], "saveSchema": ["drift", "--baseline", *args],
+            "tenantReport": ["inspect", *args, "--output", "/tmp/inspection.html"],
+            "scanMatches": ["reconcile", req["purpose"], *args, "--json"],
+            "previewMatch": ["reconcile", req["purpose"], *args, "--preview-json"],
+            "confirmMatch": ["reconcile", req["purpose"], *args, "--confirm-json"],
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            command = commands[op]
+            if op == "tenantReport":
+                command[-1] = str(Path(tmp) / "inspection.html")
+            result = subprocess.run(["onto", *command], input=json.dumps(req.get("decision")),
+                                    stdout=subprocess.PIPE, text=True)
+            if result.returncode:
+                return dict(error="Command failed. Check access, inputs and current source state.")
+            if op == "tenantReport":
+                return dict(name="inspection.html", data=base64.b64encode(Path(command[-1]).read_bytes()).decode())
+            if op in ("scanMatches", "previewMatch", "confirmMatch"):
+                review = json.loads(result.stdout)
+                if op == "previewMatch":
+                    # Confirmation replays the revision-bound action and assigns final IDs.
+                    review.pop("decision")
+                    if review["after"] and not review["before"]:
+                        review["after"].pop("id", None)
+                return dict(review=review)
+            return dict(report=result.stdout[:32000], truncated=len(result.stdout)>32000)
     if "maintenance" in req:
         commands = {"doctor":["doctor","--connect"], "audit":["audit"],
                     "verifyProjection":["projection","check"], "rebuildProjection":["projection","rebuild"]}

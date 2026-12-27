@@ -985,6 +985,24 @@ pub async fn cli(args: &[&str]) -> Result<bool> {
         .await
     };
     match flags.as_slice() {
+        ["--preview-json" | "--confirm-json"] if !json => {
+            let mut input = String::new();
+            std::io::Read::read_to_string(&mut std::io::Read::take(io::stdin(), 65537), &mut input)?;
+            if input.len() > 65536 {
+                return Err(LIMIT.into());
+            }
+            let body: Value = serde_json::from_str(&input)?;
+            let (preview, prior) = request(json!({"operation":"preview","view":name,
+                "action":body["action"],"revision":body["revision"],"reason":body["reason"]}), None).await?;
+            if flags[0] == "--confirm-json" {
+                let (receipt, _) = request(json!({"operation":"confirm","view":name,
+                    "decision":preview["decision"],"acknowledge":body["acknowledge"]}), prior).await?;
+                print(&receipt)?;
+            } else {
+                print(&preview)?;
+            }
+            Ok(false)
+        }
         ["--history", _] | ["--history-pair", _, _, _] => {
             let history = events(&db, name)
                 .await?
