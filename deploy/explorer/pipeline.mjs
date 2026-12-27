@@ -49,24 +49,7 @@ function pipelineDownloads(project,writers) {
       finally {bar.inert=false}
     });
   }
-  if (Object.keys(writers).length) {
-    const target=document.createElement('select');
-    target.setAttribute('aria-label','Publish destination for '+project.name);
-    for (const [id,item] of Object.entries(writers)) target.add(new Option(id+' · '+item.target,id));
-    bar.append(target);
-    pipeButton(bar,'Publish saved result',async()=>{
-      const writer=writers[target.value];
-      if (!confirm('Replace '+writer.target+' with the saved result of '+project.name+' from '+project.calculatedAt+' UTC?')) return;
-      bar.inert=true;
-      note.textContent='Publishing saved result…';
-      try {
-        await projectRequest({operation:'publishPipeline',id:project.id,destination:target.value,
-          pin:writer.pin,revision:project.revision});
-        note.textContent='Published to '+writer.target;
-      } catch(error) {note.textContent=error.message}
-      finally {bar.inert=false}
-    });
-  }
+  publishControls(project,writers,bar,note);
   box.append(title,note,bar);
   el('projectList').append(box);
 }
@@ -199,4 +182,27 @@ async function openPipeline(id,copy) {
   dialog.onclose=()=>{clear();nodes.replaceChildren();el('pipeWhy').value=''};
   draw();
   dialog.showModal();
+}
+
+function publishControls(project,writers,bar,note) {
+  if (Object.keys(writers).length) {
+    const target=document.createElement('select');
+    target.setAttribute('aria-label','Publish destination for '+project.name);
+    for (const [id,item] of Object.entries(writers)) target.add(new Option(id+' · '+item.target,id));
+    bar.append(target);
+    pipeButton(bar,'Publish saved result',async()=>{
+      const writer=writers[target.value];
+      const key=project.native?prompt('Unique key for the single Parquet result (up to 8 MiB)','id'):undefined;
+      if (project.native && !key) return;
+      if (!confirm('Replace '+writer.target+' with the saved result of '+project.name+' from '+project.calculatedAt+' UTC?')) return;
+      bar.inert=true;
+      note.textContent='Publishing saved result…';
+      try {
+        await projectRequest({operation:project.native?'publishNative':'publishPipeline',id:project.id,key,destination:target.value,
+          pin:writer.pin,revision:project.revision});
+        note.textContent='Published to '+writer.target;
+      } catch(error) {note.textContent=error.message}
+      finally {bar.inert=false}
+    });
+  }
 }
