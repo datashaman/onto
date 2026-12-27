@@ -664,6 +664,89 @@ with other accounts.
 Choose **Manual** to stop future runs. Removing a connection blocks new
 source reads but leaves its saved snapshots available for SQL.
 
+### Connect data in Explorer
+
+Choose **Connect data** to create a private, read-only live project. Your
+operator approves the destinations available to your account. Each database
+destination identifies a server, database and schema. Each file destination
+identifies a directory. Ordinary uploads still create snapshots.
+
+1. Check the displayed destination before entering your database username and
+   password. Use a read-only account. File directories need no password.
+2. Choose **Test and discover**. Onto runs native discovery and shows supported
+   datasets, their keys, fields and detected identifiers. Discovery can skip
+   unsupported types and tables without suitable keys.
+3. Preview up to five rows. Detected identifiers are omitted. Check other
+   fields for sensitive data yourself.
+4. Select up to 30 datasets, enter a name and choose **Create live project**.
+   Open the project to query current data or join the selected tables.
+5. Use **Workspaces** to publish selected fields, tenant filters and members.
+   Members query through the owner's connection. They cannot retrieve the
+   password or browse the rest of the source.
+
+**Update password** tests a replacement for the same database user. To change
+the destination, user or registered datasets, create a new project and review
+its workspaces. **Delete** removes the saved connection and published views.
+Source records and previous server backups are unaffected.
+
+Live projects created here use the same worker limits as managed live projects.
+They do not accept user-supplied YAML, writes, build credentials or scheduled
+builds. Use a [managed project](#live-engine-projects) for those operations.
+S3 and Google Sheets still use [operator connections](#register-a-connection).
+
+#### Approve a destination
+
+Enable private projects on the Compose host first. For database connections
+install the system Python package `python3-cryptography`. Create a Fernet key
+once as root and store a separate protected recovery copy. Losing it requires
+registering database projects again. Keep the key separate from project
+database backups.
+
+```sh
+cd /opt/onto
+umask 077
+python3 -c 'from cryptography.fernet import Fernet; open("private/connections.key","xb").write(Fernet.generate_key())'
+install -d -m700 inputs
+install -d -m755 inputs/inventory
+```
+
+Place only approved CSV, JSON or Parquet files readable by UID 65534 in
+`inputs/inventory`. Keep the directory operator-owned without symlinks or
+nested mounts. Every approved owner can discover all its supported files.
+
+Add entries to `/opt/onto/private/targets.json` (root, mode 0600). Replace
+the issuer and immutable Keycloak subject IDs. Do not put passwords here.
+
+```json
+{
+  "sales": {
+    "kind": "postgres",
+    "issuer": "https://login.example.org/realms/onto",
+    "subjects": ["11111111-2222-3333-4444-555555555555"],
+    "host": "warehouse.example.org",
+    "port": 5432,
+    "database": "warehouse",
+    "schema": "public"
+  },
+  "inventory": {
+    "kind": "files",
+    "issuer": "https://login.example.org/realms/onto",
+    "subjects": ["11111111-2222-3333-4444-555555555555"]
+  }
+}
+```
+
+For MySQL use `mysql`, port 3306 and the same name for database and schema.
+Use verified TLS with a trusted server certificate. Restrict worker network
+egress to the approved database hosts and ports. Directory workers run
+without network access. Keep request body logging disabled. Credentials are
+encrypted in the owner's SQLite database and supplied to workers over stdin.
+The host operator controls the decryption key.
+
+Remove a subject to block further reads by that owner and their workspace
+members. Avoid reusing directory aliases for unrelated data. Database
+credentials are bound to the original destination, owner and project.
+
 ### Live engine projects
 
 Use a live project when a query must join current sources or a build must
@@ -830,14 +913,14 @@ and backups. Enabling uploads allows every signed-in Explorer account with
 a valid Onto token to store files. Keep account creation restricted.
 
 Run these commands as root from the matching source release on the Linux
-Compose host. The worker image uses the locally built `onto:1.37.0` engine.
+Compose host. The worker image uses the locally built `onto:1.38.0` engine.
 Rebuild the worker when upgrading the engine.
 
 ```sh
 install -d -m700 /opt/onto/projects
-install -m644 deploy/explorer/{admin,users,projects,workspaces,sources,refresh,engines}.py /opt/onto/admin/
+install -m644 deploy/explorer/{admin,users,projects,workspaces,sources,refresh,engines,connected}.py /opt/onto/admin/
 install -m644 deploy/explorer/onto-projects* /etc/systemd/system/
-docker build -f deploy/explorer/Project.Dockerfile -t onto-project:1.37.0 deploy/explorer
+docker build -f deploy/explorer/Project.Dockerfile -t onto-project:1.38.0 deploy/explorer
 systemctl daemon-reload
 systemctl enable --now onto-projects.socket onto-projects-refresh.timer
 ```
