@@ -1,3 +1,13 @@
+function downloadProjectFile(result) {
+  const bytes=result.yaml || Uint8Array.from(atob(result.data),c=>c.charCodeAt(0));
+  const link=document.createElement('a');
+  link.href=URL.createObjectURL(new Blob([bytes],{type:'application/octet-stream'}));
+  link.download=result.name||'ontology.yaml';
+  link.click();
+  setTimeout(()=>URL.revokeObjectURL(link.href),30000);
+  return link.download;
+}
+
 function pipeButton(parent,label,action) {
   const b=document.createElement('button');
   b.textContent=label;
@@ -28,13 +38,8 @@ function pipelineDownloads(project) {
       note.textContent='Preparing download…';
       try {
         const result=await projectRequest({operation,id:project.id,destination:select.value});
-        const bytes=result.yaml || Uint8Array.from(atob(result.data),c=>c.charCodeAt(0));
-        const link=document.createElement('a');
-        link.href=URL.createObjectURL(new Blob([bytes],{type:'application/octet-stream'}));
-        link.download=result.name||'ontology.yaml';
-        link.click();
-        setTimeout(()=>URL.revokeObjectURL(link.href),30000);
-        note.textContent='Prepared '+link.download+'.';
+        const filename=downloadProjectFile(result);
+        note.textContent='Prepared '+filename+'.';
       } catch(error) {note.textContent=error.message}
       finally {bar.inert=false}
     });

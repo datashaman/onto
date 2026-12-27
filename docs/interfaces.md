@@ -4,7 +4,7 @@ Start with the task and the data you can access. The [CLI](reference.md) runs ag
 
 | Task | Native CLI | Hosted Explorer |
 |---|---|---|
-| Start a project | `demo`, `init`, `auth`, `author` | [Import a file](shared-service.md#private-file-projects) or [connect a database](shared-service.md#connect-data-in-explorer). Use local Author for the full YAML draft. |
+| Start a project | `demo`, `init`, `auth`, `author` | [Import or export a file project](shared-service.md#move-a-file-project-between-explorer-and-the-cli) or [connect a database](shared-service.md#connect-data-in-explorer). Use local Author for the full YAML draft. |
 | Check configuration and permissions | `doctor`, `test`, `explain`, `policies`, `compare`, `diff` | Operators can test installed builds. Review Cedar and compare purpose changes locally before deployment. |
 | Explore records | `get`, `query`, `metrics`, `discover` | Browse, query and follow links. Define [workspace metrics](shared-service.md#define-a-metric-for-workspace-members) on private projects. Run relationship discovery locally. |
 | Transform and publish | `build`, `refresh` | [Visual pipelines](shared-service.md#build-a-visual-pipeline) start from one owned project. Downloads support Parquet and SQLite up to 8 MiB. Use a [managed build](shared-service.md#live-engine-projects) for configured external destinations. |
