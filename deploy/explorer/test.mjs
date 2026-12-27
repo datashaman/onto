@@ -6,7 +6,7 @@ import {createSign,generateKeyPairSync} from 'node:crypto';
 import * as oidc from 'openid-client';
 import {explorer} from './server.mjs';
 
-test('browser login, workspace isolation, token renewal and logout',async t=>{
+for (const enabled of [false,true]) test('browser login, isolation, renewal and logout with review '+(enabled?'enabled':'disabled'),async t=>{
   const origin='https://example.org', issuer=origin+'/issuer';
   const listen=async s=>{
     s.listen(0,'127.0.0.1');
@@ -44,7 +44,7 @@ test('browser login, workspace isolation, token renewal and logout',async t=>{
     if (channel==='projects') return {projects:[]};
     changes++;
     return {users:[]};
-  },true,'CorrectAmount',true));
+  },true,enabled?'CorrectAmount':'',enabled));
   let cookie='';
   async function send(path,body,from=origin){
     return fetch(base+'/explore/'+path,{redirect:'manual',method:body?'POST':'GET',body,
@@ -60,7 +60,7 @@ test('browser login, workspace isolation, token renewal and logout',async t=>{
   const begin=await send('login');
   const auth=new URL(begin.headers.get('location'));
   assert.equal(auth.searchParams.get('code_challenge_method'),'S256');
-  assert.match(auth.searchParams.get('scope'),/onto:review/);
+  assert.equal(auth.searchParams.get('scope').includes('onto:review'),enabled);
   nonce=auth.searchParams.get('nonce');
   const path='callback?code=sample&state='+auth.searchParams.get('state');
   assert.equal((await send(path)).headers.get('location'),'/explore?failed');
@@ -81,16 +81,16 @@ test('browser login, workspace isolation, token renewal and logout',async t=>{
   assert.equal((await send('mcp',query,'https://other.example')).status,403);
   assert.equal((await send('mcp',query.replace('query','act_Edit'))).status,403);
   assert.equal((await send('mcp',query)).headers.get('Mcp-Session-Id'),'session');
-  assert.equal((await send('mcp',query.replace('query','preview_CorrectAmount'))).status,200);
-  assert.equal((await send('mcp',query.replace('query','act_CorrectAmount'))).status,200);
+  assert.equal((await send('mcp',query.replace('query','preview_CorrectAmount'))).status,enabled?200:403);
+  assert.equal((await send('mcp',query.replace('query','act_CorrectAmount'))).status,enabled?200:403);
   assert.equal((await send('approvals',list,'https://other.example')).status,403);
-  assert.equal((await send('approvals','{"operation":"approve"}')).status,400);
-  assert.equal((await send('approvals',list)).status,200);
+  if (enabled) assert.equal((await send('approvals','{"operation":"approve"}')).status,400);
+  assert.equal((await send('approvals',list)).status,enabled?200:404);
   assert.equal((await send('logout','{}')).status,204);
   assert.ok(revoked);
   assert.equal((await send('projects',list)).status,401);
   assert.equal((await send('admin/api',list)).status,401);
   assert.equal(changes,1);
   assert.equal((await send('mcp',query)).status,401);
-  assert.equal(calls,4);
+  assert.equal(calls,enabled?4:1);
 });
