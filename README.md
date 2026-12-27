@@ -104,6 +104,7 @@ Choose **y** to open Explorer. Paste the token from the private file named
 in the terminal. Stop with Ctrl-C and reopen with `onto serve --local local`.
 Keep this server on your machine. For teams, see the [shared service](docs/shared-service.md) and [hosted Explorer](docs/shared-service.md#sign-in-to-hosted-explorer).
 Use [Connect data](docs/shared-service.md#connect-data-in-explorer) to explore public databases and approved private sources, preview datasets and share live views.
+[Build a visual pipeline](docs/shared-service.md#build-a-visual-pipeline) to join datasets, preview steps and export Parquet, SQLite or native Onto definitions.
 For live joins, corrections and scheduled builds, operators can [install a native project](docs/shared-service.md#live-engine-projects).
 Operators can [manage people and workspaces](docs/shared-service.md#administer-hosted-explorer) in Explorer.
 
