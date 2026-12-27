@@ -50,6 +50,9 @@ test('browser login, workspace isolation, token renewal and logout',async t=>{
     return fetch(base+'/explore/'+path,{redirect:'manual',method:body?'POST':'GET',body,
       headers:{origin:from,cookie,'Content-Type':'application/json','Onto-Workspace':'east',Authorization:'Bearer spoof'}});
   }
+  const root=await send('');
+  assert.equal(root.status,303);
+  assert.equal(root.headers.get('location'),'/explore');
   const list=JSON.stringify({operation:'list'});
   assert.equal((await send('admin/api',list)).status,404);
   admins.push('other');

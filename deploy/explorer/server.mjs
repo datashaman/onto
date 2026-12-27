@@ -46,6 +46,7 @@ export function explorer(config, origin, upstream, assets, admins=[], manage=con
     const path = url.pathname;
     const get = req.method === 'GET';
     if (path.startsWith('/explore/admin') && !admins.length) return end(404);
+    if (get && path === '/explore/') return redirect('/explore');
     if (get && files.has(path)) {
       const [type, file] = files.get(path);
       res.setHeader('Content-Type', type + '; charset=utf-8');
