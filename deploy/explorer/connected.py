@@ -22,7 +22,7 @@ FOLDERS = Path("inputs")
 def targets(issuer, owner):
     return {name: item for name, item in sources.registry(TARGETS).items()
             if re.fullmatch(r"[A-Za-z0-9_-]{1,64}", name)
-            and item["kind"] in ("postgres", "mysql", "files") and item["issuer"] == issuer
+            and item["kind"] in ("postgres", "mysql", "files", "s3", "sheets") and item["issuer"] == issuer
             and any(workspaces.identity(issuer, sub) == owner for sub in item["subjects"])}
 
 
@@ -38,7 +38,7 @@ def catalog(issuer, owner):
     result = {}
     for alias, entry in targets(issuer, owner).items():
         kind = entry["kind"]
-        label = "Files" if kind == "files" else (
+        label = {"files":"Files", "s3":"S3", "sheets":"Google Sheets"}[kind] if kind in ("files","s3","sheets") else (
             f"{kind} · {entry['host']}:{entry.get('port',5432 if kind == 'postgres' else 3306)}"
             f"/{entry['database']} · {entry['schema']}")
         result[alias] = dict(kind=kind, label=label, pin=pin(entry))
@@ -89,6 +89,11 @@ def settings(entry, alias, auth):
 
 
 def execute(run, entry, alias, auth, payload):
+    if entry["kind"] in ("s3", "sheets"):
+        try:
+            return run(dict(payload, sourceEntry=entry), network=True)
+        except Exception:
+            raise Refused("Cannot open the configured cloud source. Check access and fields.") from None
     env, args, options = settings(entry, alias, auth)
     try:
         return run(dict(payload, liveSource=args, env=env), **options)
@@ -102,7 +107,9 @@ def handle(db, req, issuer, owner, run):
     entry, binding = destination(issuer, owner, alias)
     if not alias.startswith(":") and pin(entry) != req.get("pin"):
         raise Refused("Destination changed. Reload Explorer.")
-    auth = [] if entry["kind"] == "files" else [req["username"], req["password"]]
+    auth = [] if entry["kind"] in ("files", "s3", "sheets") else [req["username"], req["password"]]
+    if op == "rotate" and not auth:
+        raise Refused("Only database passwords can be updated.")
     if op == "rotate":
         key = req["id"]
         row = db.execute("select token,ontology from live join projects on id=project where id=? and target=?",
@@ -120,6 +127,16 @@ def handle(db, req, issuer, owner, run):
                 raise Refused("Connection changed. Reopen the project.")
         return {}
     raw = execute(run, entry, alias, auth, {})["ontology"]
+    if entry["kind"] in ("sheets", "s3"):
+        model = yaml.safe_load(raw)
+        obj = model["objects"][entry["object"]]
+        obj["properties"] = {f:obj["properties"][f] for f in entry["fields"]}
+        if obj["key"] not in obj["properties"]:
+            raise Refused("Include the key in the configured cloud fields.")
+        for field in entry.get("identifiers", []):
+            obj["properties"][field]["tags"] = ["identifier"]
+        model["objects"] = {entry["object"]:obj}
+        raw = json.dumps(model)
     schema = workspaces.schema(raw)
     revision = hashlib.sha256((binding+raw).encode()).hexdigest()
     if op == "inspect":
@@ -149,7 +166,7 @@ def handle(db, req, issuer, owner, run):
     if not name.isprintable() or not 1 <= len(name) <= 64:
         raise Refused("Choose a project name of up to 64 characters.")
     execute(run, entry, alias, auth, dict(ontology=policy,tool="describe",args={}))
-    token = cipher().encrypt(json.dumps([binding,key,auth]).encode()) if auth else b""
+    token = cipher().encrypt(json.dumps([binding,key,auth]).encode()) if entry["kind"] != "files" else b""
     with db:
         db.execute("begin immediate")
         if db.execute("select count(*) from projects").fetchone()[0] >= 10:
@@ -170,6 +187,8 @@ def runner(db, key, issuer, owner, run):
     alias, token = row
     entry, binding = destination(issuer, owner, alias)
     auth = []
+    if not token and entry["kind"] != "files":
+        raise Refused("Destination changed. Reconnect the project.")
     if token:
         saved, project, auth = json.loads(cipher().decrypt(token))
         if saved != binding or project != key:
