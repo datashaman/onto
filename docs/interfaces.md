@@ -4,10 +4,10 @@ Start with the task and the data you can access. The [CLI](reference.md) runs ag
 
 | Task | Native CLI | Hosted Explorer |
 |---|---|---|
-| Start a project | `demo`, `init`, `auth`, `author` | [Import or export a file project](shared-service.md#move-a-file-project-between-explorer-and-the-cli) or [connect a database](shared-service.md#connect-data-in-explorer). Use local Author for the full YAML draft. |
+| Start a project | `demo`, `init`, `auth`, `author` | [Import or export a file project](shared-service.md#move-a-file-project-between-explorer-and-the-cli) or [connect a database, S3 or Google Sheets](shared-service.md#connect-data-in-explorer). Use local Author for the full YAML draft. |
 | Check configuration and permissions | `doctor`, `test`, `explain`, `policies`, `compare`, `diff` | Operators can test installed builds. Review Cedar and compare purpose changes locally before deployment. |
 | Explore records | `get`, `query`, `metrics`, `discover` | Browse, query and follow links. Define [workspace metrics](shared-service.md#define-a-metric-for-workspace-members) on private projects. Run relationship discovery locally. |
-| Transform and publish | `build`, `refresh` | [Visual pipelines](shared-service.md#build-a-visual-pipeline) start from one owned project. Downloads support Parquet and SQLite up to 8 MiB. Use a [managed build](shared-service.md#live-engine-projects) for configured external destinations. |
+| Transform and publish | `build`, `refresh` | [Visual pipelines](shared-service.md#build-a-visual-pipeline) start from one owned project. Downloads support Parquet and SQLite up to 32 MiB. [Publish a saved result](shared-service.md#publish-a-saved-result) to approved S3, PostgreSQL or MySQL destinations. Use a managed build for larger external results. |
 | Monitor sources | `status`, `drift`, `runs` | [Pipeline operations](shared-service.md#pipeline-operations) show freshness, dependencies and recent runs. Use the CLI to approve a quality baseline or check schema drift. |
 | Correct data | `act`, `approvals`, `conflicts`, `reconcile` | Managed projects require a correction grant. Private projects support identity matching. Use an authorized client for [shared reviews](shared-service.md#review-shared-corrections). |
 | Investigate changes | `history`, `snapshot`, `changes`, `events`, `audit` | Run details help diagnose a build. Use native history for record versions and operator tools for audit evidence. |
