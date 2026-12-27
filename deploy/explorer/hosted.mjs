@@ -100,6 +100,7 @@ async function loadProjects(summary) {
   };
   source.onchange();
   savedProjects=projects;
+  updateOperations();
   el('projectList').replaceChildren();
   for (const project of projects) {
     const {id,name,shared,engine,operate,connection,transform,hours=0,due,status,history=[]}=project;
@@ -197,13 +198,18 @@ async function loadProjects(summary) {
           if (!engine && status==='Failed') when.textContent+=' · Previous data kept.';
           note.append(when);
         }
+        if (project.retryAt) {
+          const retry=document.createElement('p');
+          retry.textContent='Retry due '+project.retryAt+' UTC';
+          note.append(retry);
+        }
         if (history.length) {
           const details=document.createElement('details'), title=document.createElement('summary');
           title.textContent='Refresh history · '+history[0].outcome;
           details.append(title);
           for (const event of history) {
             const line=document.createElement('p');
-            line.textContent=event.time+' UTC · '+event.trigger+' · '+event.outcome;
+            line.textContent=runLabel(event);
             details.append(line);
           }
           note.append(details);

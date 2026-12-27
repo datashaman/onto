@@ -15,6 +15,15 @@ const html=read('index.html').replaceAll('Local explorer','Explorer')
 <section id="projects" hidden>
 <small>YOUR DATA</small>
 <div class="bar"><h2>Projects and workspaces</h2><button id="newProject">New project</button><button id="connectLive" disabled>Connect data</button></div>
+<button id="operations" hidden>Operations</button>
+<dialog id="ops" aria-labelledby="opsTitle">
+<div class="bar"><h2 id="opsTitle">Pipeline operations</h2><button id="reloadOps">Reload status</button><button id="closeOps">Close</button></div>
+<p id="opsStatus" role="status"></p>
+<div class="opsGrid">
+<div><small>PROJECT LINEAGE</small><ul id="lineage"></ul></div>
+<div id="runInfo"></div>
+</div>
+</dialog>
 <p id="projectStatus" role="status"></p>
 <dialog id="liveDialog" aria-labelledby="liveTitle">
 <form id="liveForm" method="dialog" autocomplete="off">
@@ -129,7 +138,7 @@ const html=read('index.html').replaceAll('Local explorer','Explorer')
 <a class="primary" href="/explore/login">Sign in →</a></section>
 <details id="connection" hidden><summary>Connect an MCP client</summary><p id="instructions"></p><pre id="config"></pre></details>`);
 writeFileSync('index.html',html);
-writeFileSync('app.js',['graph.js','explorer.js','identities.js','hosted.mjs','editor.mjs','pipeline.mjs'].map(read).join('\n'));
+writeFileSync('app.js',['graph.js','explorer.js','identities.js','hosted.mjs','editor.mjs','pipeline.mjs','operations.mjs'].map(read).join('\n'));
 appendFileSync('app.css',`
 #signin {margin:10vh auto;max-width:490px;background:white;border:1px solid #d7dfd8;padding:32px;border-radius:16px}
 #signin a {display:inline-block;text-decoration:none;border-radius:8px}
@@ -213,4 +222,29 @@ appendFileSync('app.css',`
 .pipelineFiles {padding:12px;background:#eff6f1;border-radius:10px;margin:10px 0}
 .pipelineFiles select {width:auto;margin:0}
 @media(max-width:760px){.pipeGrid{grid-template-columns:minmax(0,1fr)}#pipePanel{position:static}}
+`);
+appendFileSync('app.css',`
+#operations {margin:16px 0 0;width:100%;text-align:left}
+#ops {color:inherit;width:min(1010px,96%);max-height:94vh;border:0;border-radius:18px;padding:clamp(16px,3vw,30px)}
+#ops::backdrop {background:#102a2480}
+#opsTitle {margin-right:auto}
+.opsGrid {display:grid;grid-template-columns:minmax(0,2fr) minmax(0,3fr);gap:22px}
+#lineage,#lineage ul {list-style:none;padding:0;margin:0}
+#lineage {max-height:65vh;overflow:auto}
+#lineage ul {padding-left:20px}
+#lineage li {position:relative;min-width:155px;padding-top:10px}
+#lineage ul>li:before {content:'';position:absolute;top:0;left:-12px;width:11px;height:38px;border:solid #98ada4;border-width:0 0 1px 1px}
+#lineage ul>li:not(:last-child):after {content:'';position:absolute;top:38px;bottom:0;left:-12px;border-left:1px solid #98ada4}
+#lineage button {width:100%;text-align:left}
+#lineage button span {display:block;font-weight:400;font-size:13px}
+#lineage button[aria-pressed=true] {box-shadow:inset 4px 0 #174c40;border-color:#174c40;background:#eff6f1}
+#runInfo {min-width:0;background:#f5f6f1;padding:18px;border-radius:12px}
+#runInfo h2 {margin:0}
+#runInfo h3 {font-size:16px;margin:20px 0 6px}
+#runInfo .bar {justify-content:flex-start;align-items:end}
+#runInfo input {max-width:160px}
+#runInfo ol {padding-left:20px;font-size:14px}
+#runInfo li {margin-bottom:8px}
+#operations.stale,#ops .stale {color:#95370f;border-color:#c68458}
+@media(max-width:720px){.opsGrid{grid-template-columns:minmax(0,1fr)}#lineage{max-height:34vh}}
 `);
