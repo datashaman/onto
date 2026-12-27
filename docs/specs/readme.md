@@ -6,11 +6,12 @@ Onto lets teams define business data, test who can see or change it, and publish
 
 | Task | Where to start |
 |---|---|
+| Work in [hosted Explorer](../interfaces.md) | [Connect live data](../shared-service.md#connect-data-in-explorer), [build a pipeline](../shared-service.md#build-a-visual-pipeline) and [monitor runs](../shared-service.md#pipeline-operations). |
 | Model business data | [Connect sources](../usage.md#guided-setup), [discover relationships](../usage.md#discover-relationships) and [check data quality](../usage.md#check-data-quality). |
 | Build SQL transforms | [Plan and test dependencies](../usage.md#plan-and-test-sql-transforms), [merge by key or replace partitions](../usage.md#merge-keys-or-replace-partitions) and publish to [Parquet](../usage.md#build-sql-transforms-to-parquet), [S3](../usage.md#publish-to-s3) or [a database](../usage.md#publish-to-a-database). |
 | Deliver trusted metrics | [Define a metric](../usage.md#define-a-metric), [check dashboard inputs](../usage.md#gate-dashboard-reads-on-source-quality) and [refresh aggregates](../../examples/aggregates/README.md). |
 | Give agents access | [Review policy changes](../usage.md#review-policy-changes), [connect a client](../agent-setup.md) and [check which MCP tools it can use](../mcp-tools.md). |
-| Operate a shared service | [Deploy Onto](../../deploy/README.md), [review corrections](../shared-service.md#review-shared-corrections) and [plan upgrades](../migration.md). |
+| Operate a shared service | [Deploy Onto](../../deploy/README.md), [review corrections](../shared-service.md#review-shared-corrections) and [plan upgrades](../upgrades.md). |
 
 See the [CLI and ontology reference](../reference.md) for supported options and the [release notes](https://github.com/datashaman/onto/releases) for changes by version.
 
