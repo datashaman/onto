@@ -1,6 +1,6 @@
 [package]
 name = "onto"
-version = "1.47.0"
+version = "1.47.1"
 edition = "2024"
 license = "MIT"
 

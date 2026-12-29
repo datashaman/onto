@@ -2,7 +2,7 @@
 
 ## Capability matrix
 
-Compare the native CLI with hosted Explorer in Onto 1.47.0. **Yes** assumes access to the data. **Grant** requires an operator to configure access.
+Compare the native CLI with hosted Explorer in Onto 1.47.1. **Yes** assumes access to the data. **Grant** requires an operator to configure access.
 
 | Capability | Native CLI | Hosted Explorer |
 |---|---|---|
