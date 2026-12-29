@@ -73,7 +73,7 @@ fn workbook(bytes: &[u8], file: &str, selection: &Selection) -> Result<Vec<Tab>>
         left = left.checked_sub(entry.size()).ok_or("expanded workbook too large")?;
         if entry.encrypted()
             || entry.enclosed_name().is_none()
-            || entry.name().to_ascii_lowercase().ends_with("vbaproject.bin")
+            || entry.name()?.to_ascii_lowercase().ends_with("vbaproject.bin")
         {
             return Err("unsafe part".into());
         }
